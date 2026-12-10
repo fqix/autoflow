@@ -14,12 +14,13 @@ secrets:
   # Stored with: security add-generic-password -s teleport -a alice -w   (macOS keychain)
   #          or: secret-tool store --label teleport service teleport       (Linux Secret Service)
   teleport_pw: {keychain: {service: teleport}}
-  # OTP from cotp; the cotp master password comes from secret store service cotp-master unless master: <secret> is set.
-  # Without cotp: `autoflow otp import-cotp` (or `autoflow otp add teleport`), then use
-  #   teleport_otp: {otp: {name: teleport}}
-  teleport_otp: {cotp: {issuer: Teleport}}
-  jms_otp: {cotp: {issuer: JumpServer}}
-  # autoflow can also compute the OTP itself (RFC 6238) from a base32 seed kept in another secret
+  # OTP accounts kept by autoflow itself (secret store service autoflow-otp), added with
+  #   autoflow otp add teleport --qr <image>    or paste the otpauth:// link / Base32 seed when asked
+  teleport_otp: {otp: {name: teleport}}
+  jms_otp: {otp: {name: jumpserver}}
+  # Alternatives: an existing cotp store ({cotp: {issuer: Teleport}}, master password from secret
+  # store service cotp-master; `autoflow otp import-cotp` migrates it), or RFC 6238 computed by
+  # autoflow from a base32 seed kept in another secret:
   # vpn_seed: {keychain: {service: vpn-totp-seed}}
   # vpn_otp:  {totp: {seed: vpn_seed, digits: 6, period: 30, algorithm: sha1}}
   # Other sources: {command: "gopass show -o vpn"}, {env: SOME_VAR}
