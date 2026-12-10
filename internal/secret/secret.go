@@ -149,7 +149,7 @@ func (r *Resolver) resolve(ctx context.Context, name string, depth int) ([]byte,
 	if !ok {
 		return nil, fmt.Errorf("secret %q is not defined", name)
 	}
-	v, err := r.fetch(ctx, name, s, depth)
+	v, err := r.fetch(ctx, s, depth)
 	if err != nil {
 		return nil, fmt.Errorf("secret %q (%s): %w", name, s.Source(), err)
 	}
@@ -160,7 +160,7 @@ func (r *Resolver) resolve(ctx context.Context, name string, depth int) ([]byte,
 	return v, nil
 }
 
-func (r *Resolver) fetch(ctx context.Context, name string, s config.Secret, depth int) ([]byte, error) {
+func (r *Resolver) fetch(ctx context.Context, s config.Secret, depth int) ([]byte, error) {
 	switch s.Source() {
 	case "keychain":
 		return r.keychain(ctx, s.Keychain.Service, s.Keychain.Account)
@@ -247,8 +247,7 @@ func (e *ExecError) Unwrap() error { return e.Err }
 
 // exitCode returns the exit code of a failed ExecRunner call, or -1.
 func exitCode(err error) int {
-	var ee *ExecError
-	if errors.As(err, &ee) {
+	if ee, ok := errors.AsType[*ExecError](err); ok {
 		return ee.Code
 	}
 	return -1

@@ -99,7 +99,7 @@ flows:
       - ensure: marker
       - run: "echo main >> $DIR/log"
 `)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := r.Run(context.Background(), "main", nil); err != nil {
 			t.Fatalf("run %d: %v\n%s", i, err, e.stderr.String())
 		}

@@ -89,8 +89,7 @@ func (d Decoder) env(key string) string {
 
 // exitCode returns the exit code wrapped in err, or -1.
 func exitCode(err error) int {
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 		return ee.ExitCode()
 	}
 	var coder interface{ ExitCode() int }
@@ -274,7 +273,7 @@ func (d Decoder) linuxCapture() (func(context.Context, string) error, error) {
 
 func splitLines(out []byte) [][]byte {
 	var res [][]byte
-	for _, line := range bytes.Split(out, []byte("\n")) {
+	for line := range bytes.SplitSeq(out, []byte("\n")) {
 		if line = bytes.TrimSpace(line); len(line) > 0 {
 			res = append(res, append([]byte(nil), line...))
 		}

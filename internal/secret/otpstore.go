@@ -95,13 +95,18 @@ func (s OTPStore) Add(ctx context.Context, name string, k OTPKey, overwrite bool
 		}
 	} else {
 		var cmd bytes.Buffer
-		cmd.WriteString("add-generic-password -U -s " + quoteSec(OTPService) + " -a " + quoteSec(name) +
-			" -l " + quoteSec("autoflow OTP: "+name) + " -j " + quoteSec(m.encode()) + " -w ")
-		cmd.WriteString(quoteSec(string(uri)))
+		words := []string{"add-generic-password", "-U", "-s", quoteSec(OTPService), "-a", quoteSec(name),
+			"-l", quoteSec("autoflow OTP: " + name), "-j", quoteSec(m.encode()), "-w", quoteSec(string(uri))}
 		for _, kc := range r.kc() {
-			cmd.WriteString(" " + quoteSec(kc))
+			words = append(words, quoteSec(kc))
 		}
-		cmd.WriteString("\n")
+		for i, w := range words {
+			if i > 0 {
+				cmd.WriteByte(' ')
+			}
+			cmd.WriteString(w)
+		}
+		cmd.WriteByte('\n')
 		defer Wipe(cmd.Bytes())
 		out, err := s.Run(ctx, cmd.Bytes(), "security", "-i")
 		if err != nil {
@@ -280,8 +285,8 @@ func quoteSec(s string) string {
 }
 
 func firstLineStr(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
+	if before, _, ok := strings.Cut(s, "\n"); ok {
+		return before
 	}
 	return s
 }
@@ -314,7 +319,7 @@ func parseSecretToolAttrs(out []byte) []map[string]string {
 		}
 		cur = map[string]string{}
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), " = ")
 		if !ok || !strings.HasPrefix(k, "attribute.") {
 			continue

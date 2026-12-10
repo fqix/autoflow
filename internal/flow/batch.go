@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,9 +105,7 @@ func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error
 			return nil, fmt.Errorf("%w: invalid target %q (must not be empty, start with -, or contain whitespace / control characters)", ErrUsage, t)
 		}
 		p := map[string]string{o.Param: t}
-		for k, v := range o.Params {
-			p[k] = v
-		}
+		maps.Copy(p, o.Params)
 		if _, err := resolveParams(r.Cfg, f, p); err != nil {
 			return nil, fmt.Errorf("target %s: %w", t, err)
 		}
@@ -206,8 +205,7 @@ func (r *Runner) runTarget(ctx context.Context, o BatchOptions, params map[strin
 		switch {
 		case err != nil:
 			tr.Status, tr.ExitCode, tr.Error = StatusFailed, ExitCode(err), firstLineErr(err)
-			var le loggedError
-			if !errors.As(err, &le) { // guard / parameter errors have no ❌ step line; print one here
+			if _, ok := errors.AsType[loggedError](err); !ok { // guard / parameter errors have no ❌ step line; print one here
 				fmt.Fprintf(r.Stderr, "❌ %v\n", err)
 			}
 		case out.Skipped:

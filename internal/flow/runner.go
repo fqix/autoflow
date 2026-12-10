@@ -163,10 +163,8 @@ func (r *Runner) logf(depth int, format string, a ...any) {
 
 func (r *Runner) run(ctx context.Context, name string, given map[string]string, stack []string, force bool) (Outcome, error) {
 	depth := len(stack)
-	for _, s := range stack {
-		if s == name {
-			return Outcome{}, fmt.Errorf("%w: ensure cycle: %s -> %s", ErrUsage, strings.Join(stack, " -> "), name)
-		}
+	if slices.Contains(stack, name) {
+		return Outcome{}, fmt.Errorf("%w: ensure cycle: %s -> %s", ErrUsage, strings.Join(stack, " -> "), name)
 	}
 	f, ok := r.Cfg.Flows[name]
 	if !ok {

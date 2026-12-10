@@ -200,11 +200,15 @@ func (k KeepEntry) ID() string {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	id := k.Flow
+	var id strings.Builder
+	id.WriteString(k.Flow)
 	for _, key := range keys {
-		id += " " + key + "=" + k.Params[key]
+		id.WriteString(" ")
+		id.WriteString(key)
+		id.WriteString("=")
+		id.WriteString(k.Params[key])
 	}
-	return id
+	return id.String()
 }
 
 // Step is one step of a flow; exactly one of run / interact / ensure is set.

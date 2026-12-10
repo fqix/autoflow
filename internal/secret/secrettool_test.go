@@ -30,7 +30,10 @@ func attrKey(a map[string]string) string {
 	sort.Strings(keys)
 	var b strings.Builder
 	for _, k := range keys {
-		b.WriteString(k + "=" + a[k] + "\x00")
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(a[k])
+		b.WriteByte(0)
 	}
 	return b.String()
 }

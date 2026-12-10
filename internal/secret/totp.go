@@ -83,7 +83,7 @@ func hotp(key []byte, counter uint64, digits int, h func() hash.Hash) []byte {
 	off := sum[len(sum)-1] & 0x0f
 	bin := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
 	mod := uint64(1)
-	for i := 0; i < digits; i++ {
+	for range digits {
 		mod *= 10
 	}
 	code := fmt.Sprintf("%0*d", digits, uint64(bin)%mod)
