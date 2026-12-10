@@ -32,8 +32,15 @@ else
 fi
 
 step "build autoflow"
-go build -o /usr/local/bin/autoflow ./cmd/autoflow && autoflow version
-finish $?
+# -buildvcs=false: the checkout may belong to another user than this root container, and
+# git then refuses to report VCS status ("dubious ownership").
+if go build -buildvcs=false -o /usr/local/bin/autoflow ./cmd/autoflow && autoflow version; then
+	finish 0
+else
+	finish 1
+	echo "📊 stopping: nothing else can run without the binary"
+	exit 1
+fi
 
 step "Secret Service + QR + systemd unit"
 dbus-run-session -- bash "$E2E/secret-service.sh"
