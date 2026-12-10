@@ -171,6 +171,7 @@ autoflow otp add github --qr ~/Desktop/qr.png              # from a QR code imag
 autoflow otp add github --qr clipboard                     # from an image on the clipboard (e.g. ⌃⇧⌘4 on macOS)
 autoflow otp add github --qr screen                        # drag-select the QR code on screen
 autoflow otp list                         # names and parameters only, never the seed
+autoflow otp list --codes                 # the same plus each account's current code and the seconds it stays valid
 autoflow otp code teleport                # current code on stdout, seconds left on stderr
 autoflow otp rm vpn --yes                 # delete (irreversible)
 autoflow otp import-cotp --dry-run        # preview migrating every cotp account
@@ -179,6 +180,7 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 
 - `add` never takes the secret as an argument; it reads a terminal without echo or a pipe, and passes it on stdin (`security -i` on macOS, `secret-tool store` on Linux), so the seed never appears in argv / `ps`. After saving it prints the current code so you can compare it with your phone.
 - QR codes are read with macOS's built-in CoreImage detector (through `osascript`), so nothing needs installing there; on Linux they are decoded with `zbarimg`, and a missing tool is named in the error. PNG, JPEG and small screenshots work. `clipboard` and `screen` keep the image in a private temp directory and delete it right after decoding. If `screen` reports no image on macOS, grant your terminal the Screen Recording permission. A file literally named `clipboard` or `screen` can be given as `./clipboard`. Google Authenticator's bulk export codes (`otpauth-migration://`) are not supported yet.
+- `list` reads only the parameters stored next to each seed. `list --codes` also reads every seed to compute the codes (`--json` then carries `code` and `left`, the seconds it stays valid) and prints them on stdout, so use it on your own terminal; an account whose code cannot be computed is shown with `-` and the command exits 1.
 - `import-cotp` runs `cotp export --otp-uri --path /dev/stdout` with the master password from the secret store (`--cotp-master`, default `cotp-master`), so the plaintext export stays in memory and is never written to a file. Existing names are skipped unless `--force`.
 - Use an account in a flow with `secrets: {x: {otp: {name: teleport}}}`; the replay protection described below applies to it as well.
 - `--keychain <path>` (macOS only) uses a specific keychain file instead of the default one (the tests use throwaway keychains this way).

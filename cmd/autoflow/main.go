@@ -133,6 +133,7 @@ type opts struct {
 	state       string
 	keychain    string
 	yes         bool
+	codes       bool
 	qr          string
 	issuer      string
 	account     string
@@ -166,6 +167,7 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs.StringVar(&o.state, "state", keep.DefaultStatePath(), "keep state file")
 	fs.StringVar(&o.keychain, "keychain", "", "otp: macOS keychain file (default: login keychain)")
 	fs.BoolVar(&o.yes, "yes", false, "otp rm: confirm the deletion")
+	fs.BoolVar(&o.codes, "codes", false, "otp list: also show each account's current code")
 	fs.StringVar(&o.qr, "qr", "", "otp add: import a QR code from an image path, clipboard or screen")
 	fs.StringVar(&o.issuer, "issuer", "", "otp add: issuer for a bare seed; import-cotp: filter by issuer (glob)")
 	fs.StringVar(&o.account, "account", "", "otp add: account name for a bare seed")

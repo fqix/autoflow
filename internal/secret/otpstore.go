@@ -262,6 +262,11 @@ func (s OTPStore) Code(ctx context.Context, name string, now time.Time) (string,
 		return "", 0, err
 	}
 	defer Wipe(k.Secret)
+	return k.CodeAt(now)
+}
+
+// CodeAt computes the key's code at now and the seconds it stays valid.
+func (k OTPKey) CodeAt(now time.Time) (string, int, error) {
 	code, err := TOTP(k.Secret, now, k.Period, k.Digits, k.Algorithm)
 	if err != nil {
 		return "", 0, err

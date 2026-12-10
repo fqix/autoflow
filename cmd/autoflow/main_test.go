@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -389,6 +390,32 @@ func TestCLIOTPLifecycle(t *testing.T) {
 			t.Fatalf("list is not aligned:\n%s", out)
 		}
 	}
+	if strings.Contains(out, "Code") {
+		t.Fatalf("the plain list must not show codes:\n%s", out)
+	}
+	// --codes adds the current code and how long it stays valid, in the digits each account uses.
+	code, out, errs = run("otp", "list", "--codes", "--keychain", kc)
+	sq := squash(out)
+	if code != exitOK || !strings.Contains(sq, "| Name | Code | Left | Issuer |") ||
+		!regexp.MustCompile(`\| teleport \| \d{6} \| \d{1,2}s \| Teleport \| alice \| SHA1 \| 6 \| 30s \|`).MatchString(sq) ||
+		!regexp.MustCompile(`\| vpn \| \d{8} \| \d{1,2}s \| VPN \|`).MatchString(sq) {
+		t.Fatalf("list --codes: %d\n%s%s", code, out, errs)
+	}
+	if strings.Contains(out+errs, cliSeed) {
+		t.Fatal("the seed must not appear in the output")
+	}
+	var withCodes []struct {
+		Name, Code string
+		Left       int
+	}
+	code, out, _ = run("otp", "list", "--codes", "--json", "--keychain", kc)
+	if err := json.Unmarshal([]byte(out), &withCodes); code != exitOK || err != nil || len(withCodes) != 2 ||
+		withCodes[0].Name != "teleport" || len(withCodes[0].Code) != 6 || withCodes[0].Left < 1 || withCodes[0].Left > 30 || len(withCodes[1].Code) != 8 {
+		t.Fatalf("list --codes --json: %d %v\n%s", code, err, out)
+	}
+	if _, out, _ := run("otp", "list", "--json", "--keychain", kc); strings.Contains(out, `"code"`) {
+		t.Fatalf("the plain JSON list must not carry codes:\n%s", out)
+	}
 	code, out, errs = run("otp", "code", "vpn", "--keychain", kc)
 	if code != exitOK || len(strings.TrimSpace(out)) != 8 || !strings.Contains(errs, "s left)") {
 		t.Fatalf("code: %d %q %s", code, out, errs)
@@ -510,5 +537,34 @@ notify:
 	code, _, stderr = run("keep", "--test-notify", "-c", none)
 	if code != exitUsage || !strings.Contains(stderr, "no notify command") {
 		t.Fatalf("without notify: code=%d err=%q", code, stderr)
+	}
+}
+
+// An account whose code cannot be computed is still listed, and the command says so.
+func TestCLIOTPListCodesWithBrokenAccount(t *testing.T) {
+	kc := newTestKeychain(t)
+	withStdin(t, "otpauth://totp/Teleport:alice?secret="+cliSeed+"&issuer=Teleport\n")
+	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitOK {
+		t.Fatalf("add: %d %s", code, errs)
+	}
+	// An item in the same service that is not an otpauth:// URI (e.g. edited by hand).
+	if out, err := exec.Command("security", "add-generic-password", "-s", "autoflow-otp", "-a", "broken", "-w", "not-a-uri", kc).CombinedOutput(); err != nil {
+		t.Fatalf("security add-generic-password: %v\n%s", err, out)
+	}
+	code, out, errs := run("otp", "list", "--codes", "--keychain", kc)
+	sq := squash(out)
+	if code != exitFailed || !strings.Contains(sq, "| broken | - | - |") || !regexp.MustCompile(`\| teleport \| \d{6} \| \d{1,2}s \|`).MatchString(sq) {
+		t.Fatalf("list --codes: %d\n%s%s", code, out, errs)
+	}
+	if !strings.Contains(errs, "🟡 broken: ") || strings.Contains(out+errs, "not-a-uri") {
+		t.Fatalf("stderr should name the account without showing what it holds: %q", errs)
+	}
+	var list []map[string]any
+	code, out, _ = run("otp", "list", "--codes", "--json", "--keychain", kc)
+	if err := json.Unmarshal([]byte(out), &list); code != exitFailed || err != nil || len(list) != 2 {
+		t.Fatalf("list --codes --json: %d %v\n%s", code, err, out)
+	}
+	if _, has := list[0]["code"]; has || list[0]["name"] != "broken" || list[1]["code"] == nil {
+		t.Fatalf("JSON: %v", list)
 	}
 }

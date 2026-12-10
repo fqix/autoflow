@@ -84,6 +84,7 @@ var compFlags = map[string]compFlag{
 	"state":        {"keep state file", true},
 	"keychain":     {"macOS keychain file", true},
 	"yes":          {"confirm the deletion", false},
+	"codes":        {"also show each account's current code", false},
 	"qr":           {"QR code image path, clipboard or screen", true},
 	"issuer":       {"issuer", true},
 	"account":      {"account name", true},
@@ -107,7 +108,7 @@ var compCommandFlags = map[string][]string{
 	"status":  {"json", "state"},
 	"service": {"force", "state", "c"},
 	"launchd": {"force", "state", "c"},
-	"otp":     {"qr", "issuer", "account", "algorithm", "digits", "period", "force", "yes", "dry-run", "keychain", "cotp-master"},
+	"otp":     {"codes", "json", "qr", "issuer", "account", "algorithm", "digits", "period", "force", "yes", "dry-run", "keychain", "cotp-master"},
 	"browser": {"with-deps"},
 }
 

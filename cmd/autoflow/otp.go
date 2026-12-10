@@ -30,6 +30,7 @@ const otpUsage = `Usage:
           pbpaste | autoflow otp add teleport
         For a bare Base32 seed you can add --issuer --account --digits --period --algorithm
   autoflow otp list [--json]        list accounts (parameters only, never the seed)
+        --codes           also show each account's current code and the seconds it stays valid
   autoflow otp code <name>          print the current code on stdout, seconds left on stderr
   autoflow otp rm <name> --yes      delete an account (irreversible)
   autoflow otp import-cotp [--issuer <glob>] [--dry-run] [--force]
@@ -62,6 +63,9 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitFailed
+		}
+		if o.codes {
+			return otpListCodes(ctx, store, list, o.json, stdout, stderr)
 		}
 		if o.json {
 			enc := json.NewEncoder(stdout)
@@ -120,6 +124,67 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "❌ unknown action %q\n\n%s", sub, otpUsage)
 		return exitUsage
 	}
+}
+
+// otpListCodes is `otp list --codes`: the list plus every account's current code. Unlike
+// the plain list it reads each seed from the secret store. An account whose code cannot be
+// computed is still listed (with "-") and makes the command exit 1.
+func otpListCodes(ctx context.Context, store secret.OTPStore, list []secret.OTPMeta, asJSON bool, stdout, stderr io.Writer) int {
+	type entry struct {
+		secret.OTPMeta
+		Code string `json:"code,omitempty"`
+		Left int    `json:"left,omitempty"` // seconds the code stays valid
+	}
+	// Read every seed first and only then look at the clock: reading can take long (macOS may
+	// ask for permission per item), and codes computed before that could be expired when shown.
+	keys := make([]secret.OTPKey, len(list))
+	errs := make([]error, len(list))
+	for i, m := range list {
+		keys[i], errs[i] = store.Get(ctx, m.Name)
+	}
+	defer func() {
+		for _, k := range keys {
+			secret.Wipe(k.Secret)
+		}
+	}()
+	now := time.Now() // one instant for every row
+	entries := make([]entry, 0, len(list))
+	failed := false
+	for i, m := range list {
+		e := entry{OTPMeta: m}
+		err := errs[i]
+		if err == nil {
+			e.Code, e.Left, err = keys[i].CodeAt(now)
+		}
+		if err != nil {
+			e.Code, e.Left = "", 0
+			fmt.Fprintf(stderr, "🟡 %s: %v\n", m.Name, err)
+			failed = true
+		}
+		entries = append(entries, e)
+	}
+	switch {
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(entries)
+	case len(entries) == 0:
+		fmt.Fprintln(stdout, "⏩ no OTP accounts yet (autoflow otp add <name>)")
+	default:
+		rows := make([][]string, 0, len(entries))
+		for _, e := range entries {
+			code, left := "-", "-"
+			if e.Code != "" {
+				code, left = e.Code, fmt.Sprintf("%ds", e.Left)
+			}
+			rows = append(rows, []string{e.Name, code, left, e.Issuer, e.Account, e.Algorithm, fmt.Sprint(e.Digits), fmt.Sprintf("%ds", e.Period)})
+		}
+		term.WriteTable(stdout, []string{"Name", "Code", "Left", "Issuer", "Account", "Algorithm", "Digits", "Period"}, rows)
+	}
+	if failed {
+		return exitFailed
+	}
+	return exitOK
 }
 
 func otpErrCode(err error) int {
