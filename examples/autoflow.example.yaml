@@ -13,7 +13,9 @@ inventory:
 secrets:
   # macOS keychain: security add-generic-password -s teleport -a alice -w
   teleport_pw: {keychain: {service: teleport}}
-  # OTP from cotp; the cotp master password comes from keychain service cotp-master unless master: <secret> is set
+  # OTP from cotp; the cotp master password comes from keychain service cotp-master unless master: <secret> is set.
+  # Without cotp: `autoflow otp import-cotp` (or `autoflow otp add teleport`), then use
+  #   teleport_otp: {otp: {name: teleport}}
   teleport_otp: {cotp: {issuer: Teleport}}
   jms_otp: {cotp: {issuer: JumpServer}}
   # autoflow can also compute the OTP itself (RFC 6238) from a base32 seed kept in another secret

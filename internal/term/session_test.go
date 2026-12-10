@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -79,6 +81,10 @@ func fakeMain(mode string) int {
 		fmt.Println("Welcome")
 		ask("$ ")
 		return 3
+	case "readsecret":
+		_, err := ReadSecretLine(os.Stdin, os.Stderr, "SECRET-PROMPT:")
+		fmt.Println("read returned", err)
+		return 0
 	case "exit3":
 		fmt.Println("bye")
 		return 3
@@ -414,5 +420,36 @@ func TestHandoffNonZeroExitIsNotAFailure(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("没有结束")
+	}
+}
+
+func TestReadSecretLineRestoresEchoOnInterrupt(t *testing.T) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ptmx.Close(); _ = tty.Close() }()
+	argv, env := fakeArgv(t, "readsecret")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout = tty, tty
+	var stderr safeBuf
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ptmx) }()
+	waitFor(t, &stderr, "SECRET-PROMPT:")
+	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO != 0 {
+		t.Fatal("读取时应关闭回显")
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	err = cmd.Wait()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 130 {
+		t.Fatalf("应以 130 退出: %v", err)
+	}
+	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO == 0 {
+		t.Fatal("Ctrl-C 后终端回显没有恢复")
 	}
 }

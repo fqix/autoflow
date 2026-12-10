@@ -1,12 +1,15 @@
-# VPN login with openconnect: sudo password + VPN password + TOTP computed by autoflow.
+# VPN login with openconnect: sudo password + VPN password + a TOTP account managed by `autoflow otp`.
 # sudo -p sets a distinct prompt so the two password prompts cannot be confused.
 version: 1
 
 secrets:
   vpn_sudo_pw: {keychain: {service: sudo-local}}
   vpn_pw:      {keychain: {service: corp-vpn}}
-  vpn_seed:    {keychain: {service: corp-vpn-totp-seed}}   # base32 seed from the VPN's QR code
-  vpn_otp:     {totp: {seed: vpn_seed}}
+  # The TOTP account was added once with: autoflow otp add corp-vpn --qr vpn-qr.png
+  vpn_otp:     {otp: {name: corp-vpn}}
+  # Alternative without `autoflow otp`: keep the base32 seed in the keychain and compute it here.
+  # vpn_seed:  {keychain: {service: corp-vpn-totp-seed}}
+  # vpn_otp:   {totp: {seed: vpn_seed}}
 
 flows:
   vpn:

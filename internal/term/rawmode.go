@@ -3,7 +3,10 @@
 package term
 
 import (
+	"bytes"
+	"io"
 	"os"
+	"os/signal"
 	"syscall"
 	"unsafe"
 )
@@ -53,4 +56,57 @@ func makeRaw(f *os.File) (restore func(), err error) {
 		return nil, err
 	}
 	return func() { _ = setTermios(fd, old) }, nil
+}
+
+// ReadSecretLine reads one line from f. When f is a terminal the prompt is written to
+// out and echo is turned off while reading, so the secret is not shown on screen.
+func ReadSecretLine(f *os.File, out io.Writer, prompt string) ([]byte, error) {
+	if isTerminal(f) {
+		fd := f.Fd()
+		old, err := getTermios(fd)
+		if err != nil {
+			return nil, err
+		}
+		noEcho := *old
+		noEcho.Lflag &^= syscall.ECHO
+		noEcho.Lflag |= syscall.ICANON | syscall.ECHONL
+		if err := setTermios(fd, &noEcho); err != nil {
+			return nil, err
+		}
+		defer func() { _ = setTermios(fd, old) }()
+		// A signal would kill us before the defer runs and leave the terminal without echo:
+		// restore it first, then exit like an interrupted command.
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		done := make(chan struct{})
+		defer func() { signal.Stop(sigs); close(done) }()
+		go func() {
+			select {
+			case <-sigs:
+				_ = setTermios(fd, old)
+				_, _ = io.WriteString(out, "\n")
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+		_, _ = io.WriteString(out, prompt)
+	}
+	var line []byte
+	buf := make([]byte, 1)
+	for len(line) < 64<<10 {
+		n, err := f.Read(buf)
+		if n > 0 {
+			if buf[0] == '\n' {
+				break
+			}
+			line = append(line, buf[0])
+		}
+		if err != nil {
+			if err == io.EOF && len(line) > 0 {
+				break
+			}
+			return line, err
+		}
+	}
+	return bytes.TrimRight(line, "\r"), nil
 }

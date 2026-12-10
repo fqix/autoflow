@@ -66,10 +66,11 @@ const maxDepth = 4
 // Resolve returns the secret called name. OTP sources (cotp / totp) wait for a code this process has not sent yet.
 func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 	s, ok := r.Secrets[name]
-	if !ok || (s.Source() != "cotp" && s.Source() != "totp") {
+	if src := s.Source(); !ok || (src != "cotp" && src != "totp" && src != "otp") {
 		return r.resolve(ctx, name, 0)
 	}
-	unlock := r.lockOTP(name)
+	id := otpIdentity(s) // two secrets pointing at the same account share one guard
+	unlock := r.lockOTP(id)
 	defer unlock()
 	deadline := r.Now().Add(otpMaxWait)
 	for {
@@ -79,9 +80,9 @@ func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 		}
 		h := sha256.Sum256(v)
 		r.otpMu.Lock()
-		last, seen := r.lastOTP[name]
+		last, seen := r.lastOTP[id]
 		if !seen || last != h {
-			r.lastOTP[name] = h
+			r.lastOTP[id] = h
 			r.otpMu.Unlock()
 			return v, nil
 		}
@@ -98,6 +99,19 @@ func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// otpIdentity identifies the OTP account behind a secret, independent of the secret's name.
+func otpIdentity(s config.Secret) string {
+	switch s.Source() {
+	case "cotp":
+		return "cotp:" + strings.ToLower(s.Cotp.Issuer) + "/" + strings.ToLower(s.Cotp.Label)
+	case "otp":
+		return "otp:" + s.OTP.Keychain + "/" + s.OTP.Name
+	case "totp":
+		return "totp:" + s.TOTP.Seed
+	}
+	return ""
 }
 
 func (r *Resolver) lockOTP(name string) func() {
@@ -174,6 +188,13 @@ func (r *Resolver) fetch(ctx context.Context, name string, s config.Secret, dept
 		}
 		defer Wipe(seed)
 		return TOTP(seed, r.Now(), s.TOTP.Period, s.TOTP.Digits, s.TOTP.Algorithm)
+	case "otp":
+		k, err := OTPStore{Run: r.Run, Keychain: s.OTP.Keychain}.Get(ctx, s.OTP.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer Wipe(k.Secret)
+		return TOTP(k.Secret, r.Now(), k.Period, k.Digits, k.Algorithm)
 	case "command":
 		out, err := r.Run(ctx, nil, "/bin/sh", "-c", s.Command)
 		if err != nil {

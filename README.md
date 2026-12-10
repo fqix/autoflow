@@ -47,6 +47,7 @@ secrets:                      # exactly one source per secret
   seed: {env: VPN_SEED}
   vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # built-in RFC 6238
   tok:  {command: "gopass show -o x"}                    # stdout, trailing newline removed
+  tp:   {otp: {name: teleport}}                          # an account managed by `autoflow otp` (keychain)
 
 inventory:                    # batch target groups (ssh aliases, kube contexts, ...)
   dev: [host-a, host-b]
@@ -109,6 +110,26 @@ Templates use Go `text/template`; referencing a missing key is an error. Functio
 | `autoflow keep` / `status` / `launchd` | session keepalive, see below |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
+
+## OTP accounts
+
+autoflow can keep TOTP accounts itself, so cotp is optional. Each account is a macOS keychain item (service `autoflow-otp`, account = name) whose value is the `otpauth://` URI; issuer, digits and the other non-secret parameters are stored in the item's comment so they can be listed without reading the secret.
+
+```bash
+autoflow otp add teleport                 # prompts for an otpauth:// link or Base32 seed (no echo)
+pbpaste | autoflow otp add vpn --issuer VPN --digits 8     # from a pipe; flags apply to bare seeds
+autoflow otp add github --qr ~/Desktop/qr.png              # from a QR code image (needs zbarimg)
+autoflow otp list                         # names and parameters only, never the seed
+autoflow otp code teleport                # current code on stdout, seconds left on stderr
+autoflow otp rm vpn --yes                 # delete (irreversible)
+autoflow otp import-cotp --dry-run        # preview migrating every cotp account
+autoflow otp import-cotp --issuer 'teleport*'              # import matching accounts
+```
+
+- `add` never takes the secret as an argument; it reads a terminal without echo or a pipe, and writes to the keychain through `security -i` on stdin, so the seed never appears in argv / `ps`. After saving it prints the current code so you can compare it with your phone.
+- `import-cotp` runs `cotp export --otp-uri --path /dev/stdout` with the master password from the keychain (`--cotp-master`, default `cotp-master`), so the plaintext export stays in memory and is never written to a file. Existing names are skipped unless `--force`.
+- Use an account in a flow with `secrets: {x: {otp: {name: teleport}}}`; the replay protection described below applies to it as well.
+- `--keychain <path>` uses a specific keychain file instead of the default one (the tests use throwaway keychains this way).
 
 ## Advanced flows
 

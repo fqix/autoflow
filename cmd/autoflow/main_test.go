@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -289,5 +291,137 @@ func TestCLILaunchd(t *testing.T) {
 	}
 	if code, _, _ := run("launchd", "frob"); code != exitUsage {
 		t.Fatal("未知操作应退出 2")
+	}
+}
+
+func newTestKeychain(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("keychain tests need macOS")
+	}
+	kc := filepath.Join(t.TempDir(), "cli.keychain-db")
+	for _, args := range [][]string{{"create-keychain", "-p", "pw", kc}, {"set-keychain-settings", kc}, {"unlock-keychain", "-p", "pw", kc}} {
+		if out, err := exec.Command("security", args...).CombinedOutput(); err != nil {
+			t.Fatalf("security %v: %v\n%s", args, err, out)
+		}
+	}
+	t.Cleanup(func() { _ = exec.Command("security", "delete-keychain", kc).Run() })
+	return kc
+}
+
+func withStdin(t *testing.T, content string) {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := otpStdin
+	otpStdin = f
+	t.Cleanup(func() { otpStdin = old; _ = f.Close() })
+}
+
+const cliSeed = "JBSWY3DPEHPK3PXP"
+
+func TestCLIOTPLifecycle(t *testing.T) {
+	kc := newTestKeychain(t)
+	withStdin(t, "otpauth://totp/Teleport:alice?secret="+cliSeed+"&issuer=Teleport\n")
+	code, out, errs := run("otp", "add", "teleport", "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "已保存 teleport（Teleport / alice") || !strings.Contains(out, "当前验证码") {
+		t.Fatalf("add: %d\n%s%s", code, out, errs)
+	}
+	if strings.Contains(out+errs, cliSeed) {
+		t.Fatal("输出里不能出现密钥")
+	}
+	withStdin(t, "jbsw y3dp ehpk 3pxp\n")
+	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitFailed || !strings.Contains(errs, "已存在") {
+		t.Fatalf("重复添加应失败: %d %s", code, errs)
+	}
+	withStdin(t, "jbsw y3dp ehpk 3pxp\n")
+	if code, _, errs := run("otp", "add", "vpn", "--keychain", kc, "--issuer", "VPN", "--digits", "8"); code != exitOK {
+		t.Fatalf("裸密钥: %d %s", code, errs)
+	}
+	code, out, _ = run("otp", "list", "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "| teleport | Teleport | alice | SHA1 | 6 | 30s |") || !strings.Contains(out, "| vpn | VPN | - | SHA1 | 8 | 30s |") && !strings.Contains(out, "| vpn | VPN |  | SHA1 | 8 | 30s |") {
+		t.Fatalf("list:\n%s", out)
+	}
+	code, out, errs = run("otp", "code", "vpn", "--keychain", kc)
+	if code != exitOK || len(strings.TrimSpace(out)) != 8 || !strings.Contains(errs, "剩余") {
+		t.Fatalf("code: %d %q %s", code, out, errs)
+	}
+	if code, _, errs := run("otp", "rm", "vpn", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "--yes") {
+		t.Fatalf("没有 --yes 应拒绝删除: %d %s", code, errs)
+	}
+	if code, _, _ := run("otp", "rm", "vpn", "--keychain", kc, "--yes"); code != exitOK {
+		t.Fatal("rm --yes")
+	}
+	if code, _, _ := run("otp", "code", "vpn", "--keychain", kc); code != exitUsage {
+		t.Fatal("删除后 code 应报不存在")
+	}
+	withStdin(t, "otpauth://hotp/x?secret="+cliSeed+"&counter=1\n")
+	if code, _, errs := run("otp", "add", "h", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "只支持 totp") {
+		t.Fatalf("hotp 应拒绝: %d %s", code, errs)
+	}
+	withStdin(t, "otpauth://totp/x?secret="+cliSeed+"\n")
+	if code, _, errs := run("otp", "add", "x", "--keychain", kc, "--digits", "8"); code != exitUsage || !strings.Contains(errs, "只用于裸") {
+		t.Fatalf("URI 与参数选项同时使用应拒绝: %d %s", code, errs)
+	}
+	if code, _, _ := run("otp", "add", "9bad", "--keychain", kc); code != exitUsage {
+		t.Fatal("非法名字应拒绝")
+	}
+}
+
+func TestCLIOTPImportCotp(t *testing.T) {
+	kc := newTestKeychain(t)
+	bin := t.TempDir()
+	// Fake cotp: checks the master password from stdin and writes an otp-uri export to --path.
+	// The URIs are assembled at runtime so no literal otpauth secret sits in the source.
+	const seedB = "GEZDGNBVGY3TQOJQ"
+	uri := func(label, seed, issuer string) string {
+		return "otpauth://totp/" + label + "?" + "secret=" + seed + "&issuer=" + issuer
+	}
+	items := `{"items":["` + strings.Join([]string{
+		uri("Teleport:alice", cliSeed, "Teleport"), uri("JumpServer:alice", seedB, "JumpServer"),
+		uri("GitHub:a", cliSeed, "GitHub"), uri("GitHub:b", seedB, "GitHub"),
+	}, `","`) + `"]}`
+	fakeCotp := `#!/bin/sh
+read -r pw
+[ "$pw" = "master-pw" ] || { echo "wrong password" >&2; exit 1; }
+while [ $# -gt 0 ]; do [ "$1" = "--path" ] && out="$2"; shift; done
+printf '%s' '` + items + `' > "$out"
+`
+	// Fake security: answers the cotp master lookup, defers everything else to the real tool.
+	fakeSecurity := `#!/bin/sh
+if [ "$1" = "find-generic-password" ] && [ "$3" = "fake-master" ]; then echo master-pw; exit 0; fi
+exec /usr/bin/security "$@"
+`
+	for name, body := range map[string]string{"cotp": fakeCotp, "security": fakeSecurity} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	code, out, errs := run("otp", "import-cotp", "--keychain", kc, "--cotp-master", "fake-master", "--dry-run")
+	if code != exitOK || strings.Count(out, "将导入") != 4 || !strings.Contains(out, "github-a ← GitHub / a") || !strings.Contains(out, "teleport ← Teleport / alice") {
+		t.Fatalf("dry-run: %d\n%s%s", code, out, errs)
+	}
+	if _, out, _ := run("otp", "list", "--keychain", kc); !strings.Contains(out, "还没有") {
+		t.Fatal("dry-run 不应写入")
+	}
+	code, out, errs = run("otp", "import-cotp", "--keychain", kc, "--cotp-master", "fake-master", "--issuer", "t*")
+	if code != exitOK || strings.Count(out, "已导入") != 1 || !strings.Contains(out, "teleport") {
+		t.Fatalf("--issuer 过滤: %d\n%s%s", code, out, errs)
+	}
+	code, out, _ = run("otp", "import-cotp", "--keychain", kc, "--cotp-master", "fake-master")
+	if code != exitFailed || !strings.Contains(out, "已存在") || strings.Count(out, "已导入") != 3 {
+		t.Fatalf("已存在的账号不覆盖，其余照常导入: %d\n%s", code, out)
+	}
+	if strings.Contains(out, cliSeed) || strings.Contains(out, seedB) {
+		t.Fatal("输出里不能出现密钥")
 	}
 }

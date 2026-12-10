@@ -12,8 +12,10 @@ import (
 )
 
 var (
-	nameRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
-	regOutRe = regexp.MustCompile(`\.reg\.([A-Za-z][A-Za-z0-9_]*)\.out\b`)
+	nameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	// otpNameRe matches secret.ValidOTPName (kept here to avoid an import cycle).
+	otpNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
+	regOutRe  = regexp.MustCompile(`\.reg\.([A-Za-z][A-Za-z0-9_]*)\.out\b`)
 )
 
 // Lint checks references, regexps, templates and constraints and returns every problem (empty means OK).
@@ -126,10 +128,16 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 	}
 	switch s.Source() {
 	case "":
-		add("%s: 必须且只能指定一种来源（keychain / cotp / totp / command / env）", where)
+		add("%s: 必须且只能指定一种来源（keychain / cotp / totp / otp / command / env）", where)
 	case "keychain":
 		if s.Keychain.Service == "" {
 			add("%s: keychain.service 不能为空", where)
+		}
+	case "otp":
+		if s.OTP.Name == "" {
+			add("%s: otp.name 不能为空（autoflow otp list 查看已有账号）", where)
+		} else if !otpNameRe.MatchString(s.OTP.Name) {
+			add("%s: otp.name %q 无效：以字母开头，只含字母、数字和 . _ -", where, s.OTP.Name)
 		}
 	case "cotp":
 		if s.Cotp.Issuer == "" {

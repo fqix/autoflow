@@ -9,7 +9,7 @@ Hosts, services and keychain entries are placeholders: adapt them before use.
 | File / 文件 | Shows / 演示 |
 |---|---|
 | [autoflow.example.yaml](autoflow.example.yaml) | Teleport and JumpServer MFA logins, a handoff shell, a multi-step flow with ensure / register / when / retry / on_fail, commented keep entries<br>Teleport、JumpServer MFA 登录，handoff 交互 shell，含 ensure / register / when / retry / on_fail 的多步 flow，keep 条目示例 |
-| [vpn-openconnect.yaml](vpn-openconnect.yaml) | sudo + VPN password + built-in TOTP, telling two password prompts apart with `sudo -p`<br>sudo + VPN 密码 + 内置 TOTP，用 `sudo -p` 区分两个密码提示 |
+| [vpn-openconnect.yaml](vpn-openconnect.yaml) | sudo + VPN password + an `autoflow otp` account, telling two password prompts apart with `sudo -p`<br>sudo + VPN 密码 + `autoflow otp` 管理的 OTP 账号，用 `sudo -p` 区分两个密码提示 |
 | [db-cli.yaml](db-cli.yaml) | psql / mysql password prompts with handoff, plus a batch query across hosts<br>psql / mysql 密码自动应答后交还终端，以及跨主机批量查询 |
 | [network-device.yaml](network-device.yaml) | switch login, enable password, privileged CLI handoff; batch `show version`<br>交换机登录 + enable 密码后交还终端；批量 `show version` |
 | [kube-clusters.yaml](kube-clusters.yaml) | read-only checks across kube contexts with `--targets` and `check --json`<br>用 `--targets`、`check --json` 对多个集群做只读检查 |

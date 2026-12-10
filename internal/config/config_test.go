@@ -113,6 +113,8 @@ func TestLoadDirectoryMergesAndDetectsDuplicates(t *testing.T) {
 func TestLintFindsProblems(t *testing.T) {
 	cases := map[string]struct{ doc, want string }{
 		"no source":      {"secrets: {a: {}}", "必须且只能指定一种来源"},
+		"otp no name":    {"secrets: {a: {otp: {}}}", "otp.name 不能为空"},
+		"otp bad name":   {"secrets: {a: {otp: {name: 'tele port'}}}", "otp.name"},
 		"two sources":    {"secrets: {a: {env: X, command: y}}", "必须且只能指定一种来源"},
 		"totp self":      {"secrets: {a: {totp: {seed: a}}}", "不能引用自己"},
 		"totp bad seed":  {"secrets: {s: {cotp: {issuer: x}}, a: {totp: {seed: s}}}", "必须指向保存种子"},

@@ -47,6 +47,7 @@ const usage = `autoflow — 配置驱动的终端自动化
         --dry-run                       只展示计划：执行 guard 和 check，不取秘密、不执行 step
         --force                         忽略顶层 check，直接执行
   autoflow secrets check [name ...]     逐个取秘密验证来源可用（只显示长度，不显示值）
+  autoflow otp add|list|code|rm|import-cotp            管理 OTP 账号（存入 macOS 钥匙串，替代 cotp）
   autoflow version
 
 会话保持（只处理配置里 keep 列出的条目）:
@@ -104,6 +105,15 @@ type opts struct {
 	once        bool
 	reset       bool
 	state       string
+	keychain    string
+	yes         bool
+	qr          string
+	issuer      string
+	account     string
+	algorithm   string
+	digits      int
+	period      int
+	cotpMaster  string
 	args        []string
 }
 
@@ -125,6 +135,15 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs.BoolVar(&o.once, "once", false, "keep 只跑一轮")
 	fs.BoolVar(&o.reset, "reset", false, "keep 清除停用状态")
 	fs.StringVar(&o.state, "state", keep.DefaultStatePath(), "keep 状态文件")
+	fs.StringVar(&o.keychain, "keychain", "", "otp：钥匙串文件（默认登录钥匙串）")
+	fs.BoolVar(&o.yes, "yes", false, "otp rm：确认删除")
+	fs.StringVar(&o.qr, "qr", "", "otp add：从二维码图片导入")
+	fs.StringVar(&o.issuer, "issuer", "", "otp add：裸密钥的 issuer；import-cotp：按 issuer 过滤（通配）")
+	fs.StringVar(&o.account, "account", "", "otp add：裸密钥的账号名")
+	fs.StringVar(&o.algorithm, "algorithm", "", "otp add：裸密钥的算法 SHA1/SHA256/SHA512")
+	fs.IntVar(&o.digits, "digits", 0, "otp add：裸密钥的位数")
+	fs.IntVar(&o.period, "period", 0, "otp add：裸密钥的周期（秒）")
+	fs.StringVar(&o.cotpMaster, "cotp-master", secret.DefaultCotpMasterService, "otp import-cotp：cotp 主密码的钥匙串 service")
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err
@@ -168,6 +187,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return cmdLaunchd(o, stdout, stderr)
 	case "keep":
 		return cmdKeep(o, stdout, stderr)
+	case "otp":
+		return cmdOTP(o, stdout, stderr)
 	}
 	cfg, err := config.Load(o.config)
 	if err != nil {

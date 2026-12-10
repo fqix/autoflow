@@ -47,6 +47,7 @@ secrets:                      # 每个 secret 只能有一种来源
   seed: {env: VPN_SEED}
   vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # 内置 RFC 6238
   tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
+  tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号（存在钥匙串）
 
 inventory:                    # 批量目标分组（ssh 别名、kube context 等）
   dev: [host-a, host-b]
@@ -109,6 +110,26 @@ keep:                         # 会话保持条目，只有列在这里的才会
 | `autoflow keep` / `status` / `launchd` | 会话保持，见下文 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
+
+## OTP 账号管理
+
+autoflow 可以自己管理 TOTP 账号，cotp 不再是必需的。每个账号是 macOS 钥匙串里的一条通用密码：service 为 `autoflow-otp`，account 为账号名，值是 `otpauth://` 链接；issuer、位数等不敏感的参数放在条目的注释里，列出账号时不需要读取密钥。
+
+```bash
+autoflow otp add teleport                 # 提示输入 otpauth:// 链接或 Base32 密钥（不回显）
+pbpaste | autoflow otp add vpn --issuer VPN --digits 8     # 从管道传入；裸密钥时这些参数生效
+autoflow otp add github --qr ~/Desktop/qr.png              # 从二维码图片导入（需要 zbarimg）
+autoflow otp list                         # 只显示名字和参数，不显示密钥
+autoflow otp code teleport                # 当前验证码输出到 stdout，剩余秒数输出到 stderr
+autoflow otp rm vpn --yes                 # 删除（不可恢复）
+autoflow otp import-cotp --dry-run        # 预览把 cotp 里的账号全部迁移过来
+autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的账号
+```
+
+- `add` 不接受把密钥写在参数里：只从不回显的终端或管道读取，再通过 stdin 交给 `security -i` 写入钥匙串，密钥不会出现在命令行参数和 `ps` 里。保存后会显示当前验证码，方便和手机核对。
+- `import-cotp` 用钥匙串里的主密码（`--cotp-master`，默认 `cotp-master`）执行 `cotp export --otp-uri --path /dev/stdout`，导出的明文只在内存里，不写文件。同名账号已存在时跳过，加 `--force` 才覆盖。
+- 在 flow 里引用：`secrets: {x: {otp: {name: teleport}}}`，同样受下文的 OTP 防重放保护。
+- `--keychain <路径>` 可以指定钥匙串文件，不用默认钥匙串（测试就是用临时钥匙串这样做的）。
 
 ## 编排进阶
 

@@ -38,6 +38,7 @@ type Secret struct {
 	Keychain *KeychainRef `yaml:"keychain"`
 	Cotp     *CotpRef     `yaml:"cotp"`
 	TOTP     *TOTPRef     `yaml:"totp"`
+	OTP      *OTPRef      `yaml:"otp"`
 	Command  string       `yaml:"command"`
 	Env      string       `yaml:"env"`
 }
@@ -54,6 +55,13 @@ type CotpRef struct {
 	Issuer string `yaml:"issuer"`
 	Label  string `yaml:"label"`
 	Master string `yaml:"master"`
+}
+
+// OTPRef uses an OTP account managed by `autoflow otp` (stored in the macOS keychain).
+// Keychain optionally names a keychain file; empty means the default keychain.
+type OTPRef struct {
+	Name     string `yaml:"name"`
+	Keychain string `yaml:"keychain"`
 }
 
 // TOTPRef makes autoflow compute the OTP itself (RFC 6238). Seed names the secret holding the base32 seed.
@@ -75,6 +83,9 @@ func (s Secret) Source() string {
 	}
 	if s.TOTP != nil {
 		kinds = append(kinds, "totp")
+	}
+	if s.OTP != nil {
+		kinds = append(kinds, "otp")
 	}
 	if s.Command != "" {
 		kinds = append(kinds, "command")
