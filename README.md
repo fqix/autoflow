@@ -7,7 +7,7 @@ English | [简体中文](README.zh-CN.md)
 Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
 
 - **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`), or the flow can serve as an ssh `ProxyCommand` so ssh / scp / rsync / VS Code Remote-SSH pass an MFA bastion on their own (`autoflow proxy`)
-- **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`, in order or as a dependency graph (`needs`, independent steps in parallel); `on_fail` cleanup when something fails
+- **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`, in order or as a dependency graph (`needs`, independent steps in parallel); named outputs between steps (`$AUTOFLOW_OUTPUT`, as in GitHub Actions); `on_fail` cleanup when something fails
 - **Idempotent**: a flow can declare a `check`; it is skipped when the check already passes and re-checked after running
 - **Batch**: `--targets` runs one flow over an inventory group or a list in parallel, with per-target prefixed output and a summary table or `--json`; when many targets `ensure` the same login flow, it logs in only once
 - **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying; a launchd agent (macOS) or systemd user unit (Linux) can run it in the background
@@ -95,6 +95,10 @@ flows:
         retry: {times: 2, delay: 5s}
         timeout: 30s
         ignore_error: false              # true: keep going; register still records rc / out of the failure
+      - id: build                  # with an id: {{.steps.build.outcome}} / .rc / .outputs.<key>
+        run: 'echo "tag=v1" >> "$AUTOFLOW_OUTPUT"'
+        outputs: [tag]             # later: {{.steps.build.outputs.tag}}
+        sensitive_outputs: []      # only via send_reg: build.<key>
       - run: [vault, read, -field=token, secret/x]
         register: tok
         sensitive: true            # never forwarded, logged or usable in templates; only via send_reg
@@ -176,6 +180,26 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 - Referencing `{{.reg.name.out}}` in a template is rejected by lint; the value can only be sent to a prompt with an interact `send_reg`, and it is masked as `******` in output too. It is wiped when the flow ends.
 - Useful for "fetch a one-time token with a command, then feed it to an interactive login".
 
+### Passing values between steps (outputs)
+
+`register` keeps a step's whole output; named outputs pass exactly the values you pick, the way GitHub Actions' `$GITHUB_OUTPUT` does. A `run` or `interact` step with an `id` appends lines to `$AUTOFLOW_OUTPUT` and declares the keys:
+
+```yaml
+steps:
+  - id: resolve
+    run: |
+      echo "digest=$(crane digest ghcr.io/example/web:1.4)" >> "$AUTOFLOW_OUTPUT"
+      printf 'notes<<EOF\nline 1\nline 2\nEOF\n' >> "$AUTOFLOW_OUTPUT"
+    outputs: [digest, notes]
+  - run: [kubectl, set, image, deploy/web, "web=ghcr.io/example/web@{{.steps.resolve.outputs.digest}}"]
+```
+
+- Format: `key=value` per line, or `key<<DELIM` ... `DELIM` for multi-line values; a later line for the same key wins. Keys start with a letter or `_`.
+- `{{.steps.<id>.outcome}}` is `success`, `failure` or `skipped` (empty when the step never ran), and `.rc` its exit status, so `when` and `on_fail` can branch on any earlier step. Outputs written before a failure are kept.
+- A declared output the step did not write fails the step; an undeclared one is ignored with a 🟡 line.
+- `sensitive_outputs: [key]` keeps a value out of templates, logs and batch results; send it to a prompt with `send_reg: <id>.<key>`. `$AUTOFLOW_OUTPUT` is a pipe (`/dev/fd/3`), not a file, so no value touches the disk, and it is wiped when the flow ends.
+- Lint checks every `{{.steps...}}` reference: the id exists, the step runs earlier (in a graph: is needed, directly or not), and the key is declared. Up to 1 MiB per step; `--dry-run` shows placeholders such as `‹resolve.digest›`. Example: [examples/outputs.yaml](examples/outputs.yaml).
+
 ### Dependency graphs (needs)
 
 Give steps an `id` and list what each `needs`; as soon as any step uses `needs`, the flow runs as a graph. A step starts once the steps it needs have finished, independent steps run in parallel (up to `max_parallel`, default 4), and branches join again. Flows without `needs` keep running their steps in order.
@@ -191,8 +215,17 @@ flows:
 ```
 
 - The first failure cancels the steps still running (their process groups are killed) and starts no more; then `on_fail` runs, in order. A failure with `ignore_error`, or a step skipped by `when`, counts as finished and unblocks its dependents.
-- A step may only read registers (`{{.reg.x...}}`, `send_reg`) of steps it needs, directly or through others; lint rejects the rest, since in parallel the value might not exist yet. Lint also rejects unknown or cyclic `needs`, duplicate ids, `needs` in `on_fail`, and handoff / proxy steps (they need the terminal).
-- Output lines are prefixed with the step id, so parallel output never interleaves mid-line. `--dry-run` prints the levels (which steps run together) and shows placeholders such as `‹nodes_a output›` for registers.
+- A step may only read registers and outputs (`{{.reg.x...}}`, `{{.steps.x...}}`, `send_reg`) of steps it needs, directly or through others; lint rejects the rest, since in parallel the value might not exist yet. Lint also rejects unknown or cyclic `needs`, duplicate ids, `needs` in `on_fail`, and handoff / proxy steps (they need the terminal).
+- Before running, the graph is printed one step per line: its level, what it needs, and markers for `when` / `ignore_error`:
+
+  ```
+  📊 graph: 3 steps in 2 levels, up to 3 at a time
+    L1  cluster-a
+    L1  cluster-b
+    L2  summary    <- cluster-a, cluster-b
+  ```
+
+- Output lines are prefixed with the step id, so parallel output never interleaves mid-line. `--dry-run` also prints each level as it goes and shows placeholders such as `‹nodes_a output›` for registers.
 - Secrets behave as before: OTP sources are still resolved one at a time and never repeat a code. Example: [examples/dag.yaml](examples/dag.yaml).
 
 ### Handing the terminal back (handoff)

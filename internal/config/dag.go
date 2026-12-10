@@ -57,46 +57,27 @@ func Ancestors(steps []Step) []map[int]bool {
 
 // stepRegRefs lists the registers a step reads: in templates and through send_reg.
 func stepRegRefs(s Step) []string {
-	var texts []string
-	add := func(c Command) {
-		texts = append(texts, c.Shell)
-		texts = append(texts, c.Argv...)
-	}
-	texts = append(texts, s.When)
-	add(s.Run)
 	var refs []string
+	for _, t := range stepTexts(s) {
+		for _, m := range regRefRe.FindAllStringSubmatch(t, -1) {
+			refs = append(refs, m[1])
+		}
+	}
+	add := func(sendReg string) {
+		if sendReg != "" && !strings.Contains(sendReg, ".") {
+			refs = append(refs, sendReg)
+		}
+	}
 	if in := s.Interact; in != nil {
-		add(in.Run)
 		for _, a := range in.Answers {
-			texts = append(texts, a.Text)
-			if a.SendReg != "" {
-				refs = append(refs, a.SendReg)
-			}
+			add(a.SendReg)
 		}
 	}
 	if b := s.Browser; b != nil {
-		texts = append(texts, b.State)
 		for _, a := range b.Actions {
-			texts = append(texts, a.Goto, a.Click, a.WaitFor)
 			if a.Fill != nil {
-				texts = append(texts, a.Fill.Selector, a.Fill.Text)
-				if a.Fill.SendReg != "" {
-					refs = append(refs, a.Fill.SendReg)
-				}
+				add(a.Fill.SendReg)
 			}
-			if a.Press != nil {
-				texts = append(texts, a.Press.Selector)
-			}
-		}
-	}
-	if e := s.Ensure; e != nil {
-		for _, v := range e.Params {
-			texts = append(texts, v)
-		}
-	}
-	for _, t := range texts {
-		for _, m := range regRefRe.FindAllStringSubmatch(t, -1) {
-			refs = append(refs, m[1])
 		}
 	}
 	return refs
@@ -190,6 +171,15 @@ func lintDAG(c *Config, name string, f *Flow, add func(string, ...any)) {
 	}
 	anc := Ancestors(f.Steps)
 	for i, s := range f.Steps {
+		for _, ref := range StepIDRefs(s) {
+			j, ok := ids[ref]
+			if !ok {
+				continue // lint reports unknown ids elsewhere
+			}
+			if j == i || !anc[i][j] {
+				add("%s: steps[%d] uses step %q, which it does not need (add %s to its needs)", where, i, ref, ref)
+			}
+		}
 		for _, ref := range stepRegRefs(s) {
 			j, ok := producer[ref]
 			if !ok {
@@ -205,4 +195,68 @@ func lintDAG(c *Config, name string, f *Flow, add func(string, ...any)) {
 			}
 		}
 	}
+}
+
+// stepTexts returns every template string of a step.
+func stepTexts(s Step) []string {
+	texts := []string{s.When, s.Run.Shell}
+	texts = append(texts, s.Run.Argv...)
+	if in := s.Interact; in != nil {
+		texts = append(texts, in.Run.Shell)
+		texts = append(texts, in.Run.Argv...)
+		for _, a := range in.Answers {
+			texts = append(texts, a.Text)
+		}
+	}
+	if b := s.Browser; b != nil {
+		texts = append(texts, b.State)
+		for _, a := range b.Actions {
+			texts = append(texts, a.Goto, a.Click, a.WaitFor)
+			if a.Fill != nil {
+				texts = append(texts, a.Fill.Selector, a.Fill.Text)
+			}
+			if a.Press != nil {
+				texts = append(texts, a.Press.Selector)
+			}
+		}
+	}
+	if e := s.Ensure; e != nil {
+		for _, v := range e.Params {
+			texts = append(texts, v)
+		}
+	}
+	return texts
+}
+
+// stepsIDRe finds {{.steps.ID...}} references.
+var stepsIDRe = regexp.MustCompile(`\.steps\.([A-Za-z][A-Za-z0-9_-]*)`)
+
+// StepIDRefs lists the step ids a step reads: {{.steps.<id>...}} in templates and
+// send_reg: <id>.<key>.
+func StepIDRefs(s Step) []string {
+	var refs []string
+	for _, t := range stepTexts(s) {
+		for _, m := range stepsIDRe.FindAllStringSubmatch(t, -1) {
+			refs = append(refs, m[1])
+		}
+	}
+	sendRegs := []string{}
+	if in := s.Interact; in != nil {
+		for _, a := range in.Answers {
+			sendRegs = append(sendRegs, a.SendReg)
+		}
+	}
+	if b := s.Browser; b != nil {
+		for _, a := range b.Actions {
+			if a.Fill != nil {
+				sendRegs = append(sendRegs, a.Fill.SendReg)
+			}
+		}
+	}
+	for _, sr := range sendRegs {
+		if id, _, dotted := strings.Cut(sr, "."); dotted {
+			refs = append(refs, id)
+		}
+	}
+	return refs
 }

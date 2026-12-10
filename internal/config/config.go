@@ -243,6 +243,14 @@ type Step struct {
 	// Sensitive only applies to a run with register: the output is never forwarded, logged or usable in templates;
 	// it can only be sent to a prompt with an interact send_reg answer.
 	Sensitive bool `yaml:"sensitive"`
+	// Outputs and SensitiveOutputs declare named values a run / interact step writes to
+	// $AUTOFLOW_OUTPUT, as in GitHub Actions' $GITHUB_OUTPUT: "key=value" lines, or
+	// "key<<DELIM" ... "DELIM" for multi-line values. It is a pipe, never a file on disk.
+	// They need an id: later steps read ordinary outputs as {{.steps.<id>.outputs.<key>}},
+	// sensitive ones only through send_reg: <id>.<key>. A declared output the step did not
+	// write fails the step.
+	Outputs          []string `yaml:"outputs"`
+	SensitiveOutputs []string `yaml:"sensitive_outputs"`
 }
 
 // Kind returns the step kind, or "" when none or more than one is set.

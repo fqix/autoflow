@@ -1,0 +1,64 @@
+# Named outputs between steps, the GitHub Actions way: a run / interact step with an id
+# appends "key=value" lines (or "key<<EOF" ... "EOF" for multi-line values) to $AUTOFLOW_OUTPUT
+# and declares the keys under outputs; later steps read {{.steps.<id>.outputs.<key>}}, and
+# {{.steps.<id>.outcome}} (success / failure / skipped) and .rc. Keys under sensitive_outputs
+# never reach templates or logs: they are sent to a prompt with send_reg: <id>.<key>.
+# $AUTOFLOW_OUTPUT is a pipe, not a file, so nothing is written to disk.
+#
+#   autoflow run pin-image -p ref=ghcr.io/example/web:1.4 --dry-run
+version: 1
+
+flows:
+  pin-image:
+    desc: resolve an image tag to its digest, deploy the digest, report what changed
+    params:
+      ctx: {allow: [staging-cluster], default: staging-cluster}
+      ref: {required: true}                              # -p ref=ghcr.io/example/web:1.4
+    steps:
+      - id: resolve
+        run:
+          - sh
+          - -c
+          - |
+            digest=$(crane digest "$1") || exit 1
+            echo "digest=$digest" >> "$AUTOFLOW_OUTPUT"
+            echo "image=${1%:*}@$digest" >> "$AUTOFLOW_OUTPUT"
+            {
+              echo "labels<<EOF"
+              crane config "$1" | jq -r '.config.Labels // {} | to_entries[] | "\(.key)=\(.value)"'
+              echo "EOF"
+            } >> "$AUTOFLOW_OUTPUT"
+          - sh
+          - "{{.params.ref}}"
+        outputs: [digest, image, labels]
+        timeout: 1m
+      - id: deploy
+        run: [kubectl, --context, "{{.params.ctx}}", -n, web, set, image, deploy/web, "web={{.steps.resolve.outputs.image}}"]
+      - name: report
+        run: [sh, -c, 'printf "deployed %s\n%s\n" "$1" "$2"', sh, "{{.steps.resolve.outputs.digest}}", "{{.steps.resolve.outputs.labels}}"]
+    on_fail:
+      - name: say where it stopped
+        run: [sh, -c, 'echo "resolve: $1, deploy: $2" >&2', sh, "{{.steps.resolve.outcome}}", "{{.steps.deploy.outcome}}"]
+
+  db-shell:
+    desc: psql with a short-lived password from Vault, handed back to you
+    steps:
+      - id: creds
+        run:
+          - sh
+          - -c
+          - |
+            set -o pipefail 2>/dev/null
+            vault read -format=json database/creds/readonly |
+              jq -er '"user=\(.data.username)", "password=\(.data.password)"' >> "$AUTOFLOW_OUTPUT"
+        outputs: [user]
+        sensitive_outputs: [password]         # only usable through send_reg: creds.password
+        timeout: 30s
+      - interact:
+          run: [psql, -h, db.example.com, -U, "{{.steps.creds.outputs.user}}", -d, app, -W]
+          answers:
+            - {expect: 'Password( for user \S+)?:\s*$', send_reg: creds.password}
+          fail: ['authentication failed']
+          handoff: true
+          success: ['=>\s*$']
+        timeout: 60s

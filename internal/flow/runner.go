@@ -179,6 +179,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	}
 	data := r.data(params, map[string]tmpl.Reg{})
 	data.Secret = map[string][]byte{}
+	data.Steps = initSteps(f.Steps)
 	defer func() {
 		for _, v := range data.Secret {
 			secret.Wipe(v)
@@ -237,6 +238,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 				if s.Register != "" {
 					data.Reg[s.Register] = dryRunReg(s)
 				}
+				recordStep(data, s, dryRunOutputs(s), "success")
 				continue
 			}
 			if s.When != "" {
@@ -247,12 +249,14 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 						if s.Register != "" {
 							data.Reg[s.Register] = dryRunReg(s)
 						}
+						recordStep(data, s, dryRunOutputs(s), "success")
 						continue
 					}
 					return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
 				}
 				if !tmpl.Truthy(w) {
 					r.logf(depth, "⏩ %s (when is false)", label)
+					recordStep(data, s, nil, "skipped")
 					continue
 				}
 			}
@@ -260,6 +264,14 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			r.logf(depth, "⏳ %s ...", label)
 			reg, err := r.step(ctx, s, data, stack, name, depth)
 			dur := time.Since(start).Round(100 * time.Millisecond)
+			switch {
+			case r.DryRun:
+				recordStep(data, s, dryRunOutputs(s), "success")
+			case err != nil:
+				recordStep(data, s, reg, "failure")
+			default:
+				recordStep(data, s, reg, "success")
+			}
 			if err != nil {
 				if s.IgnoreError && !errors.Is(err, ErrUsage) {
 					r.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
@@ -349,13 +361,18 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 			r.logf(depth+1, "🔁 attempt %d/%d (after %v); last failure: %v", a, attempts, delay, lastErr)
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return lastReg, ctx.Err()
 			case <-time.After(delay):
 			}
 		}
 		reg, err := r.once(ctx, s, data, stack, self, depth)
 		if err == nil {
 			return reg, nil
+		}
+		if lastReg != nil {
+			for _, v := range lastReg.SecretOutputs { // superseded attempt
+				wipe(v)
+			}
 		}
 		lastErr, lastReg = err, reg
 		// Never retry usage errors, lockout protection, fail-pattern hits, or runs that already sent a secret:
@@ -385,12 +402,35 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 			r.logf(depth+1, "dry-run: %s", strings.Join(argv, " "))
 			return nil, nil
 		}
-		if s.Sensitive {
-			return r.runSensitive(ctx, argv, s, data, depth)
+		var op *outputPipe
+		if hasOutputs(s) {
+			if op, err = newOutputPipe(); err != nil {
+				return nil, err
+			}
 		}
-		return r.runCmd(ctx, argv, s.Timeout.D())
+		var reg *tmpl.Reg
+		if s.Sensitive {
+			reg, err = r.runSensitive(ctx, argv, s, data, depth, op)
+		} else {
+			reg, err = r.runCmd(ctx, argv, s.Timeout.D(), op)
+		}
+		if op != nil {
+			return r.applyOutputs(s, op, reg, err, depth)
+		}
+		return reg, err
 	case "interact":
-		return r.interact(ctx, s, data, depth)
+		var op *outputPipe
+		if hasOutputs(s) && !r.DryRun {
+			var err error
+			if op, err = newOutputPipe(); err != nil {
+				return nil, err
+			}
+		}
+		reg, err := r.interact(ctx, s, data, depth, op)
+		if op != nil {
+			return r.applyOutputs(s, op, reg, err, depth)
+		}
+		return reg, err
 	case "browser":
 		return r.browserStep(ctx, s, data, depth)
 	case "ensure":
@@ -429,7 +469,7 @@ func (r *Runner) argv(c config.Command, data tmpl.Data) ([]string, error) {
 
 // runSensitive runs a command whose output must stay secret: nothing is forwarded or
 // logged, and the trimmed stdout is kept only in data.Secret for send_reg.
-func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step, data tmpl.Data, depth int) (*tmpl.Reg, error) {
+func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step, data tmpl.Data, depth int, op *outputPipe) (*tmpl.Reg, error) {
 	if t := s.Timeout.D(); t > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, t)
@@ -438,7 +478,7 @@ func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step,
 	cmd := groupCommand(ctx, argv)
 	var out, errOut limitedBuffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	err := cmd.Run()
+	err := startWait(cmd, op)
 	reg := &tmpl.Reg{Sensitive: true}
 	if cmd.ProcessState != nil {
 		reg.Rc = cmd.ProcessState.ExitCode()
@@ -472,7 +512,7 @@ func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step,
 }
 
 // runCmd runs a non-interactive command, forwarding and capturing its output.
-func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duration) (*tmpl.Reg, error) {
+func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duration, op *outputPipe) (*tmpl.Reg, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -482,7 +522,7 @@ func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duratio
 	var buf limitedBuffer
 	cmd.Stdout = io.MultiWriter(r.Stdout, &buf)
 	cmd.Stderr = io.MultiWriter(r.Stderr, &buf)
-	err := cmd.Run()
+	err := startWait(cmd, op)
 	reg := &tmpl.Reg{Out: strings.TrimRight(buf.String(), "\r\n")}
 	if cmd.ProcessState != nil {
 		reg.Rc = cmd.ProcessState.ExitCode()
@@ -496,7 +536,7 @@ func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duratio
 	return reg, nil
 }
 
-func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, depth int) (*tmpl.Reg, error) {
+func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, depth int, op *outputPipe) (*tmpl.Reg, error) {
 	in := s.Interact
 	argv, err := r.argv(in.Run, data)
 	if err != nil {
@@ -540,15 +580,7 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 		case a.SendReg != "":
 			name := a.SendReg
 			ta.Label, ta.Secret = "register "+name, true
-			ta.Value = func(context.Context) ([]byte, error) {
-				if v, ok := data.Secret[name]; ok {
-					return append([]byte(nil), v...), nil
-				}
-				if reg, ok := data.Reg[name]; ok && !reg.Sensitive {
-					return []byte(reg.Out), nil
-				}
-				return nil, fmt.Errorf("register %q has no value yet (an earlier step did not run or failed)", name)
-			}
+			ta.Value = func(context.Context) ([]byte, error) { return sendRegValue(data, name) }
 		default:
 			text := a.Text
 			ta.Label = fmt.Sprintf("text %q", text)
@@ -589,10 +621,12 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 		Handoff: in.Handoff,
 		Stdin:   r.Stdin,
 		// Proxy mode; ProxyOut stays a nil interface unless the step is a proxy step.
-		ProxyIn:   proxyIn(in.Proxy, r.ProxyIn),
-		ProxyOut:  proxyOut(in.Proxy, r.ProxyOut),
-		OnConnect: r.OnProxyConnect,
-		Log:       func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
+		ProxyIn:    proxyIn(in.Proxy, r.ProxyIn),
+		ProxyOut:   proxyOut(in.Proxy, r.ProxyOut),
+		OnConnect:  r.OnProxyConnect,
+		Log:        func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
+		Env:        outputEnvFor(op),
+		ExtraFiles: outputFiles(op),
 	})
 	reg := &tmpl.Reg{Out: strings.TrimRight(res.Tail, "\r\n"), Rc: res.ExitCode}
 	if err != nil {
@@ -859,7 +893,9 @@ func proxyOut(on bool, w io.Writer) io.Writer {
 
 // dryRunUnknown reports a when condition that reads registers: dry-run produces none, so it
 // cannot tell whether the step would run.
-func dryRunUnknown(when string) bool { return strings.Contains(when, ".reg.") }
+func dryRunUnknown(when string) bool {
+	return strings.Contains(when, ".reg.") || strings.Contains(when, ".steps.")
+}
 
 // dryRunReg stands in for a register in dry-run, so later commands still render as a plan.
 func dryRunReg(s config.Step) tmpl.Reg {

@@ -24,6 +24,9 @@ type dagResult struct {
 	secret map[string][]byte // sensitive registers the step added
 	err    error             // nil also for skipped steps and ignored failures
 	label  string
+	// outcome is the step's GitHub-style outcome (success / failure / skipped); empty when
+	// it never got to run.
+	outcome string
 }
 
 // stepLabel names a step in logs: its ID, else its position.
@@ -67,12 +70,56 @@ func dagLevels(steps []config.Step) [][]int {
 	return levels
 }
 
+// graphLines draws the graph as text, one step per line, grouped by level:
+//
+//	L1  cluster-a
+//	L1  cluster-b
+//	L2  summary    <- cluster-a, cluster-b
+//	L3  notify     <- summary  [when]
+func graphLines(steps []config.Step, levels [][]int) []string {
+	width := 0
+	for i, st := range steps {
+		width = max(width, len(stepLabel(i, st)))
+	}
+	var lines []string
+	for li, lv := range levels {
+		for _, i := range lv {
+			st := steps[i]
+			line := fmt.Sprintf("L%d  %s", li+1, stepLabel(i, st))
+			if len(st.Needs) > 0 {
+				line = fmt.Sprintf("L%d  %-*s  <- %s", li+1, width, stepLabel(i, st), strings.Join(st.Needs, ", "))
+			}
+			var marks []string
+			if st.When != "" {
+				marks = append(marks, "when")
+			}
+			if st.IgnoreError {
+				marks = append(marks, "ignore_error")
+			}
+			if len(marks) > 0 {
+				line += "  [" + strings.Join(marks, ", ") + "]"
+			}
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// logGraph prints the graph before a run, so the order and the parallelism are visible.
+func (r *Runner) logGraph(steps []config.Step, levels [][]int, limit, depth int) {
+	r.logf(depth, "📊 graph: %d steps in %d levels, up to %d at a time", len(steps), len(levels), limit)
+	for _, l := range graphLines(steps, levels) {
+		r.logf(depth+1, "%s", l)
+	}
+}
+
 // copyData gives a step its own view of the flow data: steps run concurrently, and a step
 // only reads registers of steps it needs (lint enforces this), which have all finished.
 func copyData(d tmpl.Data) tmpl.Data {
 	c := d
 	c.Reg = maps.Clone(d.Reg)
 	c.Secret = maps.Clone(d.Secret)
+	c.Steps = maps.Clone(d.Steps)
 	if c.Reg == nil {
 		c.Reg = map[string]tmpl.Reg{}
 	}
@@ -88,6 +135,11 @@ func copyData(d tmpl.Data) tmpl.Data {
 func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, stack []string, name string, depth int) (string, error) {
 	steps := f.Steps
 	levels := dagLevels(steps)
+	limit := f.MaxParallel
+	if limit <= 0 {
+		limit = defaultMaxParallel
+	}
+	r.logGraph(steps, levels, limit, depth)
 	if r.DryRun {
 		for li, lv := range levels {
 			labels := make([]string, len(lv))
@@ -98,7 +150,7 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 			if len(lv) == 1 {
 				mode = "alone"
 			}
-			r.logf(depth, "📊 level %d (%s): %s", li+1, mode, strings.Join(labels, ", "))
+			r.logf(depth, "▸ level %d (%s): %s", li+1, mode, strings.Join(labels, ", "))
 			for _, i := range lv {
 				res := r.dagStep(ctx, i, steps[i], copyData(data), stack, name, depth, r.Stdout, r.Stderr)
 				if res.err != nil {
@@ -107,15 +159,12 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 				if steps[i].Register != "" {
 					data.Reg[steps[i].Register] = dryRunReg(steps[i])
 				}
+				recordStep(data, steps[i], dryRunOutputs(steps[i]), "success")
 			}
 		}
 		return "", nil
 	}
 
-	limit := f.MaxParallel
-	if limit <= 0 {
-		limit = defaultMaxParallel
-	}
 	ids := config.StepIDs(steps)
 	children := make([][]int, len(steps))
 	pending := make([]int, len(steps))
@@ -127,7 +176,6 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 			}
 		}
 	}
-	r.logf(depth, "📊 %d steps as a graph, up to %d at a time", len(steps), limit)
 
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -180,6 +228,9 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 		}
 		if res.err == nil && steps[res.idx].Register != "" && res.reg != nil {
 			data.Reg[steps[res.idx].Register] = *res.reg
+		}
+		if res.outcome != "" {
+			recordStep(data, steps[res.idx], res.reg, res.outcome)
 		}
 		dataMu.Unlock()
 		if res.err != nil {
@@ -236,6 +287,7 @@ func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data,
 		}
 		if !tmpl.Truthy(w) {
 			rr.logf(depth, "⏩ %s (when is false)", label)
+			res.outcome = "skipped"
 			return res
 		}
 	}
@@ -244,6 +296,10 @@ func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data,
 	reg, err := rr.step(ctx, s, d, stack, name, depth)
 	dur := time.Since(t0).Round(100 * time.Millisecond)
 	res.reg = reg
+	res.outcome = "success"
+	if err != nil {
+		res.outcome = "failure"
+	}
 	res.secret = map[string][]byte{}
 	for k, v := range d.Secret {
 		if _, had := before[k]; !had {

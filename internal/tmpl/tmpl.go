@@ -16,6 +16,8 @@ type Data struct {
 	Vars   map[string]string
 	Params map[string]string
 	Reg    map[string]Reg
+	// Steps holds results of steps with an id: {{.steps.<id>.outputs.<key>}}, .outcome, .rc.
+	Steps map[string]StepResult
 	// Fail is only set inside on_fail: step (the failed step) and error (first line of the error).
 	Fail map[string]string
 	// Secret holds outputs of sensitive registers, for interact send_reg only; templates cannot see it.
@@ -28,6 +30,18 @@ type Reg struct {
 	Rc  int
 	// When Sensitive is true, Out is empty and referencing .out in a template is an error; the value lives in Data.Secret.
 	Sensitive bool
+	// Outputs and SecretOutputs carry a step's named outputs up to the runner, which files
+	// them under Data.Steps / Data.Secret; templates never see them through .reg.
+	Outputs       map[string]string
+	SecretOutputs map[string][]byte
+}
+
+// StepResult is what {{.steps.<id>...}} exposes, like GitHub Actions' steps context:
+// outputs (ordinary named outputs), outcome (success / failure / skipped) and rc.
+type StepResult struct {
+	Outputs map[string]string
+	Outcome string
+	Rc      int
 }
 
 var funcs = template.FuncMap{
@@ -73,10 +87,15 @@ func Render(s string, d Data) (string, error) {
 			reg[k] = map[string]any{"out": v.Out, "rc": v.Rc}
 		}
 	}
+	steps := make(map[string]map[string]any, len(d.Steps))
+	for id, v := range d.Steps {
+		steps[id] = map[string]any{"outputs": orEmpty(v.Outputs), "outcome": v.Outcome, "rc": v.Rc}
+	}
 	data := map[string]any{
 		"vars":   orEmpty(d.Vars),
 		"params": orEmpty(d.Params),
 		"reg":    reg,
+		"steps":  steps,
 		"fail":   orEmpty(d.Fail),
 	}
 	var b strings.Builder

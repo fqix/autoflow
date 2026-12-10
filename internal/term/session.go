@@ -29,14 +29,16 @@ type Answer struct {
 
 // Options configures one interactive session.
 type Options struct {
-	Argv    []string
-	Env     []string // inherit the current environment when empty
-	Answers []Answer
-	Success []*regexp.Regexp
-	Fail    []*regexp.Regexp
-	Timeout time.Duration
-	Out     io.Writer                     // forwarded output with secrets masked; nil means none
-	Log     func(format string, a ...any) // progress log; nil means none
+	Argv []string
+	Env  []string // inherit the current environment when empty
+	// ExtraFiles are passed to the program as fd 3, 4, ... (see exec.Cmd.ExtraFiles).
+	ExtraFiles []*os.File
+	Answers    []Answer
+	Success    []*regexp.Regexp
+	Fail       []*regexp.Regexp
+	Timeout    time.Duration
+	Out        io.Writer                     // forwarded output with secrets masked; nil means none
+	Log        func(format string, a ...any) // progress log; nil means none
 	// Drain is how long to keep reading output after the process exits.
 	Drain time.Duration
 	// Handoff hands the terminal to the user once login is done: when a Success pattern
@@ -129,6 +131,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	} else {
 		cmd.Env = os.Environ()
 	}
+	cmd.ExtraFiles = o.ExtraFiles
 	var connectedC <-chan struct{} // proxy mode: closed at the first byte on stdout
 	var ptmx *os.File
 	var err error

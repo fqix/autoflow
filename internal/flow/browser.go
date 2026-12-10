@@ -58,15 +58,7 @@ func (r *Runner) fillValue(f *config.BrowserFill, data tmpl.Data) (label string,
 		return "secret " + name, true, func(ctx context.Context) ([]byte, error) { return r.Secrets.Resolve(ctx, name) }, nil
 	case f.SendReg != "":
 		name := f.SendReg
-		return "register " + name, true, func(context.Context) ([]byte, error) {
-			if v, ok := data.Secret[name]; ok {
-				return append([]byte(nil), v...), nil
-			}
-			if reg, ok := data.Reg[name]; ok && !reg.Sensitive {
-				return []byte(reg.Out), nil
-			}
-			return nil, fmt.Errorf("register %q has no value yet (an earlier step did not run or failed)", name)
-		}, nil
+		return "register " + name, true, func(context.Context) ([]byte, error) { return sendRegValue(data, name) }, nil
 	default:
 		text, err := tmpl.Render(f.Text, data)
 		if err != nil {

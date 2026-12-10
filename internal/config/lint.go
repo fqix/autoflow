@@ -18,6 +18,11 @@ var (
 	// otpNameRe matches secret.ValidOTPName (kept here to avoid an import cycle).
 	otpNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
 	regOutRe  = regexp.MustCompile(`\.reg\.([A-Za-z][A-Za-z0-9_]*)\.out\b`)
+	// stepsRefRe matches {{.steps.ID...}} and captures the output key of .steps.ID.outputs.KEY.
+	// The id part also takes '-', so a dashed id (valid for needs) gets a clear error.
+	stepsRefRe = regexp.MustCompile(`\.steps\.([A-Za-z][A-Za-z0-9_-]*)(?:\.outputs\.([A-Za-z_][A-Za-z0-9_]*))?`)
+	// OutputKeyRe is a valid output name (usable as a template field).
+	OutputKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 // Lint checks references, regexps, templates and constraints and returns every problem (empty means OK).
@@ -219,9 +224,39 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			sensitive[st.Register] = true
 		}
 	}
+	// Declared outputs per step id.
+	outputs := map[string]map[string]bool{}    // id -> ordinary output keys
+	secretOuts := map[string]map[string]bool{} // id -> sensitive output keys
+	stepIDs := map[string]bool{}
+	for _, st := range f.Steps {
+		if st.ID == "" {
+			continue
+		}
+		stepIDs[st.ID] = true
+		outputs[st.ID], secretOuts[st.ID] = map[string]bool{}, map[string]bool{}
+		for _, k := range st.Outputs {
+			outputs[st.ID][k] = true
+		}
+		for _, k := range st.SensitiveOutputs {
+			secretOuts[st.ID][k] = true
+		}
+	}
 	checkTmpl := func(ctx, s string) {
 		if err := tmpl.Check(s); err != nil {
 			add("%s: %s template error: %w", where, ctx, err)
+		}
+		for _, m := range stepsRefRe.FindAllStringSubmatch(s, -1) {
+			switch {
+			case strings.Contains(m[1], "-"):
+				add("%s: %s refers to step %q: templates cannot read an id with '-' after a dot; use an id without '-' (send_reg %s.<key> works either way)", where, ctx, m[1], m[1])
+			case !stepIDs[m[1]]:
+				add("%s: %s refers to step id %q, which no step has", where, ctx, m[1])
+			case m[2] == "":
+			case secretOuts[m[1]][m[2]]:
+				add("%s: %s uses sensitive output %s.%s; send it with send_reg: %s.%s instead", where, ctx, m[1], m[2], m[1], m[2])
+			case !outputs[m[1]][m[2]]:
+				add("%s: %s uses output %q of step %q, which that step does not declare in outputs", where, ctx, m[2], m[1])
+			}
 		}
 		for _, m := range regOutRe.FindAllStringSubmatch(s, -1) {
 			if sensitive[m[1]] {
@@ -321,8 +356,28 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			add("%s: on_fail[%d]: on_fail runs in order; id and needs only apply to steps", where, i)
 		}
 	}
+	// sendRegOK accepts a register name, or <id>.<key> for a declared output of a step that
+	// runs earlier (any step in a graph flow: lintDAG checks it is needed).
+	ranBefore := map[string]bool{}
+	sendRegOK := func(name string) bool {
+		id, key, dotted := strings.Cut(name, ".")
+		if !dotted {
+			return registered[name]
+		}
+		return (ranBefore[id] || f.IsDAG()) && (outputs[id][key] || secretOuts[id][key])
+	}
 	lintSteps := func(kind string, steps []Step) {
+		pendingID := ""
+		defer func() {
+			if pendingID != "" {
+				ranBefore[pendingID] = true
+			}
+		}()
 		for i, s := range steps {
+			if pendingID != "" {
+				ranBefore[pendingID] = true
+				pendingID = ""
+			}
 			ctx := fmt.Sprintf("%s[%d]", kind, i)
 			if s.Name != "" {
 				ctx += "(" + s.Name + ")"
@@ -333,6 +388,38 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			}
 			if s.Sensitive && (s.Kind() != "run" || s.Register == "") {
 				add("%s: %s.sensitive only applies to a run step with register", where, ctx)
+			}
+			if kind == "steps" && !f.IsDAG() {
+				// In order, a step can only use results of steps before it.
+				for _, ref := range StepIDRefs(s) {
+					if stepIDs[ref] && !ranBefore[ref] {
+						add("%s: %s uses step %q, which has not run yet at this point", where, ctx, ref)
+					}
+				}
+			}
+			if kind == "steps" && s.ID != "" {
+				pendingID = s.ID // counts as run from the next step on
+			}
+			if len(s.Outputs)+len(s.SensitiveOutputs) > 0 {
+				if s.ID == "" {
+					add("%s: %s: outputs / sensitive_outputs need an id (they are read as {{.steps.<id>.outputs.<key>}})", where, ctx)
+				}
+				if kind != "steps" {
+					add("%s: %s: outputs only apply to steps, not on_fail", where, ctx)
+				}
+				if k := s.Kind(); k != "run" && k != "interact" {
+					add("%s: %s: outputs only apply to run and interact steps", where, ctx)
+				}
+				seenOut := map[string]bool{}
+				for _, k := range append(append([]string{}, s.Outputs...), s.SensitiveOutputs...) {
+					if !OutputKeyRe.MatchString(k) {
+						add("%s: %s: output name %q must start with a letter or _ and contain only letters, digits and _", where, ctx, k)
+					}
+					if seenOut[k] {
+						add("%s: %s: output %q is declared twice", where, ctx, k)
+					}
+					seenOut[k] = true
+				}
 			}
 			if s.Register != "" {
 				if !nameRe.MatchString(s.Register) {
@@ -387,7 +474,7 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 							add("%s: %s.send refers to unknown secret %q", where, actx, a.Send)
 						}
 					case a.SendReg != "":
-						if !registered[a.SendReg] {
+						if !sendRegOK(a.SendReg) {
 							add("%s: %s.send_reg refers to register %q, which does not exist or is defined after this step", where, actx, a.SendReg)
 						}
 					}
@@ -451,7 +538,7 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 								add("%s: %s.fill.send refers to unknown secret %q", where, actx, fl.Send)
 							}
 						case fl.SendReg != "":
-							if !registered[fl.SendReg] {
+							if !sendRegOK(fl.SendReg) {
 								add("%s: %s.fill.send_reg refers to register %q, which does not exist or is defined after this step", where, actx, fl.SendReg)
 							}
 						default:

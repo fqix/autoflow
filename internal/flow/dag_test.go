@@ -30,7 +30,7 @@ flows:
 		t.Fatalf("c should see both registers: %q", b)
 	}
 	log := e.stderr.String()
-	for _, want := range []string{"[a] ⏳ a › ", "[b] ✅ b › ", "[c] ✅ c › ", "📊 3 steps as a graph, up to 4 at a time"} {
+	for _, want := range []string{"[a] ⏳ a › ", "[b] ✅ b › ", "[c] ✅ c › ", "📊 graph: 3 steps in 2 levels, up to 4 at a time", "L1  a\n", "L2  c  <- a, b\n"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
@@ -155,7 +155,7 @@ flows:
 		t.Fatal(err)
 	}
 	log := e.stderr.String()
-	for _, want := range []string{"📊 level 1 (in parallel): a, b", "📊 level 2 (alone): c", "📊 level 3 (alone): d"} {
+	for _, want := range []string{"📊 graph: 4 steps in 3 levels", "▸ level 1 (in parallel): a, b", "▸ level 2 (alone): c", "▸ level 3 (alone): d", "L3  d  <- c\n"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("dry-run lacks %q:\n%s", want, log)
 		}
