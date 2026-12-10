@@ -1,0 +1,33 @@
+name: Release
+
+# Push a version tag (git tag v0.1.0 && git push origin v0.1.0) to publish binaries for
+# macOS and Linux (amd64, arm64); install.sh downloads them from the latest release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qrencode zbar-tools
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Build archives
+        run: scripts/release.sh "$GITHUB_REF_NAME"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt \
+            --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

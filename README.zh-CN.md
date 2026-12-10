@@ -1,5 +1,7 @@
 # autoflow
 
+[![CI](https://github.com/fqix/autoflow/actions/workflows/ci.yml/badge.svg)](https://github.com/fqix/autoflow/actions/workflows/ci.yml)
+
 [English](README.md) | 简体中文
 
 配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行，或者常驻后台保持登录会话。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
@@ -13,11 +15,22 @@
 
 ## 安装
 
+支持 macOS 和 Linux，amd64 和 arm64（不支持 Windows，可以在 WSL2 里使用）：
+
 ```bash
-go install github.com/fqix/autoflow/cmd/autoflow@latest
+curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 ```
 
-或者 clone 后在仓库目录执行 `go install ./cmd/autoflow`。需要 Go 1.27+，支持 macOS 和 Linux，不支持 Windows。
+二进制来自 GitHub Releases；第一个 release 发布前，请加 `--from-source`（需要 Go 1.27+）。脚本会下载最新 release，用 release 里的 `checksums.txt` 校验 sha256，然后把 `autoflow` 装到 `~/.local/bin`，不需要 sudo。选项写在 `sh -s --` 后面：
+
+| 选项 | 含义 |
+|---|---|
+| `--version v0.1.0` | 指定版本（默认最新；也可用 `AUTOFLOW_VERSION`） |
+| `--dir /usr/local/bin` | 安装目录（默认 `~/.local/bin`；也可用 `AUTOFLOW_INSTALL_DIR`） |
+| `--from-source` | 不下载二进制，改用 `go install` 编译（需要 Go 1.27+） |
+| `--uninstall` | 删除二进制；配置、状态和 OTP 账号都保留 |
+
+装了 Go 1.27+ 也可以直接 `go install github.com/fqix/autoflow/cmd/autoflow@latest`，或者在 clone 的仓库里执行 `go install ./cmd/autoflow`。发布新版本时推送 `v*` tag，[.github/workflows/release.yml](.github/workflows/release.yml) 会用 [scripts/release.sh](scripts/release.sh) 打包。
 
 | 功能 | macOS | Linux |
 |---|---|---|

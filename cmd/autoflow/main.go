@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"syscall"
@@ -25,6 +26,18 @@ import (
 
 // version is injected at build time with -ldflags "-X main.version=...".
 var version = "dev"
+
+// buildVersion returns the injected version, or else the module version Go records for
+// `go install github.com/fqix/autoflow/cmd/autoflow@<version>` (release builds use -ldflags).
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
+}
 
 // Exit codes, shared with the flow package.
 const (
@@ -178,7 +191,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usage)
 		return exitOK
 	case "version", "--version":
-		fmt.Fprintln(stdout, "autoflow", version)
+		fmt.Fprintln(stdout, "autoflow", buildVersion())
 		return exitOK
 	}
 	o, err := parse(cmd, rest, stderr)
@@ -353,7 +366,7 @@ func targetParam(f *config.Flow, explicit string) (string, error) {
 func expandTargets(cfg *config.Config, spec string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
-	for _, item := range strings.Split(spec, ",") {
+	for item := range strings.SplitSeq(spec, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
 			continue

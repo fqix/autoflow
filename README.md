@@ -1,5 +1,7 @@
 # autoflow
 
+[![CI](https://github.com/fqix/autoflow/actions/workflows/ci.yml/badge.svg)](https://github.com/fqix/autoflow/actions/workflows/ci.yml)
+
 English | [简体中文](README.zh-CN.md)
 
 Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
@@ -13,11 +15,22 @@ Config-driven terminal automation. You describe in YAML *which command to run, w
 
 ## Install
 
+macOS or Linux, amd64 or arm64 (Windows is not supported; WSL2 works):
+
 ```bash
-go install github.com/fqix/autoflow/cmd/autoflow@latest
+curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 ```
 
-Or clone the repo and run `go install ./cmd/autoflow`. Requires Go 1.27+ on macOS or Linux (Windows is not supported).
+Binaries come from GitHub Releases; until the first release is published, add `--from-source` (needs Go 1.27+). The script downloads the latest release, verifies its sha256 against the release's `checksums.txt`, and installs `autoflow` into `~/.local/bin` without sudo. Options go after `sh -s --`:
+
+| Option | Meaning |
+|---|---|
+| `--version v0.1.0` | a specific release (default: latest; also `AUTOFLOW_VERSION`) |
+| `--dir /usr/local/bin` | install directory (default `~/.local/bin`; also `AUTOFLOW_INSTALL_DIR`) |
+| `--from-source` | build with `go install` instead of downloading (needs Go 1.27+) |
+| `--uninstall` | remove the binary; config, state and OTP accounts are kept |
+
+With Go 1.27+ you can also run `go install github.com/fqix/autoflow/cmd/autoflow@latest`, or `go install ./cmd/autoflow` in a clone. Maintainers publish a release by pushing a `v*` tag; [.github/workflows/release.yml](.github/workflows/release.yml) builds the archives with [scripts/release.sh](scripts/release.sh).
 
 | Feature | macOS | Linux |
 |---|---|---|
