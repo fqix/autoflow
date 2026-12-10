@@ -6,11 +6,13 @@ package secret
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fqix/autoflow/internal/config"
@@ -22,25 +24,96 @@ const DefaultCotpMasterService = "cotp-master"
 // Runner 执行外部命令，stdin 可为 nil，返回 stdout。
 type Runner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
 
-// Resolver 解析 secret。字段可替换，便于测试。
+// Resolver 解析 secret。字段可替换，便于测试。并发安全。
 type Resolver struct {
 	Secrets map[string]config.Secret
 	Run     Runner
 	Now     func() time.Time
 	Getenv  func(string) string
+	Sleep   func(context.Context, time.Duration) error
+
+	// OTP 防重放：同一个 OTP secret 串行取值，且不返回与上一次相同的验证码。
+	// 批量并发登录同一账号时，服务端（如 Teleport）会拒绝重复使用的验证码。
+	otpMu   sync.Mutex
+	otpLock map[string]*sync.Mutex
+	lastOTP map[string][32]byte // 只存哈希，不存验证码本身
 }
 
 // NewResolver 使用真实的命令执行、时钟和环境变量。
 func NewResolver(secrets map[string]config.Secret) *Resolver {
-	return &Resolver{Secrets: secrets, Run: ExecRunner, Now: time.Now, Getenv: os.Getenv}
+	return &Resolver{Secrets: secrets, Run: ExecRunner, Now: time.Now, Getenv: os.Getenv, Sleep: sleepCtx}
 }
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+const (
+	otpPollInterval = 2 * time.Second
+	otpMaxWait      = 40 * time.Second
+)
 
 // maxDepth 限制 secret 之间的引用深度（lint 已禁止自引用，这里兜底）。
 const maxDepth = 4
 
-// Resolve 取名为 name 的秘密。
+// Resolve 取名为 name 的秘密。OTP 类（cotp / totp）会等到出现一个本进程没发过的新验证码。
 func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
-	return r.resolve(ctx, name, 0)
+	s, ok := r.Secrets[name]
+	if !ok || (s.Source() != "cotp" && s.Source() != "totp") {
+		return r.resolve(ctx, name, 0)
+	}
+	unlock := r.lockOTP(name)
+	defer unlock()
+	deadline := r.Now().Add(otpMaxWait)
+	for {
+		v, err := r.resolve(ctx, name, 0)
+		if err != nil {
+			return nil, err
+		}
+		h := sha256.Sum256(v)
+		r.otpMu.Lock()
+		last, seen := r.lastOTP[name]
+		if !seen || last != h {
+			r.lastOTP[name] = h
+			r.otpMu.Unlock()
+			return v, nil
+		}
+		r.otpMu.Unlock()
+		Wipe(v)
+		if r.Now().After(deadline) {
+			return nil, fmt.Errorf("secret %q: 等待新的验证码超时（%s 内一直与上次相同）", name, otpMaxWait)
+		}
+		sleep := r.Sleep
+		if sleep == nil {
+			sleep = sleepCtx
+		}
+		if err := sleep(ctx, otpPollInterval); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (r *Resolver) lockOTP(name string) func() {
+	r.otpMu.Lock()
+	if r.otpLock == nil {
+		r.otpLock = map[string]*sync.Mutex{}
+		r.lastOTP = map[string][32]byte{}
+	}
+	l, ok := r.otpLock[name]
+	if !ok {
+		l = &sync.Mutex{}
+		r.otpLock[name] = l
+	}
+	r.otpMu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 func (r *Resolver) resolve(ctx context.Context, name string, depth int) ([]byte, error) {

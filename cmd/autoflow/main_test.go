@@ -3,11 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fqix/autoflow/internal/config"
 )
 
 func TestMain(m *testing.M) {
@@ -120,4 +123,96 @@ func TestCLIParamFlagAfterPositional(t *testing.T) {
 	if code != exitOK || !strings.Contains(errs, "host=b") {
 		t.Fatalf("exit %d\n%s", code, errs)
 	}
+}
+
+const batchCLIDoc = `
+inventory:
+  dev: [a, b]
+  prod: [c]
+flows:
+  one:
+    params: {host: {allow_from: dev, allow: [c]}}
+    steps: [{run: "echo out-{{.params.host}}"}]
+  bad:
+    params: {host: {allow_from: dev}}
+    steps: [{run: '[ {{.params.host}} != b ]'}]
+  two:
+    params:
+      host: {allow_from: dev}
+      mode: {default: x}
+    steps: [{run: "true"}]
+  multi:
+    params:
+      a: {default: x}
+      b: {default: y}
+    steps: [{run: "true"}]
+`
+
+func TestExpandTargets(t *testing.T) {
+	cfg := mustLoad(t, batchCLIDoc)
+	got, err := expandTargets(cfg, "dev, c ,a,,prod")
+	if err != nil || strings.Join(got, ",") != "a,b,c" {
+		t.Fatalf("got %v %v", got, err)
+	}
+	if _, err := expandTargets(cfg, " , "); err == nil {
+		t.Fatal("空列表应报错")
+	}
+}
+
+func TestTargetParamInference(t *testing.T) {
+	cfg := mustLoad(t, batchCLIDoc)
+	for flow, want := range map[string]string{"one": "host", "two": "host"} {
+		if got, err := targetParam(cfg.Flows[flow], ""); err != nil || got != want {
+			t.Errorf("%s: got %q %v", flow, got, err)
+		}
+	}
+	if _, err := targetParam(cfg.Flows["multi"], ""); err == nil {
+		t.Error("多个参数且无 allow_from 时应要求 --target-param")
+	}
+	if got, err := targetParam(cfg.Flows["multi"], "b"); err != nil || got != "b" {
+		t.Errorf("显式指定: %q %v", got, err)
+	}
+}
+
+func TestCLIBatch(t *testing.T) {
+	cfg := writeConfig(t, batchCLIDoc)
+	code, out, errs := run("run", "one", "--targets", "dev,c", "--json", "-c", cfg)
+	if code != exitOK {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	var res struct {
+		Total   int `json:"total"`
+		Results []struct {
+			Target, Status, Output string
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("JSON 无效: %v\n%s", err, out)
+	}
+	if res.Total != 3 || res.Results[2].Target != "c" || !strings.Contains(res.Results[2].Output, "out-c") {
+		t.Fatalf("res=%+v", res)
+	}
+	if code, out, _ := run("run", "bad", "--targets", "dev", "-c", cfg); code != exitFailed || !strings.Contains(out, "| b | ❌ failed") {
+		t.Fatalf("有失败目标应退出 1 并在汇总表中标出: %d\n%s", code, out)
+	}
+	for _, args := range [][]string{
+		{"run", "one", "--targets", "zzz"},
+		{"run", "one", "--json"},
+		{"run", "multi", "--targets", "a"},
+		{"run", "one", "--targets", "a", "--parallel", "0"},
+		{"run", "one", "--targets", "a", "-p", "host=b"},
+	} {
+		if code, _, errs := run(append(args, "-c", cfg)...); code != exitUsage {
+			t.Errorf("%v: exit %d, want 2\n%s", args, code, errs)
+		}
+	}
+}
+
+func mustLoad(t *testing.T, doc string) *config.Config {
+	t.Helper()
+	c, err := config.Load(writeConfig(t, doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }

@@ -25,6 +25,9 @@ func Lint(c *Config) []error {
 	for _, name := range sortedKeys(c.Secrets) {
 		lintSecret(c, name, c.Secrets[name], add)
 	}
+	for _, name := range c.GroupNames() {
+		lintGroup(name, c.Inventory[name], add)
+	}
 	for _, name := range c.FlowNames() {
 		lintFlow(c, name, c.Flows[name], add)
 	}
@@ -32,6 +35,28 @@ func Lint(c *Config) []error {
 		add("ensure 存在循环依赖: %s", cyc)
 	}
 	return errs
+}
+
+func lintGroup(name string, members []string, add func(string, ...any)) {
+	where := "inventory " + name
+	if !nameRe.MatchString(name) {
+		add("%s: 名字只能以字母开头，包含字母、数字、_ -", where)
+	}
+	if len(members) == 0 {
+		add("%s: 分组为空", where)
+	}
+	seen := map[string]bool{}
+	for _, m := range members {
+		switch {
+		case strings.TrimSpace(m) == "" || strings.ContainsAny(m, " \t\n,"):
+			add("%s: 成员 %q 不能为空，也不能包含空白或逗号", where, m)
+		case strings.HasPrefix(m, "-"):
+			add("%s: 成员 %q 不能以 - 开头（会被当成命令行选项）", where, m)
+		case seen[m]:
+			add("%s: 成员 %q 重复", where, m)
+		}
+		seen[m] = true
+	}
 }
 
 func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
@@ -94,8 +119,13 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 		if !nameRe.MatchString(pname) {
 			add("%s: param %q 名字只能以字母开头，包含字母、数字、_ -", where, pname)
 		}
-		if p.Default != "" && len(p.Allow) > 0 && !slices.Contains(p.Allow, p.Default) {
-			add("%s: param %q 的 default %q 不在 allow 列表里", where, pname, p.Default)
+		if p.AllowFrom != "" {
+			if _, ok := c.Inventory[p.AllowFrom]; !ok {
+				add("%s: param %q 的 allow_from 引用了不存在的 inventory 分组 %q", where, pname, p.AllowFrom)
+			}
+		}
+		if p.Default != "" && p.Restricted() && !slices.Contains(c.Allowed(p), p.Default) {
+			add("%s: param %q 的 default %q 不在 allow / allow_from 列表里", where, pname, p.Default)
 		}
 		if p.Required && p.Default != "" {
 			add("%s: param %q 同时设置了 required 和 default", where, pname)

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,6 +32,16 @@ type Runner struct {
 	Stderr  io.Writer    // 进度与日志
 	DryRun  bool         // 只展示计划：会执行 guard 和 check（只读），不取秘密、不执行 step
 	Force   bool         // 顶层 flow 忽略 check，直接执行
+
+	// ensureMu 让同一个 ensure 目标（flow + 参数）同一时刻只执行一次。批量并发时，
+	// 多个目标同时 ensure 同一个登录 flow，只有第一个真正执行，其余等它完成后 check 通过即跳过。
+	ensureMu *keyedMutex
+}
+
+// Outcome 是一次 flow 执行的结果。
+type Outcome struct {
+	Skipped bool   // check 一开始就已满足，没有执行任何 step
+	Reason  string // check 的判断依据
 }
 
 // ErrUsage 表示参数或配置使用错误。
@@ -44,7 +55,34 @@ const (
 
 // Run 执行名为 name 的 flow。
 func (r *Runner) Run(ctx context.Context, name string, params map[string]string) error {
+	_, err := r.RunOutcome(ctx, name, params)
+	return err
+}
+
+// RunOutcome 执行 flow 并返回是否因 check 已满足而跳过。可在同一个 Runner 上并发调用。
+func (r *Runner) RunOutcome(ctx context.Context, name string, params map[string]string) (Outcome, error) {
+	r.locks()
 	return r.run(ctx, name, params, nil, r.Force)
+}
+
+var ensureInit sync.Mutex
+
+// locks 返回（必要时创建）ensure 互斥表，并发安全。
+func (r *Runner) locks() *keyedMutex {
+	ensureInit.Lock()
+	defer ensureInit.Unlock()
+	if r.ensureMu == nil {
+		r.ensureMu = newKeyedMutex()
+	}
+	return r.ensureMu
+}
+
+// fork 复制一个使用不同输出的 Runner，共享配置、秘密解析器和 ensure 互斥。
+// 调用方必须在并发 fork 之前初始化 ensureMu（见 Batch），否则各副本会拿到不同的锁。
+func (r *Runner) fork(stdout, stderr io.Writer) *Runner {
+	c := *r
+	c.Stdout, c.Stderr = stdout, stderr
+	return &c
 }
 
 // Check 只执行 flow 的 check，返回是否已满足。
@@ -56,7 +94,7 @@ func (r *Runner) Check(ctx context.Context, name string, params map[string]strin
 	if f.Check == nil {
 		return false, "", fmt.Errorf("%w: flow %q 没有 check", ErrUsage, name)
 	}
-	p, err := resolveParams(f, params)
+	p, err := resolveParams(r.Cfg, f, params)
 	if err != nil {
 		return false, "", err
 	}
@@ -71,20 +109,20 @@ func (r *Runner) logf(depth int, format string, a ...any) {
 	fmt.Fprintf(r.Stderr, strings.Repeat("  ", depth)+format+"\n", a...)
 }
 
-func (r *Runner) run(ctx context.Context, name string, given map[string]string, stack []string, force bool) error {
+func (r *Runner) run(ctx context.Context, name string, given map[string]string, stack []string, force bool) (Outcome, error) {
 	depth := len(stack)
 	for _, s := range stack {
 		if s == name {
-			return fmt.Errorf("%w: ensure 循环: %s -> %s", ErrUsage, strings.Join(stack, " -> "), name)
+			return Outcome{}, fmt.Errorf("%w: ensure 循环: %s -> %s", ErrUsage, strings.Join(stack, " -> "), name)
 		}
 	}
 	f, ok := r.Cfg.Flows[name]
 	if !ok {
-		return fmt.Errorf("%w: flow %q 不存在（autoflow list 查看）", ErrUsage, name)
+		return Outcome{}, fmt.Errorf("%w: flow %q 不存在（autoflow list 查看）", ErrUsage, name)
 	}
-	params, err := resolveParams(f, given)
+	params, err := resolveParams(r.Cfg, f, given)
 	if err != nil {
-		return err
+		return Outcome{}, err
 	}
 	data := r.data(params, map[string]tmpl.Reg{})
 	title := name
@@ -96,11 +134,11 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	for i, g := range f.Guards {
 		target, err := tmpl.Render(g.SSHDirect, data)
 		if err != nil {
-			return fmt.Errorf("guards[%d]: %w", i, err)
+			return Outcome{}, fmt.Errorf("guards[%d]: %w", i, err)
 		}
 		addr, err := guard.SSHDirect(ctx, r.Exec, target)
 		if err != nil {
-			return err
+			return Outcome{}, err
 		}
 		r.logf(depth, "🔒 guard ssh_direct %s → %s 直连", target, addr)
 	}
@@ -108,11 +146,11 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	if f.Check != nil && !force {
 		okNow, why, err := r.check(ctx, f, data)
 		if err != nil {
-			return err
+			return Outcome{}, err
 		}
 		if okNow {
 			r.logf(depth, "✅ 已满足，跳过（%s）", why)
-			return nil
+			return Outcome{Skipped: true, Reason: why}, nil
 		}
 		r.logf(depth, "⏳ 未满足（%s），开始执行", why)
 	}
@@ -127,7 +165,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 					r.logf(depth, "❓ %s（when 依赖运行时结果，dry-run 无法判断）", label)
 					continue
 				}
-				return fmt.Errorf("%s: when: %w", label, err)
+				return Outcome{}, fmt.Errorf("%s: when: %w", label, err)
 			}
 			if !tmpl.Truthy(w) {
 				r.logf(depth, "⏩ %s（when 为假）", label)
@@ -143,7 +181,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 				r.logf(depth, "🟡 %s  %s（失败已忽略：%v）", label, dur, err)
 			} else {
 				r.logf(depth, "❌ %s  %s", label, dur)
-				return fmt.Errorf("flow %s %s: %w", name, label, err)
+				return Outcome{}, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}
 			}
 		} else {
 			r.logf(depth, "✅ %s  %s", label, dur)
@@ -156,14 +194,15 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	if f.Check != nil && !r.DryRun {
 		okNow, why, err := r.check(ctx, f, data)
 		if err != nil {
-			return err
+			return Outcome{}, err
 		}
 		if !okNow {
-			return fmt.Errorf("flow %s 执行完毕，但 check 仍未满足（%s）", name, why)
+			return Outcome{}, fmt.Errorf("flow %s 执行完毕，但 check 仍未满足（%s）", name, why)
 		}
 		r.logf(depth, "✅ check 通过（%s）", why)
+		return Outcome{Reason: why}, nil
 	}
-	return nil
+	return Outcome{}, nil
 }
 
 // step 执行一步（含重试），返回登记结果。
@@ -230,7 +269,11 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		if target == nil || target.Check == nil {
 			return nil, fmt.Errorf("%w: ensure 的目标 flow %q 不存在或没有 check", ErrUsage, s.Ensure.Flow)
 		}
-		return nil, r.run(ctx, s.Ensure.Flow, params, append(append([]string{}, stack...), self), false)
+		// 同一 ensure 目标串行执行：后来者等前一个完成后再 check，通常直接跳过。
+		unlock := r.locks().lock(s.Ensure.Flow + "\x00" + formatParams(params))
+		defer unlock()
+		_, err := r.run(ctx, s.Ensure.Flow, params, append(append([]string{}, stack...), self), false)
+		return nil, err
 	default:
 		return nil, fmt.Errorf("%w: step 类型无效", ErrUsage)
 	}
@@ -406,15 +449,15 @@ func (r *Runner) check(ctx context.Context, f *config.Flow, data tmpl.Data) (boo
 }
 
 // resolveParams 合并默认值并校验：未声明、缺少必填、不在 allow 列表都报错。
-func resolveParams(f *config.Flow, given map[string]string) (map[string]string, error) {
+func resolveParams(cfg *config.Config, f *config.Flow, given map[string]string) (map[string]string, error) {
 	out := map[string]string{}
 	for k, v := range given {
 		p, ok := f.Params[k]
 		if !ok {
 			return nil, fmt.Errorf("%w: flow %s 没有参数 %q", ErrUsage, f.Name, k)
 		}
-		if len(p.Allow) > 0 && !slices.Contains(p.Allow, v) {
-			return nil, fmt.Errorf("%w: flow %s 参数 %s=%q 不在允许列表 %v 中", ErrUsage, f.Name, k, v, p.Allow)
+		if allowed := cfg.Allowed(p); p.Restricted() && !slices.Contains(allowed, v) {
+			return nil, fmt.Errorf("%w: flow %s 参数 %s=%q 不在允许列表 %v 中", ErrUsage, f.Name, k, v, allowed)
 		}
 		out[k] = v
 	}
@@ -427,8 +470,8 @@ func resolveParams(f *config.Flow, given map[string]string) (map[string]string, 
 			out[k] = p.Default
 		case p.Required:
 			return nil, fmt.Errorf("%w: flow %s 缺少必填参数 %s（-p %s=...）", ErrUsage, f.Name, k, k)
-		case len(p.Allow) == 1:
-			out[k] = p.Allow[0]
+		case len(cfg.Allowed(p)) == 1:
+			out[k] = cfg.Allowed(p)[0]
 		default:
 			out[k] = ""
 		}
@@ -506,6 +549,12 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
+// loggedError 标记已经在进度日志里输出过 ❌ 行的错误，批量模式不再重复打印。
+type loggedError struct{ err error }
+
+func (e loggedError) Error() string { return e.err.Error() }
+func (e loggedError) Unwrap() error { return e.err }
+
 // noRetry 标记不应重试的错误（例如已经发送过秘密的交互会话失败）。
 type noRetry struct{ err error }
 
@@ -528,9 +577,15 @@ func groupCommand(ctx context.Context, argv []string) *exec.Cmd {
 }
 
 // limitedBuffer 最多保留 maxCapture 字节，防止巨量输出撑爆内存。
-type limitedBuffer struct{ bytes.Buffer }
+// stdout 和 stderr 由 exec 的两个 goroutine 同时写入，所以要加锁。
+type limitedBuffer struct {
+	mu sync.Mutex
+	bytes.Buffer
+}
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if room := maxCapture - b.Len(); room > 0 {
 		if len(p) > room {
 			b.Buffer.Write(p[:room])
@@ -539,4 +594,24 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// keyedMutex 按 key 互斥。
+type keyedMutex struct {
+	mu sync.Mutex
+	m  map[string]*sync.Mutex
+}
+
+func newKeyedMutex() *keyedMutex { return &keyedMutex{m: map[string]*sync.Mutex{}} }
+
+func (k *keyedMutex) lock(key string) (unlock func()) {
+	k.mu.Lock()
+	l, ok := k.m[key]
+	if !ok {
+		l = &sync.Mutex{}
+		k.m[key] = l
+	}
+	k.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }

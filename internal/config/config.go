@@ -24,6 +24,8 @@ type Config struct {
 	Vars    map[string]string `yaml:"vars"`
 	Secrets map[string]Secret `yaml:"secrets"`
 	Flows   map[string]*Flow  `yaml:"flows"`
+	// Inventory 是批量执行的目标分组：组名 → 目标列表（例如 ssh 别名、kube context）。
+	Inventory map[string][]string `yaml:"inventory"`
 
 	// origin 记录每个 var / secret / flow 来自哪个文件，用于报错。
 	origin map[string]string
@@ -100,6 +102,24 @@ type Param struct {
 	Default  string   `yaml:"default"`
 	Required bool     `yaml:"required"`
 	Allow    []string `yaml:"allow"`
+	// AllowFrom 引用 inventory 分组，组内成员也算允许值，与 Allow 取并集。
+	AllowFrom string `yaml:"allow_from"`
+}
+
+// Restricted 表示该参数有允许值约束。
+func (p Param) Restricted() bool { return len(p.Allow) > 0 || p.AllowFrom != "" }
+
+// Allowed 返回参数的全部允许值（Allow ∪ inventory[AllowFrom]，去重保序）。
+func (c *Config) Allowed(p Param) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range append(append([]string{}, p.Allow...), c.Inventory[p.AllowFrom]...) {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // Guard 是执行前的安全检查。
@@ -277,10 +297,11 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	merged := &Config{
-		Vars:    map[string]string{},
-		Secrets: map[string]Secret{},
-		Flows:   map[string]*Flow{},
-		origin:  map[string]string{},
+		Vars:      map[string]string{},
+		Secrets:   map[string]Secret{},
+		Flows:     map[string]*Flow{},
+		Inventory: map[string][]string{},
+		origin:    map[string]string{},
 	}
 	for _, f := range files {
 		c, err := parseFile(f)
@@ -362,6 +383,13 @@ func (c *Config) merge(o *Config, file string) error {
 		c.Secrets[k] = v
 		c.origin["secret/"+k] = file
 	}
+	for k, v := range o.Inventory {
+		if prev, ok := c.origin["inventory/"+k]; ok {
+			return fmt.Errorf("inventory 分组 %q 在 %s 和 %s 中重复定义", k, prev, file)
+		}
+		c.Inventory[k] = v
+		c.origin["inventory/"+k] = file
+	}
 	for k, v := range o.Flows {
 		if prev, ok := c.origin["flow/"+k]; ok {
 			return fmt.Errorf("flow %q 在 %s 和 %s 中重复定义", k, prev, file)
@@ -373,6 +401,16 @@ func (c *Config) merge(o *Config, file string) error {
 		c.origin["flow/"+k] = file
 	}
 	return nil
+}
+
+// GroupNames 返回排序后的 inventory 分组名。
+func (c *Config) GroupNames() []string {
+	names := make([]string, 0, len(c.Inventory))
+	for n := range c.Inventory {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // FlowNames 返回排序后的 flow 名。

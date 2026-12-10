@@ -6,6 +6,10 @@ vars:
   tsh_proxy: teleport.example.com:443
   tsh_user: alice
 
+# 批量执行的目标分组：autoflow run <flow> --targets jms-all
+inventory:
+  jms-all: [jms-dev, jms-test]
+
 secrets:
   # macOS 钥匙串：security add-generic-password -s teleport -a alice -w
   teleport_pw: {keychain: {service: teleport}}
@@ -34,7 +38,7 @@ flows:
   jms:
     desc: JumpServer 建立 ControlMaster 主连接（之后 ssh 复用，不再问 MFA）
     params:
-      host: {desc: ssh 别名, allow: [jms-dev], default: jms-dev}
+      host: {desc: ssh 别名, allow_from: jms-all, default: jms-dev}
     # 拒绝经过 ProxyJump / ProxyCommand 的目标，防止把 OTP 交给中间主机
     guards: [{ssh_direct: "{{.params.host}}"}]
     check: {run: [ssh, -O, check, "{{.params.host}}"]}
@@ -48,10 +52,11 @@ flows:
         timeout: 60s
 
   # 多步编排示例：依赖登录、登记输出、条件执行、重试
+  # 批量：autoflow run node-gpus --targets jms-all --parallel 4
   node-gpus:
     desc: 查看 JumpServer 后面节点的 GPU
     params:
-      host: {allow: [jms-dev], default: jms-dev}
+      host: {allow_from: jms-all, default: jms-dev}
     steps:
       - ensure: {flow: jms, params: {host: "{{.params.host}}"}}
       - run: [ssh, "{{.params.host}}", uname, -m]

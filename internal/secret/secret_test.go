@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,5 +152,102 @@ func TestExecRunnerErrorOmitsStdout(t *testing.T) {
 	out, err := ExecRunner(context.Background(), []byte("in"), "/bin/cat")
 	if err != nil || string(out) != "in" {
 		t.Fatalf("stdin 传递: %q %v", out, err)
+	}
+}
+
+func TestOTPNotReusedSequentially(t *testing.T) {
+	codes := []string{"111111", "111111", "111111", "222222"}
+	var mu sync.Mutex
+	calls, sleeps := 0, 0
+	r := &Resolver{
+		Secrets: map[string]config.Secret{"otp": {Cotp: &config.CotpRef{Issuer: "X"}}, "pw": {Env: "TOKEN"}},
+		Now:     func() time.Time { return time.Unix(0, 0) },
+		Getenv:  func(string) string { return "same" },
+		Sleep:   func(context.Context, time.Duration) error { sleeps++; return nil },
+		Run: func(_ context.Context, _ []byte, name string, _ ...string) ([]byte, error) {
+			if name == "security" {
+				return []byte("m\n"), nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			c := codes[min(calls, len(codes)-1)]
+			calls++
+			return []byte(c + "\n"), nil
+		},
+	}
+	a, _ := r.Resolve(context.Background(), "otp")
+	b, err := r.Resolve(context.Background(), "otp")
+	if err != nil || string(a) != "111111" || string(b) != "222222" || sleeps != 2 {
+		t.Fatalf("a=%s b=%s err=%v sleeps=%d", a, b, err, sleeps)
+	}
+	// 非 OTP 来源不受影响：相同的值可以重复返回。
+	x, _ := r.Resolve(context.Background(), "pw")
+	y, _ := r.Resolve(context.Background(), "pw")
+	if string(x) != "same" || string(y) != "same" {
+		t.Fatal("非 OTP 来源不应去重")
+	}
+}
+
+func TestOTPConcurrentCallersGetDistinctCodes(t *testing.T) {
+	// 内置 TOTP + 假时钟：每次 Sleep 让时间前进 30s，进入下一个周期。
+	var mu sync.Mutex
+	now := time.Unix(59, 0)
+	seed := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
+	r := &Resolver{
+		Secrets: map[string]config.Secret{"seed": {Env: "SEED"}, "otp": {TOTP: &config.TOTPRef{Seed: "seed"}}},
+		Getenv:  func(string) string { return seed },
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+		Sleep: func(context.Context, time.Duration) error {
+			mu.Lock()
+			now = now.Add(30 * time.Second)
+			mu.Unlock()
+			return nil
+		},
+	}
+	var wg sync.WaitGroup
+	got := make([]string, 4)
+	for i := range got {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			v, err := r.Resolve(context.Background(), "otp")
+			if err != nil {
+				t.Error(err)
+			}
+			got[i] = string(v)
+		}(i)
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for _, c := range got {
+		if seen[c] {
+			t.Fatalf("并发取到了重复的验证码: %v", got)
+		}
+		seen[c] = true
+	}
+}
+
+func TestOTPGivesUpAfterMaxWait(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &Resolver{
+		Secrets: map[string]config.Secret{"otp": {Command: "x"}, "c": {Cotp: &config.CotpRef{Issuer: "X"}}},
+		Now:     func() time.Time { return now },
+		Sleep:   func(context.Context, time.Duration) error { now = now.Add(10 * time.Second); return nil },
+		Run: func(_ context.Context, _ []byte, name string, _ ...string) ([]byte, error) {
+			if name == "security" {
+				return []byte("m"), nil
+			}
+			return []byte("333333"), nil
+		},
+	}
+	if _, err := r.Resolve(context.Background(), "c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "等待新的验证码超时") {
+		t.Fatalf("一直相同时应在上限后报错: %v", err)
 	}
 }

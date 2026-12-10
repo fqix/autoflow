@@ -130,6 +130,12 @@ func TestLintFindsProblems(t *testing.T) {
 		"default allow":  {"flows: {a: {params: {h: {allow: [x], default: y}}, steps: [{run: z}]}}", "不在 allow"},
 		"guard empty":    {"flows: {a: {guards: [{}], steps: [{run: z}]}}", "guards[0]"},
 		"bad name":       {"flows: {1a: {steps: [{run: z}]}}", "名字只能以字母开头"},
+		"group empty":    {"inventory: {g: []}", "分组为空"},
+		"group space":    {"inventory: {g: [a b]}", "不能包含空白"},
+		"group dash":     {"inventory: {g: [-oX]}", "不能以 - 开头"},
+		"group dup":      {"inventory: {g: [a, a]}", "重复"},
+		"allow_from":     {"flows: {a: {params: {h: {allow_from: nope}}, steps: [{run: z}]}}", "不存在的 inventory 分组"},
+		"from default":   {"inventory: {g: [x]}\nflows: {a: {params: {h: {allow_from: g, default: y}}, steps: [{run: z}]}}", "不在 allow / allow_from"},
 	}
 	for name, c := range cases {
 		cfg, err := Parse([]byte(c.doc), name)
@@ -146,5 +152,18 @@ func TestLintFindsProblems(t *testing.T) {
 		if !found {
 			t.Errorf("%s: 期望包含 %q 的错误，实际 %v", name, c.want, errs)
 		}
+	}
+}
+
+func TestAllowedUnion(t *testing.T) {
+	c, err := Parse([]byte("inventory: {g: [b, c]}\nflows: {a: {params: {h: {allow: [a, b], allow_from: g, default: c}}, steps: [{run: z}]}}"), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := Lint(c); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if got := strings.Join(c.Allowed(c.Flows["a"].Params["h"]), ","); got != "a,b,c" {
+		t.Fatalf("Allowed = %s", got)
 	}
 }
