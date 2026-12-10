@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/fqix/autoflow/internal/config"
+	"github.com/fqix/autoflow/internal/keep"
 )
 
 func TestMain(m *testing.M) {
@@ -215,4 +216,78 @@ func mustLoad(t *testing.T, doc string) *config.Config {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func TestCLIKeepOnceStatusAndLock(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeConfig(t, `
+flows:
+  sess:
+    check: {run: "test -f `+dir+`/ok"}
+    steps: [{run: "touch `+dir+`/ok"}]
+keep: [{flow: sess}]
+`)
+	state := filepath.Join(dir, "state", "keep.json")
+	if code, _, errs := run("status", "--state", state); code != exitFailed || !strings.Contains(errs, "还没运行过") {
+		t.Fatalf("没有状态时: %d %s", code, errs)
+	}
+	code, out, errs := run("keep", "--once", "-c", cfg, "--state", state)
+	if code != exitOK || !strings.Contains(out, "| sess | ✅ renewed |") || !strings.Contains(out, "未运行") {
+		t.Fatalf("keep --once: %d\nstdout:%s\nstderr:%s", code, out, errs)
+	}
+	if code, out, _ := run("status", "--state", state, "--json"); code != exitOK || !strings.Contains(out, `"running": false`) {
+		t.Fatalf("status --json: %d %s", code, out)
+	}
+	unlock, err := keep.Lock(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if code, _, errs := run("keep", "--once", "-c", cfg, "--state", state); code != exitFailed || !strings.Contains(errs, "已有 autoflow keep 在运行") {
+		t.Fatalf("持有锁时应拒绝第二个 keep: %d %s", code, errs)
+	}
+	if _, out, _ := run("status", "--state", state); !strings.Contains(out, "运行中") {
+		t.Fatalf("持有锁时 status 应显示运行中:\n%s", out)
+	}
+	if code, out, _ := run("keep", "--reset", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(out, "已通知运行中") {
+		t.Fatalf("运行中 --reset 应写标记: %d %s", code, out)
+	}
+	if _, err := os.Stat(keep.ResetMarker(state)); err != nil {
+		t.Fatalf("重置标记未写入: %v", err)
+	}
+	if code, _, errs := run("keep", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(errs, "本进程退出") {
+		t.Fatalf("常驻模式遇到已有实例应正常退出（避免 launchd 反复拉起）: %d %s", code, errs)
+	}
+	noKeep := writeConfig(t, "flows: {a: {steps: [{run: x}]}}\n")
+	if code, _, errs := run("keep", "--once", "-c", noKeep, "--state", filepath.Join(dir, "other.json")); code != exitUsage || !strings.Contains(errs, "没有 keep 条目") {
+		t.Fatalf("无 keep 条目: %d %s", code, errs)
+	}
+}
+
+func TestCLILaunchd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg := writeConfig(t, "flows: {a: {check: {run: x}, steps: [{run: x}]}}\nkeep: [{flow: a}]\n")
+	state := filepath.Join(home, "state.json")
+	code, out, errs := run("launchd", "print", "-c", cfg, "--state", state)
+	if code != exitOK || !strings.Contains(out, keep.Label) || !strings.Contains(out, cfg) {
+		t.Fatalf("print: %d %s %s", code, out, errs)
+	}
+	code, out, _ = run("launchd", "install", "-c", cfg, "--state", state)
+	plist := keep.DefaultPlistPath(home)
+	if _, err := os.Stat(plist); code != exitOK || err != nil || !strings.Contains(out, "launchctl bootstrap") {
+		t.Fatalf("install: %d %v\n%s", code, err, out)
+	}
+	if code, out, _ := run("launchd", "install", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(out, "已是最新") {
+		t.Fatalf("重复 install: %d %s", code, out)
+	}
+	if code, _, _ := run("launchd", "uninstall"); code != exitOK {
+		t.Fatal("uninstall")
+	}
+	if _, err := os.Stat(plist); !os.IsNotExist(err) {
+		t.Fatal("uninstall 后 plist 应被删除")
+	}
+	if code, _, _ := run("launchd", "frob"); code != exitUsage {
+		t.Fatal("未知操作应退出 2")
+	}
 }

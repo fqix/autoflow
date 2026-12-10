@@ -26,6 +26,8 @@ type Config struct {
 	Flows   map[string]*Flow  `yaml:"flows"`
 	// Inventory 是批量执行的目标分组：组名 → 目标列表（例如 ssh 别名、kube context）。
 	Inventory map[string][]string `yaml:"inventory"`
+	// Keep 是需要会话保持的条目（autoflow keep 使用）。
+	Keep []KeepEntry `yaml:"keep"`
 
 	// origin 记录每个 var / secret / flow 来自哪个文件，用于报错。
 	origin map[string]string
@@ -134,6 +136,61 @@ type Check struct {
 	OK      string   `yaml:"ok"`
 	NotOK   string   `yaml:"not_ok"`
 	Timeout Duration `yaml:"timeout"`
+	// Expires 从 check 输出中解析到期时间：正则的第 1 个捕获组是时间文本，
+	// 按 ExpiresLayout（Go 时间格式）解析；未设置时依次尝试常见格式。
+	Expires       string `yaml:"expires"`
+	ExpiresLayout string `yaml:"expires_layout"`
+	// ExpiresIn 解析剩余时长：第 1 个捕获组是 Go 时长文本，如 11h41m0s。
+	// 与 Expires 同时配置时优先用 Expires。
+	ExpiresIn string `yaml:"expires_in"`
+}
+
+// HasExpiry 表示 check 能给出到期时间。
+func (c *Check) HasExpiry() bool { return c != nil && (c.Expires != "" || c.ExpiresIn != "") }
+
+// KeepEntry 声明一个需要会话保持的 flow 实例（flow + 参数）。只有列在 keep 里的才会被后台自动续期。
+type KeepEntry struct {
+	Flow   string            `yaml:"flow"`
+	Params map[string]string `yaml:"params"`
+	// RenewBefore：check 能解析到期时间时，剩余时间少于它就提前续期，默认 30m。
+	RenewBefore Duration `yaml:"renew_before"`
+	// Interval：两次检查的最长间隔，默认 5m，最小 30s。
+	Interval Duration `yaml:"interval"`
+	// MinRenewGap：两次续期之间的最短间隔，防止到期时间解析异常时反复登录，默认 10m。
+	MinRenewGap Duration `yaml:"min_renew_gap"`
+	// MaxFailures：连续失败多少次后停用该条目（需要人工处理），默认 3。
+	MaxFailures int `yaml:"max_failures"`
+}
+
+// KeepDefaults 返回填好默认值的副本。
+func (k KeepEntry) KeepDefaults() KeepEntry {
+	if k.RenewBefore == 0 {
+		k.RenewBefore = Duration(30 * time.Minute)
+	}
+	if k.Interval == 0 {
+		k.Interval = Duration(5 * time.Minute)
+	}
+	if k.MinRenewGap == 0 {
+		k.MinRenewGap = Duration(10 * time.Minute)
+	}
+	if k.MaxFailures <= 0 {
+		k.MaxFailures = 3
+	}
+	return k
+}
+
+// ID 是条目的稳定标识：flow 名加排好序的参数。
+func (k KeepEntry) ID() string {
+	keys := make([]string, 0, len(k.Params))
+	for key := range k.Params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	id := k.Flow
+	for _, key := range keys {
+		id += " " + key + "=" + k.Params[key]
+	}
+	return id
 }
 
 // Step 是 flow 中的一步，run / interact / ensure 三选一。
@@ -383,6 +440,7 @@ func (c *Config) merge(o *Config, file string) error {
 		c.Secrets[k] = v
 		c.origin["secret/"+k] = file
 	}
+	c.Keep = append(c.Keep, o.Keep...)
 	for k, v := range o.Inventory {
 		if prev, ok := c.origin["inventory/"+k]; ok {
 			return fmt.Errorf("inventory 分组 %q 在 %s 和 %s 中重复定义", k, prev, file)

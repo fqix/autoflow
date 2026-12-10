@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/fqix/autoflow/internal/tmpl"
 )
@@ -31,10 +32,56 @@ func Lint(c *Config) []error {
 	for _, name := range c.FlowNames() {
 		lintFlow(c, name, c.Flows[name], add)
 	}
+	seenKeep := map[string]bool{}
+	for i, k := range c.Keep {
+		lintKeep(c, i, k, seenKeep, add)
+	}
 	if cyc := findEnsureCycle(c); cyc != "" {
 		add("ensure 存在循环依赖: %s", cyc)
 	}
 	return errs
+}
+
+func lintKeep(c *Config, i int, k KeepEntry, seen map[string]bool, add func(string, ...any)) {
+	where := fmt.Sprintf("keep[%d]", i)
+	f, ok := c.Flows[k.Flow]
+	if !ok {
+		add("%s: flow %q 不存在", where, k.Flow)
+		return
+	}
+	where += "(" + k.ID() + ")"
+	if f.Check == nil {
+		add("%s: flow %s 没有 check，无法判断会话是否有效", where, k.Flow)
+	}
+	for pk, pv := range k.Params {
+		p, ok := f.Params[pk]
+		if !ok {
+			add("%s: flow %s 没有参数 %q", where, k.Flow, pk)
+			continue
+		}
+		if p.Restricted() && !slices.Contains(c.Allowed(p), pv) {
+			add("%s: 参数 %s=%q 不在允许列表里", where, pk, pv)
+		}
+	}
+	for pk, p := range f.Params {
+		if _, given := k.Params[pk]; !given && p.Required {
+			add("%s: 缺少必填参数 %s", where, pk)
+		}
+	}
+	d := k.KeepDefaults()
+	if d.Interval.D() < 30*time.Second {
+		add("%s: interval 不能小于 30s", where)
+	}
+	if d.MinRenewGap.D() < time.Minute {
+		add("%s: min_renew_gap 不能小于 1m（防止反复登录）", where)
+	}
+	if k.RenewBefore != 0 && !f.Check.HasExpiry() {
+		add("%s: 设置了 renew_before，但 flow %s 的 check 没有 expires / expires_in，无法提前续期", where, k.Flow)
+	}
+	if seen[k.ID()] {
+		add("%s: 重复的 keep 条目", where)
+	}
+	seen[k.ID()] = true
 }
 
 func lintGroup(name string, members []string, add func(string, ...any)) {
@@ -165,6 +212,19 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 		checkCmd("check.run", f.Check.Run)
 		checkRe("check.ok", f.Check.OK)
 		checkRe("check.not_ok", f.Check.NotOK)
+		for ctx, re := range map[string]string{"check.expires": f.Check.Expires, "check.expires_in": f.Check.ExpiresIn} {
+			if re == "" {
+				continue
+			}
+			if r, err := regexp.Compile(re); err != nil {
+				add("%s: %s 正则无效: %w", where, ctx, err)
+			} else if r.NumSubexp() < 1 {
+				add("%s: %s 需要至少一个捕获组，第 1 组是时间 / 时长文本", where, ctx)
+			}
+		}
+		if f.Check.ExpiresLayout != "" && f.Check.Expires == "" {
+			add("%s: check.expires_layout 需要配合 check.expires 使用", where)
+		}
 	}
 	registered := map[string]bool{}
 	for i, s := range f.Steps {

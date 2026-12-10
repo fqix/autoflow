@@ -135,6 +135,16 @@ func TestLintFindsProblems(t *testing.T) {
 		"group dash":     {"inventory: {g: [-oX]}", "不能以 - 开头"},
 		"group dup":      {"inventory: {g: [a, a]}", "重复"},
 		"allow_from":     {"flows: {a: {params: {h: {allow_from: nope}}, steps: [{run: z}]}}", "不存在的 inventory 分组"},
+		"keep no flow":   {"keep: [{flow: nope}]", "不存在"},
+		"keep no check":  {"flows: {a: {steps: [{run: z}]}}\nkeep: [{flow: a}]", "没有 check"},
+		"keep rb noexp":  {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, renew_before: 1h}]", "无法提前续期"},
+		"keep interval":  {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, interval: 5s}]", "interval 不能小于 30s"},
+		"keep gap":       {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, min_renew_gap: 10s}]", "min_renew_gap"},
+		"keep dup":       {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a}, {flow: a}]", "重复的 keep"},
+		"keep param":     {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, params: {h: x}}]", "没有参数"},
+		"keep allow":     {"flows: {a: {params: {h: {allow: [y]}}, check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, params: {h: x}}]", "不在允许列表"},
+		"expires group":  {"flows: {a: {check: {run: x, expires: 'until \\S+'}, steps: [{run: z}]}}", "捕获组"},
+		"layout alone":   {"flows: {a: {check: {run: x, expires_layout: '2006'}, steps: [{run: z}]}}", "expires_layout"},
 		"from default":   {"inventory: {g: [x]}\nflows: {a: {params: {h: {allow_from: g, default: y}}, steps: [{run: z}]}}", "不在 allow / allow_from"},
 	}
 	for name, c := range cases {

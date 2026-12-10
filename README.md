@@ -1,10 +1,11 @@
 # autoflow
 
-配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
+配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行，或者常驻后台保持登录会话。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
 
 - **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送
 - **多步编排**：`run` / `interact` / `ensure` 三种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`
 - **幂等**：flow 可声明 `check`，已满足就跳过；执行完再检查一次，确认真的达成
+- **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，可用 launchd 开机常驻
 - **批量**：`--targets` 按 inventory 分组或列表并发执行同一个 flow，输出带目标前缀，最后给汇总表或 `--json`；多个目标同时 `ensure` 同一个登录 flow 时只会登录一次
 - **安全默认值**：秘密不进 argv / 环境变量 / 模板 / 日志；同一提示默认只答 1 次，防止反复输错锁号；`ssh_direct` guard 拒绝经过跳板的目标
 
@@ -53,7 +54,9 @@ flows:
       host: {desc: 目标, allow: [a, b], allow_from: dev, default: a}   # allow ∪ inventory[allow_from]；也可 required: true
     guards:
       - ssh_direct: "{{.params.host}}"                    # ssh -G 检查，拒绝 ProxyJump / ProxyCommand
-    check: {run: "cmd", ok: '正则', not_ok: '正则', timeout: 30s}
+    check: {run: "cmd", ok: '正则', not_ok: '正则', timeout: 30s,
+            expires: 'Valid until:\s+(.+?) \[',   # 可选：第 1 组是到期时间，供 keep 提前续期
+            expires_in: 'valid for (\S+?)\]'}      # 可选：第 1 组是剩余时长（Go 时长格式）
     steps:
       - name: 可选的显示名
         run: "shell 命令"          # 字符串经 /bin/sh -c；数组直接 exec（推荐，免转义）
@@ -71,6 +74,14 @@ flows:
           fail: ['正则']           # 出现即中止，且不重试
           echo: true               # 是否转发输出（已屏蔽秘密、去掉终端控制序列）
       - ensure: other-flow         # 或 {flow: other, params: {k: v}}；目标必须有 check
+
+keep:                         # 会话保持条目，只有列在这里的才会被 autoflow keep 自动续期
+  - flow: name
+    params: {host: host-a}
+    renew_before: 30m         # check 能解析到期时间时，剩余少于它就提前续期（默认 30m）
+    interval: 5m              # 最长检查间隔（默认 5m，最小 30s）
+    min_renew_gap: 10m        # 两次续期最短间隔（默认 10m）
+    max_failures: 3           # 连续失败几次后停用（默认 3）
 ```
 
 模板是 Go `text/template`，引用不存在的 key 会报错。可用函数：`env`、`contains`、`hasPrefix`、`hasSuffix`、`trim`、`lower`、`upper`，以及 `quote`（生成 shell 单引号字面量，在字符串形式的命令里拼接参数时使用）。
@@ -109,6 +120,39 @@ autoflow check jms --targets dev --json              # 批量 check，结果 JSO
 - 批量退出码：全部成功（或已满足、已计划）为 0，否则为 1；每个目标自己的退出码在汇总表和 JSON 的 `exit_code` 里。
 - 多个目标 `ensure` 同一个 flow（参数也相同）时串行执行：第一个真正执行，其余等它完成后 check 通过即跳过，不会并发登录、重复消耗 OTP。
 
+## 会话保持
+
+```bash
+autoflow keep --once            # 立即检查一轮（忽略计划时间），打印状态后退出
+autoflow keep                   # 常驻：按计划检查，最长睡眠 1 分钟（笔记本唤醒后会尽快重新检查）
+autoflow status [--json]        # 是否在运行、每个条目的到期时间 / 上次续期 / 下次检查
+autoflow keep --reset           # 处理完停用原因后清除停用状态和失败计数；keep 常驻运行时改为通知它在下一轮重置
+```
+
+- 每轮重新加载配置：改了配置不用重启；新配置 lint 不过时继续用旧配置，并在日志里提示。
+- 何时续期：会话无效时正常执行 flow；仍有效但剩余时间少于 `renew_before` 时强制执行（因为 check 会通过）。
+- 下次检查时间取 `interval` 和「到期时间 - renew_before」中较早的一个，最短 30 秒。
+- 防锁号：
+  - 提示重复（退出码 3）、命中 `fail`（4）、配置错误（2）**立即停用**，不再重试。
+  - 其他失败按 1m、2m、4m…… 退避（上限为 `interval`），连续 `max_failures` 次后停用。
+  - 两次续期间隔至少 `min_renew_gap`。
+  - 续期成功、但到期时间没有延长（`renew_before` 大于服务端允许的最长有效期时会这样），按失败处理，避免每隔 `min_renew_gap` 就登录一次。
+- 退出信号（Ctrl-C、`launchctl bootout`、注销）打断的检查或续期不计入失败。
+- 常驻模式下配置有问题（lint 不过、没有 keep 条目）时不退出，每分钟重试，改好配置后自动恢复；已有实例在运行时正常退出，避免被 launchd 反复拉起。
+- 单实例：状态文件旁的 `.lock` 用 flock 保证只有一个 keep 在运行；状态文件以 0600 原子写入，默认在 `~/.local/state/autoflow/keep.json`。
+- 只有 `keep` 里显式列出的条目才会被后台自动处理。这意味着第二因素由这台机器自动完成，请确认可以接受。
+
+### launchd（macOS 登录后自动启动）
+
+```bash
+autoflow launchd print          # 只打印 plist
+autoflow launchd install        # 写入 ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist，并打印加载命令
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist
+autoflow launchd uninstall      # 打印 launchctl bootout 命令并删除 plist
+```
+
+`install` 只写文件，不调用 `launchctl`。plist 里写入了当前的 `PATH`（launchd 默认 PATH 里没有 tsh、cotp 等），以及配置和状态文件的绝对路径。异常退出时 60 秒后自动拉起。日志在 `~/Library/Logs/autoflow/keep.log`。
+
 ## 安全模型
 
 - 秘密只在应答的那一刻才去取，通过 pty 写给子进程；不出现在命令行参数、环境变量、模板数据里。
@@ -121,7 +165,7 @@ autoflow check jms --targets dev --json              # 批量 check，结果 JSO
 ## 路线图
 
 - ~~M2 批量~~：已完成
-- M3 会话保持：`keep`（按 check 解析到期时间，自动续期）、`status`、launchd
+- ~~M3 会话保持~~：已完成
 - M4 编排补全：`on_fail` 回滚、`handoff`（应答完交还终端）、`register` 敏感标记
 
 ## License

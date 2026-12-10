@@ -25,7 +25,8 @@ flows:
   teleport:
     desc: Teleport tsh login（密码 + OTP）
     # check 已满足（退出码 0、命中 ok、不命中 not_ok）就跳过；执行后也会再检查一次
-    check: {run: "tsh status", ok: 'Valid until', not_ok: 'EXPIRED'}
+    # expires 解析到期时间，供 autoflow keep 在到期前 renew_before 提前续期
+    check: {run: "tsh status", ok: 'Valid until', not_ok: 'EXPIRED', expires: 'Valid until:\s+(.+?) \['}
     steps:
       - interact:
           run: [tsh, login, --mfa-mode=otp, "--proxy={{.vars.tsh_proxy}}", "--user={{.vars.tsh_user}}"]
@@ -65,3 +66,9 @@ flows:
         when: '{{contains .reg.arch.out "x86_64"}}'
         retry: {times: 2, delay: 5s}
         timeout: 30s
+
+# 会话保持（autoflow keep / launchd）：只有列在这里的条目会被后台自动续期，按需取消注释。
+# 注意 renew_before 要小于服务端允许的最长有效期（例如本环境的 Teleport 证书最长 12h），否则续期不会延长到期时间。
+# keep:
+#   - {flow: teleport, renew_before: 30m}
+#   - {flow: jms, params: {host: jms-dev}, interval: 10m}

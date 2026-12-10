@@ -27,11 +27,12 @@ import (
 type Runner struct {
 	Cfg     *config.Config
 	Secrets *secret.Resolver
-	Exec    guard.Runner // guard 用的命令执行器
-	Stdout  io.Writer    // 命令输出
-	Stderr  io.Writer    // 进度与日志
-	DryRun  bool         // 只展示计划：会执行 guard 和 check（只读），不取秘密、不执行 step
-	Force   bool         // 顶层 flow 忽略 check，直接执行
+	Exec    guard.Runner     // guard 用的命令执行器
+	Stdout  io.Writer        // 命令输出
+	Stderr  io.Writer        // 进度与日志
+	DryRun  bool             // 只展示计划：会执行 guard 和 check（只读），不取秘密、不执行 step
+	Force   bool             // 顶层 flow 忽略 check，直接执行
+	Now     func() time.Time // 解析 expires_in 用的时钟，nil 时为 time.Now
 
 	// ensureMu 让同一个 ensure 目标（flow + 参数）同一时刻只执行一次。批量并发时，
 	// 多个目标同时 ensure 同一个登录 flow，只有第一个真正执行，其余等它完成后 check 通过即跳过。
@@ -83,6 +84,49 @@ func (r *Runner) fork(stdout, stderr io.Writer) *Runner {
 	c := *r
 	c.Stdout, c.Stderr = stdout, stderr
 	return &c
+}
+
+// State 是 check 观察到的会话状态。
+type State struct {
+	OK         bool      `json:"ok"`
+	Reason     string    `json:"reason"`
+	Expires    time.Time `json:"expires,omitzero"`
+	HasExpires bool      `json:"has_expires"`
+	// ExpiryErr 是配置了到期解析、但没解析出来的原因（check 本身仍可能 OK）。
+	ExpiryErr string `json:"expiry_error,omitempty"`
+}
+
+// Inspect 执行 flow 的 check，并按 check.expires / expires_in 解析到期时间。
+func (r *Runner) Inspect(ctx context.Context, name string, params map[string]string) (State, error) {
+	f, ok := r.Cfg.Flows[name]
+	if !ok {
+		return State{}, fmt.Errorf("%w: flow %q 不存在", ErrUsage, name)
+	}
+	if f.Check == nil {
+		return State{}, fmt.Errorf("%w: flow %q 没有 check", ErrUsage, name)
+	}
+	p, err := resolveParams(r.Cfg, f, params)
+	if err != nil {
+		return State{}, err
+	}
+	ok, why, out, err := r.checkRaw(ctx, f, r.data(p, nil))
+	if err != nil {
+		return State{}, err
+	}
+	st := State{OK: ok, Reason: why}
+	if ok {
+		now := time.Now
+		if r.Now != nil {
+			now = r.Now
+		}
+		exp, has, perr := parseExpiry(f.Check, out, now())
+		st.HasExpires = has && perr == nil
+		st.Expires = exp
+		if perr != nil {
+			st.ExpiryErr = perr.Error()
+		}
+	}
+	return st, nil
 }
 
 // Check 只执行 flow 的 check，返回是否已满足。
@@ -399,10 +443,16 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 
 // check 运行 flow 的 check：退出码为 0、命中 ok（若配置）、不命中 not_ok（若配置）才算满足。
 func (r *Runner) check(ctx context.Context, f *config.Flow, data tmpl.Data) (bool, string, error) {
+	ok, why, _, err := r.checkRaw(ctx, f, data)
+	return ok, why, err
+}
+
+// checkRaw 同 check，另外返回 check 的输出，供解析到期时间。
+func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (bool, string, []byte, error) {
 	c := f.Check
 	argv, err := r.argv(c.Run, data)
 	if err != nil {
-		return false, "", fmt.Errorf("check: %w", err)
+		return false, "", nil, fmt.Errorf("check: %w", err)
 	}
 	timeout := c.Timeout.D()
 	if timeout <= 0 {
@@ -416,36 +466,36 @@ func (r *Runner) check(ctx context.Context, f *config.Flow, data tmpl.Data) (boo
 	runErr := cmd.Run()
 	out := buf.Bytes()
 	if cctx.Err() == context.DeadlineExceeded {
-		return false, fmt.Sprintf("check 超时 %s", timeout), nil
+		return false, fmt.Sprintf("check 超时 %s", timeout), out, nil
 	}
 	if runErr != nil {
 		var ee *exec.ExitError
 		if !errors.As(runErr, &ee) {
-			return false, "", fmt.Errorf("check 无法执行: %w", runErr)
+			return false, "", nil, fmt.Errorf("check 无法执行: %w", runErr)
 		}
-		return false, fmt.Sprintf("check 退出码 %d", ee.ExitCode()), nil
+		return false, fmt.Sprintf("check 退出码 %d", ee.ExitCode()), out, nil
 	}
 	if c.NotOK != "" {
 		re, err := regexp.Compile(c.NotOK)
 		if err != nil {
-			return false, "", fmt.Errorf("%w: check.not_ok 正则无效: %w", ErrUsage, err)
+			return false, "", nil, fmt.Errorf("%w: check.not_ok 正则无效: %w", ErrUsage, err)
 		}
 		if m := re.Find(out); m != nil {
-			return false, fmt.Sprintf("命中 not_ok：%s", firstLine(m)), nil
+			return false, fmt.Sprintf("命中 not_ok：%s", firstLine(m)), out, nil
 		}
 	}
 	if c.OK != "" {
 		re, err := regexp.Compile(c.OK)
 		if err != nil {
-			return false, "", fmt.Errorf("%w: check.ok 正则无效: %w", ErrUsage, err)
+			return false, "", nil, fmt.Errorf("%w: check.ok 正则无效: %w", ErrUsage, err)
 		}
 		m := re.Find(out)
 		if m == nil {
-			return false, "未命中 ok", nil
+			return false, "未命中 ok", out, nil
 		}
-		return true, firstLine(m), nil
+		return true, firstLine(m), out, nil
 	}
-	return true, "check 退出码 0", nil
+	return true, "check 退出码 0", out, nil
 }
 
 // resolveParams 合并默认值并校验：未声明、缺少必填、不在 allow 列表都报错。
