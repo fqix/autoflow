@@ -27,7 +27,7 @@ func TestRender(t *testing.T) {
 	}
 	for _, bad := range []string{"{{.vars.nope}}", "{{.params.nope}}", "{{.reg.nope.out}}", "{{.vars"} {
 		if _, err := Render(bad, d); err == nil {
-			t.Errorf("Render(%q) 应报错", bad)
+			t.Errorf("Render(%q) should fail", bad)
 		}
 	}
 	if Check("{{.vars") == nil || Check("{{.vars.x}}") != nil || Check("no template") != nil {
@@ -38,12 +38,12 @@ func TestRender(t *testing.T) {
 func TestTruthy(t *testing.T) {
 	for _, s := range []string{"", " ", "false", "FALSE", "0", "no", " No\n"} {
 		if Truthy(s) {
-			t.Errorf("Truthy(%q) 应为假", s)
+			t.Errorf("Truthy(%q) should be false", s)
 		}
 	}
 	for _, s := range []string{"true", "1", "yes", "x86_64"} {
 		if !Truthy(s) {
-			t.Errorf("Truthy(%q) 应为真", s)
+			t.Errorf("Truthy(%q) should be true", s)
 		}
 	}
 }
@@ -52,7 +52,7 @@ func TestShellQuoteRoundTrip(t *testing.T) {
 	for _, s := range []string{"simple", "with space", "it's", `$(rm -rf /) "q" \ ;|&`, ""} {
 		out, err := exec.Command("/bin/sh", "-c", "printf %s "+ShellQuote(s)).Output()
 		if err != nil || string(out) != s {
-			t.Errorf("quote(%q) → sh 输出 %q, %v", s, out, err)
+			t.Errorf("quote(%q) -> sh printed %q, %v", s, out, err)
 		}
 	}
 }

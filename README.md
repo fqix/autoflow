@@ -4,11 +4,11 @@ English | [简体中文](README.zh-CN.md)
 
 Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
 
-- **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`)
+- **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`), or the flow can serve as an ssh `ProxyCommand` so ssh / scp / rsync / VS Code Remote-SSH pass an MFA bastion on their own (`autoflow proxy`)
 - **Multi-step flows**: `run` / `interact` / `ensure` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`; `on_fail` cleanup when something fails
 - **Idempotent**: a flow can declare a `check`; it is skipped when the check already passes and re-checked after running
 - **Batch**: `--targets` runs one flow over an inventory group or a list in parallel, with per-target prefixed output and a summary table or `--json`; when many targets `ensure` the same login flow, it logs in only once
-- **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying; launchd can start it at login
+- **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying; a launchd agent (macOS) or systemd user unit (Linux) can run it in the background
 - **Safe defaults**: secrets never appear in argv, env vars, templates or logs; each prompt is answered at most once by default so a wrong credential cannot lock the account; the `ssh_direct` guard refuses targets reached through a jump host
 
 ## Install
@@ -17,7 +17,18 @@ Config-driven terminal automation. You describe in YAML *which command to run, w
 go install github.com/fqix/autoflow/cmd/autoflow@latest
 ```
 
-Or clone the repo and run `go install ./cmd/autoflow`. Requires Go 1.27+ on macOS or Linux. The keychain source and launchd support are macOS only (they call `security` and `launchctl`).
+Or clone the repo and run `go install ./cmd/autoflow`. Requires Go 1.27+ on macOS or Linux (Windows is not supported).
+
+| Feature | macOS | Linux |
+|---|---|---|
+| pty engine, flows, batch, keep | built in | built in |
+| `keychain` secrets and `autoflow otp` storage | login keychain via `security` | Secret Service via `secret-tool` (libsecret-tools; GNOME Keyring, KWallet, KeePassXC) |
+| `otp add --qr <image>` | CoreImage, nothing to install | `zbarimg` (zbar-tools) |
+| `otp add --qr clipboard` | built in | `wl-paste` (Wayland) or `xclip` (X11), plus `zbarimg` |
+| `otp add --qr screen` | `screencapture` | `grim` + `slurp`, `gnome-screenshot`, `spectacle` or ImageMagick `import`, plus `zbarimg` |
+| background keep (`autoflow service`) | launchd LaunchAgent | systemd user unit |
+
+On Linux, `secret-tool` needs a running Secret Service and an unlocked collection, which a desktop session provides. On a headless server, start one yourself (for example `gnome-keyring-daemon --unlock` inside `dbus-run-session`).
 
 ## Quick start
 
@@ -42,12 +53,12 @@ vars:                         # use as {{.vars.name}} in templates
   proxy: tp.example.com:443
 
 secrets:                      # exactly one source per secret
-  pw:   {keychain: {service: teleport, account: alice}}   # account is optional
-  otp:  {cotp: {issuer: Teleport, label: alice}}         # master password from keychain service cotp-master unless master: <secret>
+  pw:   {keychain: {service: teleport, account: alice}}   # macOS keychain / Linux Secret Service; account is optional
+  otp:  {cotp: {issuer: Teleport, label: alice}}         # master password from secret store service cotp-master unless master: <secret>
   seed: {env: VPN_SEED}
   vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # built-in RFC 6238
   tok:  {command: "gopass show -o x"}                    # stdout, trailing newline removed
-  tp:   {otp: {name: teleport}}                          # an account managed by `autoflow otp` (keychain)
+  tp:   {otp: {name: teleport}}                          # an account managed by `autoflow otp`
 
 inventory:                    # batch target groups (ssh aliases, kube contexts, ...)
   dev: [host-a, host-b]
@@ -107,18 +118,21 @@ Templates use Go `text/template`; referencing a missing key is an error. Functio
 | `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
 | `autoflow secrets check [name...]` | verify secret sources, printing only source and length |
-| `autoflow keep` / `status` / `launchd` | session keepalive, see below |
+| `autoflow proxy <flow> [-p k=v] [-v]` | run as an ssh ProxyCommand, see below |
+| `autoflow keep` / `status` / `service` | session keepalive, see below |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
 
 ## OTP accounts
 
-autoflow can keep TOTP accounts itself, so cotp is optional. Each account is a macOS keychain item (service `autoflow-otp`, account = name) whose value is the `otpauth://` URI; issuer, digits and the other non-secret parameters are stored in the item's comment so they can be listed without reading the secret.
+autoflow can keep TOTP accounts itself, so cotp is optional. Each account is an item in the OS secret store (service `autoflow-otp`, account = name) whose value is the `otpauth://` URI; issuer, digits and the other non-secret parameters are stored next to it (the keychain item's comment on macOS, a `meta` attribute on Linux) so they can be listed without reading the secret.
 
 ```bash
 autoflow otp add teleport                 # prompts for an otpauth:// link or Base32 seed (no echo)
 pbpaste | autoflow otp add vpn --issuer VPN --digits 8     # from a pipe; flags apply to bare seeds
-autoflow otp add github --qr ~/Desktop/qr.png              # from a QR code image (needs zbarimg)
+autoflow otp add github --qr ~/Desktop/qr.png              # from a QR code image file
+autoflow otp add github --qr clipboard                     # from an image on the clipboard (e.g. ⌃⇧⌘4 on macOS)
+autoflow otp add github --qr screen                        # drag-select the QR code on screen
 autoflow otp list                         # names and parameters only, never the seed
 autoflow otp code teleport                # current code on stdout, seconds left on stderr
 autoflow otp rm vpn --yes                 # delete (irreversible)
@@ -126,10 +140,11 @@ autoflow otp import-cotp --dry-run        # preview migrating every cotp account
 autoflow otp import-cotp --issuer 'teleport*'              # import matching accounts
 ```
 
-- `add` never takes the secret as an argument; it reads a terminal without echo or a pipe, and writes to the keychain through `security -i` on stdin, so the seed never appears in argv / `ps`. After saving it prints the current code so you can compare it with your phone.
-- `import-cotp` runs `cotp export --otp-uri --path /dev/stdout` with the master password from the keychain (`--cotp-master`, default `cotp-master`), so the plaintext export stays in memory and is never written to a file. Existing names are skipped unless `--force`.
+- `add` never takes the secret as an argument; it reads a terminal without echo or a pipe, and passes it on stdin (`security -i` on macOS, `secret-tool store` on Linux), so the seed never appears in argv / `ps`. After saving it prints the current code so you can compare it with your phone.
+- QR codes are read with macOS's built-in CoreImage detector (through `osascript`), so nothing needs installing there; on Linux they are decoded with `zbarimg`, and a missing tool is named in the error. PNG, JPEG and small screenshots work. `clipboard` and `screen` keep the image in a private temp directory and delete it right after decoding. If `screen` reports no image on macOS, grant your terminal the Screen Recording permission. A file literally named `clipboard` or `screen` can be given as `./clipboard`. Google Authenticator's bulk export codes (`otpauth-migration://`) are not supported yet.
+- `import-cotp` runs `cotp export --otp-uri --path /dev/stdout` with the master password from the secret store (`--cotp-master`, default `cotp-master`), so the plaintext export stays in memory and is never written to a file. Existing names are skipped unless `--force`.
 - Use an account in a flow with `secrets: {x: {otp: {name: teleport}}}`; the replay protection described below applies to it as well.
-- `--keychain <path>` uses a specific keychain file instead of the default one (the tests use throwaway keychains this way).
+- `--keychain <path>` (macOS only) uses a specific keychain file instead of the default one (the tests use throwaway keychains this way).
 
 ## Advanced flows
 
@@ -153,6 +168,37 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 - It requires an interactive terminal: a non-terminal stdin is an error. Flows with handoff (directly or through ensure) cannot run in batch or under keep, and one run may contain at most one handoff.
 - Without `success` patterns, handoff waits until every answer has been used. If a prompt may not appear at all (for example ssh reusing an existing ControlMaster connection, so no OTP is asked), either force a fresh connection (`-o ControlMaster=no -o ControlPath=none`) or add a `success` pattern such as the shell prompt; otherwise the run waits until the timeout.
 - Once handed off, the program's exit status is not treated as a failure: the session was yours (ssh, for instance, returns the status of the last remote command).
+
+### ssh ProxyCommand (autoflow proxy)
+
+`autoflow proxy` lets plain ssh, scp, rsync, git and VS Code Remote-SSH reach hosts behind an MFA bastion without typing anything: autoflow is the ssh `ProxyCommand`, answers the bastion's prompts, then passes the encrypted stream through untouched.
+
+```
+# ~/.ssh/config
+Host *.corp.example.com
+  ProxyCommand autoflow proxy bastion-jump -p target=%h:%p
+```
+
+```yaml
+flows:
+  bastion-jump:
+    params: {target: {required: true}}
+    steps:
+      - interact:
+          run: [ssh, bastion, -W, "{{.params.target}}"]
+          answers:
+            - {expect: '(?i)password:\s*$', send: jump_pw}
+            - {expect: '(?i)verification code:\s*$', send: jump_otp}
+          echo: false
+          proxy: true
+```
+
+- The proxy step's program gets ssh's stream as stdin / stdout, while its stderr and controlling terminal are a pty, so prompts that ssh reads from `/dev/tty` are still answered. The first byte on stdout (the target's SSH banner) means the login is done: from then on answers, `fail` patterns and the timeout stop, so long-lived connections are never cut.
+- Everything else (logs, output of earlier steps such as an `ensure` login, the program's stderr) goes to stderr. Without `-v` autoflow stays silent and prints the held-back log only when the login fails.
+- Parallel connections (VS Code, rsync, ansible) log in one at a time per flow, and a cross-process OTP ledger (`otp-ledger.json` next to the keep state, hashes only) makes sure two processes never send the same code, which servers reject. `run` and `keep` use the same ledger.
+- Add `guards: [{ssh_direct: bastion}]` so the password only goes to a directly reached bastion; it also catches a `Host` pattern that matches the bastion itself, which would make ssh call autoflow recursively.
+- Add `ControlMaster auto` / `ControlPersist` to the bastion's ssh config so later connections reuse the login and need no OTP at all. See [examples/ssh-proxycommand.yaml](examples/ssh-proxycommand.yaml).
+- The proxy step must be the flow's last step, without `retry`; the flow has no top-level `check` (put logins it needs behind `ensure`), no handoff, and cannot run in batch, under keep or with `autoflow run`. `--dry-run` shows the plan.
 
 ## Batch runs
 
@@ -194,21 +240,29 @@ autoflow keep --reset           # clear disabled states and failure counts; asks
   - renewals are at least `min_renew_gap` apart;
   - a "successful" renewal that does not extend the expiry counts as a failure, so keep never logs in every `min_renew_gap`.
 - ❗ Some systems do not really log in again while the session is still valid. Teleport, for example: with a valid profile, `tsh login` skips authentication, prints the current status and the expiry stays the same. Do not rely on `renew_before` for such systems; set only `interval` (e.g. 5m) so keep logs in again after the session expires and the check fails, with at most about `interval` of downtime.
-- Checks or renewals interrupted by a shutdown signal (Ctrl-C, `launchctl bootout`, logout) are not counted as failures.
-- In daemon mode a bad config (fails lint, no keep entries) is not fatal: keep retries every minute and recovers once it is fixed; if another instance is already running it exits cleanly so launchd does not relaunch it in a loop.
+- Checks or renewals interrupted by a shutdown signal (Ctrl-C, `launchctl bootout`, `systemctl --user stop`, logout) are not counted as failures.
+- In daemon mode a bad config (fails lint, no keep entries) is not fatal: keep retries every minute and recovers once it is fixed; if another instance is already running it exits cleanly so launchd / systemd do not relaunch it in a loop.
 - Single instance: a `.lock` next to the state file (flock) ensures one keep at a time; the state file is written atomically with mode 0600, by default at `~/.local/state/autoflow/keep.json`.
 - Only entries explicitly listed under `keep` are handled in the background. That means this machine completes the second factor on its own; make sure that is acceptable.
 
-### launchd (start at login on macOS)
+### Background service (launchd / systemd)
 
 ```bash
-autoflow launchd print          # print the plist only
-autoflow launchd install        # write ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist and print the load command
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist
-autoflow launchd uninstall      # print the launchctl bootout command and remove the plist
+autoflow service print          # print the service definition only
+autoflow service install        # write it and print the commands that load it
+autoflow service uninstall      # print the unload command and remove the file
 ```
 
-`install` only writes the file; it never calls `launchctl`. The plist records your current `PATH` (launchd's default PATH lacks tsh, cotp, ...) and absolute paths for the config and state file. After an abnormal exit launchd restarts keep 60 seconds later. Logs go to `~/Library/Logs/autoflow/keep.log`.
+`install` only writes the file; it never calls `launchctl` or `systemctl`. The definition records your current `PATH` (service managers start with a minimal PATH that lacks tsh, cotp, ...) and absolute paths for the config and state file. After an abnormal exit keep is restarted 60 seconds later. `autoflow launchd ...` still works as an alias.
+
+| | macOS | Linux |
+|---|---|---|
+| file | `~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist` | `~/.config/systemd/user/autoflow-keep.service` (honours `$XDG_CONFIG_HOME`) |
+| load | `launchctl bootstrap gui/$(id -u) <plist>` | `systemctl --user daemon-reload && systemctl --user enable --now autoflow-keep.service` |
+| unload | `launchctl bootout gui/$(id -u)/io.github.fqix.autoflow.keep` | `systemctl --user disable --now autoflow-keep.service` |
+| logs | `~/Library/Logs/autoflow/keep.log` | `journalctl --user -u autoflow-keep` |
+
+On Linux, `loginctl enable-linger $USER` keeps the user service running after you log out.
 
 ## Security model
 
@@ -217,7 +271,7 @@ autoflow launchd uninstall      # print the launchctl bootout command and remove
 - `max` defaults to 1; a `fail` match or exceeding `max` aborts immediately and is **never retried**, and neither is a failed interactive step that already sent a secret: retrying only burns OTPs and risks a lockout.
 - OTP replay protection: each cotp / totp secret is resolved serially and never yields the previous code again (it waits for the next period, at most 40 seconds). This works within one autoflow process; separate processes logging into the same account at the same time can still collide.
 - `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts; batch targets may not start with `-` or contain whitespace, so they cannot be parsed as options.
-- Secrets and TOTP seeds still live on this machine (keychain / cotp), so the strength of the second factor depends on the security of the machine itself.
+- Secrets and TOTP seeds still live on this machine (keychain / Secret Service / cotp), so the strength of the second factor depends on the security of the machine itself.
 
 ## License
 

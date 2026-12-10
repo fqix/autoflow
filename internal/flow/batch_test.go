@@ -52,7 +52,7 @@ func TestBatchParallelEnsureOnceAndOutput(t *testing.T) {
 	// login must run once: 4 targets ensure it concurrently; the rest wait and skip on the check.
 	count, _ := os.ReadFile(filepath.Join(e.dir, "count"))
 	if n := strings.Count(string(count), "x"); n != 1 {
-		t.Fatalf("ensure 目标被执行了 %d 次，应为 1\n%s", n, e.stderr.String())
+		t.Fatalf("the ensure target ran %d times, want 1\n%s", n, e.stderr.String())
 	}
 	// Parallelism: each target sleeps 0.4s and then counts the started targets. Run serially, the
 	// first target would see 1; run concurrently, it sees several.
@@ -64,7 +64,7 @@ func TestBatchParallelEnsureOnceAndOutput(t *testing.T) {
 			t.Fatalf("seen-%s: %v", h, err)
 		}
 		if h == "a" && n < 2 {
-			t.Fatalf("未并发执行：目标 a 结束时只看到 %d 个已开始的目标", n)
+			t.Fatalf("not run concurrently: when target a finished only %d targets had started", n)
 		}
 		maxSeen = max(maxSeen, n)
 	}
@@ -76,16 +76,16 @@ func TestBatchParallelEnsureOnceAndOutput(t *testing.T) {
 	}
 	for _, tr := range res.Results {
 		if !strings.Contains(tr.Output, "hi-"+tr.Target) {
-			t.Errorf("%s 的输出未捕获: %q", tr.Target, tr.Output)
+			t.Errorf("output of %s not captured: %q", tr.Target, tr.Output)
 		}
 		if !strings.Contains(e.stdout.String(), "["+tr.Target+"] hi-"+tr.Target) {
-			t.Errorf("stdout 缺少带前缀的输出行 [%s]", tr.Target)
+			t.Errorf("stdout is missing prefixed output lines [%s]", tr.Target)
 		}
 	}
 	var sum bytes.Buffer
 	PrintSummary(&sum, res)
-	if !strings.Contains(sum.String(), "| a | ✅ ok | 0 |") || !strings.Contains(sum.String(), "4 个目标") {
-		t.Fatalf("汇总表:\n%s", sum.String())
+	if !strings.Contains(sum.String(), "| a | ✅ ok | 0 |") || !strings.Contains(sum.String(), "4 target(s)") {
+		t.Fatalf("summary table:\n%s", sum.String())
 	}
 }
 
@@ -101,10 +101,10 @@ func TestBatchFailFast(t *testing.T) {
 		t.Fatalf("statuses=%v", got)
 	}
 	if _, err := os.Stat(filepath.Join(e.dir, "ran-c")); err == nil {
-		t.Fatal("fail-fast 后不应启动 c")
+		t.Fatal("c should not start after fail-fast")
 	}
 	if res.Results[1].ExitCode != ExitFailed || res.Results[1].Error == "" {
-		t.Fatalf("失败目标应带退出码和错误: %+v", res.Results[1])
+		t.Fatalf("a failed target should carry its exit code and error: %+v", res.Results[1])
 	}
 }
 
@@ -125,7 +125,7 @@ func TestBatchValidatesAllTargetsFirst(t *testing.T) {
 		t.Fatalf("want ErrUsage mentioning zzz, got %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(e.dir, "ran-a")); err == nil {
-		t.Fatal("有非法目标时不应执行任何目标")
+		t.Fatal("no target should run when any target is invalid")
 	}
 	for name, o := range map[string]BatchOptions{
 		"param not exist": {Flow: "flaky", Param: "nope", Targets: []string{"a"}},
@@ -154,7 +154,7 @@ func TestBatchCheckOnlyAndSkipped(t *testing.T) {
 		t.Fatalf("results=%+v", res.Results)
 	}
 	if _, err := os.Stat(filepath.Join(e.dir, "sat-b")); err == nil {
-		t.Fatal("CheckOnly 不应执行 step")
+		t.Fatal("CheckOnly should not run steps")
 	}
 	res, _ = r.Batch(context.Background(), BatchOptions{Flow: "probe", Param: "host", Targets: []string{"a", "b"}, Parallel: 2})
 	if res.Results[0].Status != StatusSkipped || res.Results[1].Status != StatusOK || !res.OK() {
@@ -173,7 +173,7 @@ func TestBatchTimeoutExitCodeAndCapture(t *testing.T) {
 		t.Fatalf("result=%+v", tr)
 	}
 	if e.stdout.Len() != 0 {
-		t.Fatalf("Capture 模式不应转发 stdout: %q", e.stdout.String())
+		t.Fatalf("Capture mode should not forward stdout: %q", e.stdout.String())
 	}
 }
 
@@ -206,10 +206,10 @@ func TestBatchDryRunIsPlanned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Counts[StatusPlanned] != 2 || !res.OK() {
-		t.Fatalf("dry-run 应标记为 planned: %v", res.Counts)
+		t.Fatalf("dry-run should be marked as planned: %v", res.Counts)
 	}
 	if _, err := os.Stat(filepath.Join(e.dir, "ran-a")); err == nil {
-		t.Fatal("dry-run 不应执行")
+		t.Fatal("dry-run should not execute")
 	}
 }
 
@@ -223,7 +223,7 @@ flows:
 `)
 	for _, bad := range []string{"-oProxyCommand=id", "a b", "x\ty", ""} {
 		if _, err := r.Batch(context.Background(), BatchOptions{Flow: "open", Param: "host", Targets: []string{bad}}); !errors.Is(err, ErrUsage) {
-			t.Errorf("目标 %q 应被拒绝: %v", bad, err)
+			t.Errorf("target %q should be refused: %v", bad, err)
 		}
 	}
 }
@@ -233,6 +233,6 @@ func TestBatchFailureLoggedOnce(t *testing.T) {
 	r := e.runner(batchDoc)
 	_, _ = r.Batch(context.Background(), BatchOptions{Flow: "flaky", Param: "host", Targets: []string{"b"}})
 	if n := strings.Count(e.stderr.String(), "❌"); n != 1 {
-		t.Fatalf("失败应只打印一行 ❌，实际 %d 行:\n%s", n, e.stderr.String())
+		t.Fatalf("a failure should print exactly one ❌ line, got %d:\n%s", n, e.stderr.String())
 	}
 }

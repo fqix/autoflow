@@ -50,7 +50,7 @@ secrets:
   pw: {env: CLI_PW}
 flows:
   ok:
-    desc: 总是成功
+    desc: always succeeds
     params: {host: {allow: [a, b], default: a}}
     check: {run: "false"}
     steps: [{run: "true"}]
@@ -106,7 +106,7 @@ func TestCLIRepeatedExitCode(t *testing.T) {
 func TestCLILintFailure(t *testing.T) {
 	cfg := writeConfig(t, "flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: nope}]}}]}}\n")
 	code, _, errs := run("lint", "-c", cfg)
-	if code != exitUsage || !strings.Contains(errs, "不存在的 secret") {
+	if code != exitUsage || !strings.Contains(errs, "refers to unknown secret") {
 		t.Fatalf("exit %d\n%s", code, errs)
 	}
 }
@@ -115,7 +115,7 @@ func TestCLISecretsCheckHidesValue(t *testing.T) {
 	t.Setenv("CLI_PW", "hunter2-value")
 	cfg := writeConfig(t, cliDoc)
 	code, out, errs := run("secrets", "check", "pw", "-c", cfg)
-	if code != exitOK || strings.Contains(out+errs, "hunter2-value") || !strings.Contains(out, "长度 13") {
+	if code != exitOK || strings.Contains(out+errs, "hunter2-value") || !strings.Contains(out, ", length 13") {
 		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
 }
@@ -158,7 +158,7 @@ func TestExpandTargets(t *testing.T) {
 		t.Fatalf("got %v %v", got, err)
 	}
 	if _, err := expandTargets(cfg, " , "); err == nil {
-		t.Fatal("空列表应报错")
+		t.Fatal("an empty list should be an error")
 	}
 }
 
@@ -170,10 +170,10 @@ func TestTargetParamInference(t *testing.T) {
 		}
 	}
 	if _, err := targetParam(cfg.Flows["multi"], ""); err == nil {
-		t.Error("多个参数且无 allow_from 时应要求 --target-param")
+		t.Error("multiple params without allow_from should require --target-param")
 	}
 	if got, err := targetParam(cfg.Flows["multi"], "b"); err != nil || got != "b" {
-		t.Errorf("显式指定: %q %v", got, err)
+		t.Errorf("explicit: %q %v", got, err)
 	}
 }
 
@@ -190,13 +190,13 @@ func TestCLIBatch(t *testing.T) {
 		} `json:"results"`
 	}
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		t.Fatalf("JSON 无效: %v\n%s", err, out)
+		t.Fatalf("invalid JSON: %v\n%s", err, out)
 	}
 	if res.Total != 3 || res.Results[2].Target != "c" || !strings.Contains(res.Results[2].Output, "out-c") {
 		t.Fatalf("res=%+v", res)
 	}
 	if code, out, _ := run("run", "bad", "--targets", "dev", "-c", cfg); code != exitFailed || !strings.Contains(out, "| b | ❌ failed") {
-		t.Fatalf("有失败目标应退出 1 并在汇总表中标出: %d\n%s", code, out)
+		t.Fatalf("a failed target should exit 1 and be marked in the summary table: %d\n%s", code, out)
 	}
 	for _, args := range [][]string{
 		{"run", "one", "--targets", "zzz"},
@@ -230,11 +230,11 @@ flows:
 keep: [{flow: sess}]
 `)
 	state := filepath.Join(dir, "state", "keep.json")
-	if code, _, errs := run("status", "--state", state); code != exitFailed || !strings.Contains(errs, "还没运行过") {
-		t.Fatalf("没有状态时: %d %s", code, errs)
+	if code, _, errs := run("status", "--state", state); code != exitFailed || !strings.Contains(errs, "autoflow keep has not run yet") {
+		t.Fatalf("without state: %d %s", code, errs)
 	}
 	code, out, errs := run("keep", "--once", "-c", cfg, "--state", state)
-	if code != exitOK || !strings.Contains(out, "| sess | ✅ renewed |") || !strings.Contains(out, "未运行") {
+	if code != exitOK || !strings.Contains(out, "| sess | ✅ renewed |") || !strings.Contains(out, "autoflow keep is not running") {
 		t.Fatalf("keep --once: %d\nstdout:%s\nstderr:%s", code, out, errs)
 	}
 	if code, out, _ := run("status", "--state", state, "--json"); code != exitOK || !strings.Contains(out, `"running": false`) {
@@ -245,52 +245,81 @@ keep: [{flow: sess}]
 		t.Fatal(err)
 	}
 	defer unlock()
-	if code, _, errs := run("keep", "--once", "-c", cfg, "--state", state); code != exitFailed || !strings.Contains(errs, "已有 autoflow keep 在运行") {
-		t.Fatalf("持有锁时应拒绝第二个 keep: %d %s", code, errs)
+	if code, _, errs := run("keep", "--once", "-c", cfg, "--state", state); code != exitFailed || !strings.Contains(errs, "another autoflow keep is already running") {
+		t.Fatalf("a second keep should be refused while the lock is held: %d %s", code, errs)
 	}
-	if _, out, _ := run("status", "--state", state); !strings.Contains(out, "运行中") {
-		t.Fatalf("持有锁时 status 应显示运行中:\n%s", out)
+	if _, out, _ := run("status", "--state", state); !strings.Contains(out, "autoflow keep is running (pid") {
+		t.Fatalf("status should report running while the lock is held:\n%s", out)
 	}
-	if code, out, _ := run("keep", "--reset", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(out, "已通知运行中") {
-		t.Fatalf("运行中 --reset 应写标记: %d %s", code, out)
+	if code, out, _ := run("keep", "--reset", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(out, "asked the running autoflow keep") {
+		t.Fatalf("--reset while running should write the marker: %d %s", code, out)
 	}
 	if _, err := os.Stat(keep.ResetMarker(state)); err != nil {
-		t.Fatalf("重置标记未写入: %v", err)
+		t.Fatalf("reset marker not written: %v", err)
 	}
-	if code, _, errs := run("keep", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(errs, "本进程退出") {
-		t.Fatalf("常驻模式遇到已有实例应正常退出（避免 launchd 反复拉起）: %d %s", code, errs)
+	if code, _, errs := run("keep", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(errs, "- exiting") {
+		t.Fatalf("daemon mode should exit cleanly when another instance runs (so launchd does not relaunch it in a loop): %d %s", code, errs)
 	}
 	noKeep := writeConfig(t, "flows: {a: {steps: [{run: x}]}}\n")
-	if code, _, errs := run("keep", "--once", "-c", noKeep, "--state", filepath.Join(dir, "other.json")); code != exitUsage || !strings.Contains(errs, "没有 keep 条目") {
-		t.Fatalf("无 keep 条目: %d %s", code, errs)
+	if code, _, errs := run("keep", "--once", "-c", noKeep, "--state", filepath.Join(dir, "other.json")); code != exitUsage || !strings.Contains(errs, "the config has no keep entries") {
+		t.Fatalf("no keep entries: %d %s", code, errs)
 	}
 }
 
-func TestCLILaunchd(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+// TestCLIService covers both service backends through cmdService, and the launchd alias
+// for the platform the tests run on.
+func TestCLIService(t *testing.T) {
 	cfg := writeConfig(t, "flows: {a: {check: {run: x}, steps: [{run: x}]}}\nkeep: [{flow: a}]\n")
-	state := filepath.Join(home, "state.json")
-	code, out, errs := run("launchd", "print", "-c", cfg, "--state", state)
-	if code != exitOK || !strings.Contains(out, keep.Label) || !strings.Contains(out, cfg) {
-		t.Fatalf("print: %d %s %s", code, out, errs)
+	for _, c := range []struct {
+		goos, marker, loadHint string
+		path                   func(home string) string
+	}{
+		{"darwin", keep.Label, "launchctl bootstrap", keep.DefaultPlistPath},
+		{"linux", "[Service]", "systemctl --user daemon-reload", keep.DefaultUnitPath},
+	} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		state := filepath.Join(home, "state.json")
+		svc := func(args ...string) (int, string, string) {
+			var out, errs bytes.Buffer
+			o, err := parse("service", append(args, "-c", cfg, "--state", state), &errs)
+			if err != nil {
+				return exitUsage, "", errs.String()
+			}
+			return cmdService(o, c.goos, &out, &errs), out.String(), errs.String()
+		}
+		code, out, errs := svc("print")
+		if code != exitOK || !strings.Contains(out, c.marker) || !strings.Contains(out, cfg) {
+			t.Fatalf("%s print: %d %s %s", c.goos, code, out, errs)
+		}
+		code, out, _ = svc("install")
+		path := c.path(home)
+		if _, err := os.Stat(path); code != exitOK || err != nil || !strings.Contains(out, c.loadHint) {
+			t.Fatalf("%s install: %d %v\n%s", c.goos, code, err, out)
+		}
+		if code, out, _ := svc("install"); code != exitOK || !strings.Contains(out, "is already up to date") {
+			t.Fatalf("%s repeated install: %d %s", c.goos, code, out)
+		}
+		if code, _, _ := svc("uninstall"); code != exitOK {
+			t.Fatalf("%s uninstall", c.goos)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s: file should be removed after uninstall", c.goos)
+		}
+		if code, _, _ := svc("frob"); code != exitUsage {
+			t.Fatalf("%s: an unknown action should exit 2", c.goos)
+		}
 	}
-	code, out, _ = run("launchd", "install", "-c", cfg, "--state", state)
-	plist := keep.DefaultPlistPath(home)
-	if _, err := os.Stat(plist); code != exitOK || err != nil || !strings.Contains(out, "launchctl bootstrap") {
-		t.Fatalf("install: %d %v\n%s", code, err, out)
+	var out, errs bytes.Buffer
+	o, _ := parse("service", []string{"print"}, &errs)
+	if code := cmdService(o, "windows", &out, &errs); code != exitUsage || !strings.Contains(errs.String(), "not windows") {
+		t.Fatalf("windows: %d %s", code, errs.String())
 	}
-	if code, out, _ := run("launchd", "install", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(out, "已是最新") {
-		t.Fatalf("重复 install: %d %s", code, out)
-	}
-	if code, _, _ := run("launchd", "uninstall"); code != exitOK {
-		t.Fatal("uninstall")
-	}
-	if _, err := os.Stat(plist); !os.IsNotExist(err) {
-		t.Fatal("uninstall 后 plist 应被删除")
-	}
-	if code, _, _ := run("launchd", "frob"); code != exitUsage {
-		t.Fatal("未知操作应退出 2")
+	// The launchd alias still works on this platform.
+	t.Setenv("HOME", t.TempDir())
+	if code, _, errs := run("launchd", "print", "-c", cfg); code != exitOK {
+		t.Fatalf("launchd alias: %d %s", code, errs)
 	}
 }
 
@@ -332,47 +361,47 @@ func TestCLIOTPLifecycle(t *testing.T) {
 	kc := newTestKeychain(t)
 	withStdin(t, "otpauth://totp/Teleport:alice?secret="+cliSeed+"&issuer=Teleport\n")
 	code, out, errs := run("otp", "add", "teleport", "--keychain", kc)
-	if code != exitOK || !strings.Contains(out, "已保存 teleport（Teleport / alice") || !strings.Contains(out, "当前验证码") {
+	if code != exitOK || !strings.Contains(out, "saved teleport (Teleport / alice") || !strings.Contains(out, "current code") {
 		t.Fatalf("add: %d\n%s%s", code, out, errs)
 	}
 	if strings.Contains(out+errs, cliSeed) {
-		t.Fatal("输出里不能出现密钥")
+		t.Fatal("the seed must not appear in the output")
 	}
 	withStdin(t, "jbsw y3dp ehpk 3pxp\n")
-	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitFailed || !strings.Contains(errs, "已存在") {
-		t.Fatalf("重复添加应失败: %d %s", code, errs)
+	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitFailed || !strings.Contains(errs, "already exists") {
+		t.Fatalf("adding a duplicate should fail: %d %s", code, errs)
 	}
 	withStdin(t, "jbsw y3dp ehpk 3pxp\n")
 	if code, _, errs := run("otp", "add", "vpn", "--keychain", kc, "--issuer", "VPN", "--digits", "8"); code != exitOK {
-		t.Fatalf("裸密钥: %d %s", code, errs)
+		t.Fatalf("bare seed: %d %s", code, errs)
 	}
 	code, out, _ = run("otp", "list", "--keychain", kc)
 	if code != exitOK || !strings.Contains(out, "| teleport | Teleport | alice | SHA1 | 6 | 30s |") || !strings.Contains(out, "| vpn | VPN | - | SHA1 | 8 | 30s |") && !strings.Contains(out, "| vpn | VPN |  | SHA1 | 8 | 30s |") {
 		t.Fatalf("list:\n%s", out)
 	}
 	code, out, errs = run("otp", "code", "vpn", "--keychain", kc)
-	if code != exitOK || len(strings.TrimSpace(out)) != 8 || !strings.Contains(errs, "剩余") {
+	if code != exitOK || len(strings.TrimSpace(out)) != 8 || !strings.Contains(errs, "s left)") {
 		t.Fatalf("code: %d %q %s", code, out, errs)
 	}
 	if code, _, errs := run("otp", "rm", "vpn", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "--yes") {
-		t.Fatalf("没有 --yes 应拒绝删除: %d %s", code, errs)
+		t.Fatalf("rm without --yes should be refused: %d %s", code, errs)
 	}
 	if code, _, _ := run("otp", "rm", "vpn", "--keychain", kc, "--yes"); code != exitOK {
 		t.Fatal("rm --yes")
 	}
 	if code, _, _ := run("otp", "code", "vpn", "--keychain", kc); code != exitUsage {
-		t.Fatal("删除后 code 应报不存在")
+		t.Fatal("code should report a missing account after rm")
 	}
 	withStdin(t, "otpauth://hotp/x?secret="+cliSeed+"&counter=1\n")
-	if code, _, errs := run("otp", "add", "h", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "只支持 totp") {
-		t.Fatalf("hotp 应拒绝: %d %s", code, errs)
+	if code, _, errs := run("otp", "add", "h", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "only totp is supported") {
+		t.Fatalf("hotp should be refused: %d %s", code, errs)
 	}
 	withStdin(t, "otpauth://totp/x?secret="+cliSeed+"\n")
-	if code, _, errs := run("otp", "add", "x", "--keychain", kc, "--digits", "8"); code != exitUsage || !strings.Contains(errs, "只用于裸") {
-		t.Fatalf("URI 与参数选项同时使用应拒绝: %d %s", code, errs)
+	if code, _, errs := run("otp", "add", "x", "--keychain", kc, "--digits", "8"); code != exitUsage || !strings.Contains(errs, "only apply to a bare Base32 seed") {
+		t.Fatalf("a URI combined with seed options should be refused: %d %s", code, errs)
 	}
 	if code, _, _ := run("otp", "add", "9bad", "--keychain", kc); code != exitUsage {
-		t.Fatal("非法名字应拒绝")
+		t.Fatal("an invalid name should be refused")
 	}
 }
 
@@ -407,21 +436,37 @@ exec /usr/bin/security "$@"
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	code, out, errs := run("otp", "import-cotp", "--keychain", kc, "--cotp-master", "fake-master", "--dry-run")
-	if code != exitOK || strings.Count(out, "将导入") != 4 || !strings.Contains(out, "github-a ← GitHub / a") || !strings.Contains(out, "teleport ← Teleport / alice") {
+	if code != exitOK || strings.Count(out, "would import") != 4 || !strings.Contains(out, "github-a <- GitHub / a") || !strings.Contains(out, "teleport <- Teleport / alice") {
 		t.Fatalf("dry-run: %d\n%s%s", code, out, errs)
 	}
-	if _, out, _ := run("otp", "list", "--keychain", kc); !strings.Contains(out, "还没有") {
-		t.Fatal("dry-run 不应写入")
+	if _, out, _ := run("otp", "list", "--keychain", kc); !strings.Contains(out, "no OTP accounts yet") {
+		t.Fatal("dry-run should write nothing")
 	}
 	code, out, errs = run("otp", "import-cotp", "--keychain", kc, "--cotp-master", "fake-master", "--issuer", "t*")
-	if code != exitOK || strings.Count(out, "已导入") != 1 || !strings.Contains(out, "teleport") {
-		t.Fatalf("--issuer 过滤: %d\n%s%s", code, out, errs)
+	if code != exitOK || strings.Count(out, "✅ imported") != 1 || !strings.Contains(out, "teleport") {
+		t.Fatalf("--issuer filter: %d\n%s%s", code, out, errs)
 	}
 	code, out, _ = run("otp", "import-cotp", "--keychain", kc, "--cotp-master", "fake-master")
-	if code != exitFailed || !strings.Contains(out, "已存在") || strings.Count(out, "已导入") != 3 {
-		t.Fatalf("已存在的账号不覆盖，其余照常导入: %d\n%s", code, out)
+	if code != exitFailed || !strings.Contains(out, "already exists") || strings.Count(out, "✅ imported") != 3 {
+		t.Fatalf("existing accounts are not overwritten, the rest are imported: %d\n%s", code, out)
 	}
 	if strings.Contains(out, cliSeed) || strings.Contains(out, seedB) {
-		t.Fatal("输出里不能出现密钥")
+		t.Fatal("the seed must not appear in the output")
+	}
+}
+
+func TestCLIOTPAddFromQRImage(t *testing.T) {
+	kc := newTestKeychain(t)
+	if _, err := exec.LookPath("qrencode"); err != nil {
+		t.Skip("qrencode not installed")
+	}
+	img := filepath.Join(t.TempDir(), "qr.png")
+	link := "otpauth://totp/Demo:alice?" + "secret=" + cliSeed + "&issuer=Demo"
+	if out, err := exec.Command("qrencode", "-o", img, link).CombinedOutput(); err != nil {
+		t.Fatalf("qrencode: %v %s", err, out)
+	}
+	code, out, errs := run("otp", "add", "demo", "--qr", img, "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "saved demo (Demo / alice") || strings.Contains(out+errs, cliSeed) {
+		t.Fatalf("import from QR image: %d\n%s%s", code, out, errs)
 	}
 }

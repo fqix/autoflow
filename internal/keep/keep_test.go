@@ -91,7 +91,7 @@ func (h *harness) state(k *Keeper, id string) EntryState {
 	h.t.Helper()
 	st, ok := k.entries[id]
 	if !ok {
-		h.t.Fatalf("没有条目 %s", id)
+		h.t.Fatalf("no entry %s", id)
 	}
 	return *st
 }
@@ -111,7 +111,7 @@ func TestNoRenewWhenFarFromExpiry(t *testing.T) {
 	next := k.Pass(context.Background(), false)
 	st := h.state(k, "sess")
 	if st.Status != StatusOK || h.count("renews") != 0 {
-		t.Fatalf("不应续期: %+v\n%s", st, h.log.String())
+		t.Fatalf("should not renew: %+v\n%s", st, h.log.String())
 	}
 	if !next.Equal(h.now.Add(5*time.Minute)) || !st.Expires.Equal(h.now.Add(2*time.Hour)) {
 		t.Fatalf("next=%v expires=%v", next.Sub(h.now), st.Expires.Sub(h.now))
@@ -124,7 +124,7 @@ func TestNextCheckBeforeRenewWindow(t *testing.T) {
 	k := h.keeper()
 	mustInit(t, k, false)
 	if next := k.Pass(context.Background(), false); !next.Equal(h.now.Add(10 * time.Minute)) {
-		t.Fatalf("应在进入续期窗口时再检查，next=%v", next.Sub(h.now))
+		t.Fatalf("should check again when the renewal window opens, next=%v", next.Sub(h.now))
 	}
 }
 
@@ -137,13 +137,13 @@ func TestRenewNearExpiry(t *testing.T) {
 	k.Pass(context.Background(), false)
 	st := h.state(k, "sess")
 	if st.Status != StatusRenewed || h.count("renews") != 1 {
-		t.Fatalf("应续期一次（check 仍通过，需要 force）: %+v\n%s", st, h.log.String())
+		t.Fatalf("should renew once (the check still passes, so force is needed): %+v\n%s", st, h.log.String())
 	}
 	if !st.Expires.Equal(h.now.Add(12*time.Hour)) || !st.LastRenew.Equal(h.now) {
-		t.Fatalf("续期后应记录新到期时间: %+v", st)
+		t.Fatalf("the new expiry should be recorded after renewal: %+v", st)
 	}
-	if !strings.Contains(h.log.String(), "🔁 [sess] 续期：剩余 10m0s") {
-		t.Fatalf("日志:\n%s", h.log.String())
+	if !strings.Contains(h.log.String(), "🔁 [sess] renewing: 10m0s left") {
+		t.Fatalf("log:\n%s", h.log.String())
 	}
 }
 
@@ -154,7 +154,7 @@ func TestRenewWhenInvalid(t *testing.T) {
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
 	if st := h.state(k, "sess"); st.Status != StatusRenewed || h.count("renews") != 1 {
-		t.Fatalf("会话无效时应续期: %+v\n%s", st, h.log.String())
+		t.Fatalf("should renew when the session is invalid: %+v\n%s", st, h.log.String())
 	}
 }
 
@@ -171,12 +171,12 @@ func TestMinRenewGap(t *testing.T) {
 	k.Pass(context.Background(), false)
 	st := h.state(k, "sess")
 	if h.count("renews") != 1 || st.Status != StatusWaiting || !st.NextCheck.Equal(renewedAt.Add(10*time.Minute)) {
-		t.Fatalf("min_renew_gap 内不应再次续期: renews=%d %+v", h.count("renews"), st)
+		t.Fatalf("should not renew again within min_renew_gap: renews=%d %+v", h.count("renews"), st)
 	}
 	h.now = renewedAt.Add(10 * time.Minute)
 	k.Pass(context.Background(), false)
 	if h.count("renews") != 2 {
-		t.Fatalf("超过 min_renew_gap 后应再续期，renews=%d", h.count("renews"))
+		t.Fatalf("should renew again after min_renew_gap, renews=%d", h.count("renews"))
 	}
 }
 
@@ -189,18 +189,18 @@ func TestBackoffThenDisable(t *testing.T) {
 		next := k.Pass(context.Background(), false)
 		st := h.state(k, "bad")
 		if st.Status != StatusFailed || st.Failures != i+1 || !next.Equal(h.now.Add(d)) {
-			t.Fatalf("第 %d 次: %+v next=%v", i+1, st, next.Sub(h.now))
+			t.Fatalf("attempt %d: %+v next=%v", i+1, st, next.Sub(h.now))
 		}
 		h.now = next
 	}
 	k.Pass(context.Background(), false)
-	if st := h.state(k, "bad"); st.Status != StatusDisabled || !strings.Contains(st.DisabledReason, "连续失败 3 次") {
-		t.Fatalf("第 3 次失败后应停用: %+v", st)
+	if st := h.state(k, "bad"); st.Status != StatusDisabled || !strings.Contains(st.DisabledReason, "3 failures in a row") {
+		t.Fatalf("should be disabled after the 3rd failure: %+v", st)
 	}
 	h.now = h.now.Add(time.Hour)
 	k.Pass(context.Background(), false)
 	if n := h.count("badruns"); n != 3 {
-		t.Fatalf("停用后不应再执行，实际执行 %d 次", n)
+		t.Fatalf("should not run after being disabled, ran %d times", n)
 	}
 }
 
@@ -210,8 +210,8 @@ func TestCredentialFailureDisablesImmediately(t *testing.T) {
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
 	st := h.state(k, "cred")
-	if st.Status != StatusDisabled || !strings.Contains(st.DisabledReason, "退出码 4") {
-		t.Fatalf("命中 fail 规则应立即停用: %+v\n%s", st, h.log.String())
+	if st.Status != StatusDisabled || !strings.Contains(st.DisabledReason, "exit code 4") {
+		t.Fatalf("a fail-pattern hit should disable immediately: %+v\n%s", st, h.log.String())
 	}
 }
 
@@ -224,24 +224,24 @@ func TestStatePersistsAndReset(t *testing.T) {
 	k2 := h.keeper()
 	mustInit(t, k2, false)
 	if st := h.state(k2, "cred"); st.Status != StatusDisabled {
-		t.Fatalf("停用状态应在重启后保留: %+v", st)
+		t.Fatalf("the disabled state should survive a restart: %+v", st)
 	}
 	h.log.Reset()
 	k2.Pass(context.Background(), false)
-	if strings.Contains(h.log.String(), "续期") {
-		t.Fatalf("停用条目不应执行:\n%s", h.log.String())
+	if strings.Contains(h.log.String(), "renew") {
+		t.Fatalf("a disabled entry should not run:\n%s", h.log.String())
 	}
 	k3 := h.keeper()
 	mustInit(t, k3, true)
 	if st := h.state(k3, "cred"); st.Status != StatusUnknown || st.Failures != 0 {
-		t.Fatalf("--reset 应清除停用: %+v", st)
+		t.Fatalf("--reset should clear the disabled state: %+v", st)
 	}
 	f, err := ReadState(k.StatePath)
 	if err != nil || len(f.Entries) != 1 || f.Entries[0].ID != "cred" {
-		t.Fatalf("状态文件: %+v %v", f, err)
+		t.Fatalf("state file: %+v %v", f, err)
 	}
 	if info, _ := os.Stat(k.StatePath); info.Mode().Perm() != 0o600 {
-		t.Fatalf("状态文件权限应为 0600: %v", info.Mode())
+		t.Fatalf("state file mode should be 0600: %v", info.Mode())
 	}
 }
 
@@ -254,28 +254,28 @@ func TestSyncDropsRemovedEntries(t *testing.T) {
 	h.doc = strings.Replace(h.doc, "keep: [{flow: bad}, {flow: sess}]", "keep: [{flow: sess}]", 1)
 	k.Pass(context.Background(), false)
 	if _, ok := k.entries["bad"]; ok || len(k.entries) != 1 {
-		t.Fatalf("配置删除的条目应移除: %v", k.entries)
+		t.Fatalf("entries removed from the config should be dropped: %v", k.entries)
 	}
 }
 
 func TestLockIsExclusive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keep.json")
 	if Running(path) {
-		t.Fatal("无锁文件时不应认为在运行")
+		t.Fatal("should not be considered running without a lock file")
 	}
 	unlock, err := Lock(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Lock(path); err == nil || !strings.Contains(err.Error(), "已有 autoflow keep 在运行") {
-		t.Fatalf("第二个实例应拿不到锁: %v", err)
+	if _, err := Lock(path); err == nil || !strings.Contains(err.Error(), "another autoflow keep is already running") {
+		t.Fatalf("a second instance should not get the lock: %v", err)
 	}
 	if !Running(path) {
-		t.Fatal("持有锁时 Running 应为 true")
+		t.Fatal("Running should be true while the lock is held")
 	}
 	unlock()
 	if Running(path) {
-		t.Fatal("释放后 Running 应为 false")
+		t.Fatal("Running should be false after release")
 	}
 }
 
@@ -289,7 +289,7 @@ func TestLoopStopsOnCancel(t *testing.T) {
 	k.Sleep = func(ctx context.Context, d time.Duration) error {
 		passes++
 		if d > time.Minute {
-			t.Errorf("单次睡眠不应超过 1 分钟: %v", d)
+			t.Errorf("a single sleep should not exceed 1 minute: %v", d)
 		}
 		if passes == 2 {
 			cancel()
@@ -306,7 +306,7 @@ func TestLoopStopsOnCancel(t *testing.T) {
 func TestInitRequiresKeepEntries(t *testing.T) {
 	h := newHarness(t, "")
 	if err := h.keeper().Init(false); err == nil {
-		t.Fatal("没有 keep 条目时应报错")
+		t.Fatal("no keep entries should be an error")
 	}
 }
 
@@ -320,7 +320,7 @@ func TestPlist(t *testing.T) {
 	for _, want := range []string{"<string>" + Label + "</string>", "<string>/opt/a&amp;b/autoflow</string>", "<string>keep</string>",
 		"<string>--state</string>", "/opt/homebrew/bin", "<key>SuccessfulExit</key>"} {
 		if !strings.Contains(p, want) {
-			t.Errorf("plist 缺少 %q", want)
+			t.Errorf("plist is missing %q", want)
 		}
 	}
 	if _, err := exec.LookPath("plutil"); err == nil {
@@ -334,17 +334,17 @@ func TestPlist(t *testing.T) {
 	}
 	spec.Config = "relative"
 	if _, err := Plist(spec); err == nil {
-		t.Fatal("相对路径应报错")
+		t.Fatal("a relative path should be an error")
 	}
 	dst := filepath.Join(t.TempDir(), "LaunchAgents", "x.plist")
 	if changed, err := InstallPlist(dst, p, false); err != nil || !changed {
-		t.Fatalf("首次写入: %v %v", changed, err)
+		t.Fatalf("first write: %v %v", changed, err)
 	}
 	if changed, err := InstallPlist(dst, p, false); err != nil || changed {
-		t.Fatalf("内容相同应不改动: %v %v", changed, err)
+		t.Fatalf("identical content should not change anything: %v %v", changed, err)
 	}
 	if _, err := InstallPlist(dst, p+"<!-- x -->", false); err == nil {
-		t.Fatal("内容不同且未 --force 时应拒绝覆盖")
+		t.Fatal("different content without --force should refuse to overwrite")
 	}
 }
 
@@ -358,11 +358,11 @@ func TestPassAllIgnoresSchedule(t *testing.T) {
 	t.Setenv("NEWEXP", h.now.Add(12*time.Hour).Format(time.RFC3339))
 	k.Pass(context.Background(), false)
 	if h.count("renews") != 0 {
-		t.Fatal("按计划执行时，未到检查时间不应检查")
+		t.Fatal("on schedule, an entry should not be checked before its check time")
 	}
 	k.Pass(context.Background(), true)
 	if h.count("renews") != 1 {
-		t.Fatalf("all=true（--once）应立即检查全部条目，renews=%d", h.count("renews"))
+		t.Fatalf("all=true (--once) should check every entry now, renews=%d", h.count("renews"))
 	}
 }
 
@@ -376,13 +376,13 @@ func TestRenewThatDoesNotExtendExpiryIsAFailure(t *testing.T) {
 	k.Pass(context.Background(), false)
 	st := h.state(k, "sess")
 	if st.Status != StatusFailed || st.Failures != 1 || !st.NextCheck.Equal(h.now.Add(10*time.Minute)) ||
-		!strings.Contains(st.LastError, "没有延长") {
-		t.Fatalf("第一次: %+v", st)
+		!strings.Contains(st.LastError, "the expiry did not move after renewal") {
+		t.Fatalf("first attempt: %+v", st)
 	}
 	h.now = st.NextCheck
 	k.Pass(context.Background(), false)
 	if st := h.state(k, "sess"); st.Status != StatusDisabled || h.count("renews") != 2 {
-		t.Fatalf("连续未延长达到 max_failures 应停用: %+v renews=%d", st, h.count("renews"))
+		t.Fatalf("should be disabled after max_failures renewals that did not extend the expiry: %+v renews=%d", st, h.count("renews"))
 	}
 }
 
@@ -396,10 +396,10 @@ func TestShutdownDuringRenewIsNotAFailure(t *testing.T) {
 	k.Pass(ctx, false)
 	st := h.state(k, "slow")
 	if st.Failures != 0 || st.Status == StatusDisabled || !st.NextCheck.IsZero() {
-		t.Fatalf("退出信号打断的续期不应计入失败: %+v", st)
+		t.Fatalf("a renewal interrupted by a shutdown signal should not count as a failure: %+v", st)
 	}
 	if time.Since(start) > 3*time.Second {
-		t.Fatal("取消后应尽快返回")
+		t.Fatal("should return promptly after cancellation")
 	}
 }
 
@@ -409,14 +409,14 @@ func TestFailuresResetWhenHealthy(t *testing.T) {
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
 	if st := h.state(k, "bad"); st.Failures != 1 {
-		t.Fatalf("应记 1 次失败: %+v", st)
+		t.Fatalf("should record 1 failure: %+v", st)
 	}
 	if err := os.WriteFile(filepath.Join(h.dir, "never"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	k.Pass(context.Background(), true)
 	if st := h.state(k, "bad"); st.Failures != 0 || st.Status != StatusOK || st.LastError != "" {
-		t.Fatalf("会话恢复健康后应清零连续失败计数: %+v", st)
+		t.Fatalf("the failure count should reset once the session is healthy again: %+v", st)
 	}
 }
 
@@ -432,7 +432,7 @@ func TestExpiresClearedWhenInvalid(t *testing.T) {
 	}
 	k.Pass(context.Background(), true)
 	if st := h.state(k, "sess"); !st.Expires.IsZero() || st.Status != StatusWaiting {
-		t.Fatalf("会话失效后不应继续显示旧的到期时间: %+v", st)
+		t.Fatalf("the old expiry should not be shown after the session becomes invalid: %+v", st)
 	}
 }
 
@@ -442,7 +442,7 @@ func TestResetMarkerWhileRunning(t *testing.T) {
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
 	if st := h.state(k, "bad"); st.Status != StatusDisabled {
-		t.Fatalf("应已停用: %+v", st)
+		t.Fatalf("should be disabled: %+v", st)
 	}
 	if err := os.WriteFile(filepath.Join(h.dir, "never"), nil, 0o600); err != nil { // fix the problem
 		t.Fatal(err)
@@ -452,9 +452,9 @@ func TestResetMarkerWhileRunning(t *testing.T) {
 	}
 	k.Pass(context.Background(), false)
 	if st := h.state(k, "bad"); st.Status != StatusOK || st.Failures != 0 {
-		t.Fatalf("运行中的 keep 应处理重置标记: %+v\n%s", st, h.log.String())
+		t.Fatalf("a running keep should handle the reset marker: %+v\n%s", st, h.log.String())
 	}
 	if _, err := os.Stat(ResetMarker(k.StatePath)); !os.IsNotExist(err) {
-		t.Fatal("处理后应删除重置标记")
+		t.Fatal("the reset marker should be removed after handling")
 	}
 }

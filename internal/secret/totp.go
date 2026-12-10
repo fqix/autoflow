@@ -23,7 +23,7 @@ func TOTP(seed []byte, now time.Time, period, digits int, algorithm string) ([]b
 		digits = 6
 	}
 	if digits > 10 {
-		return nil, fmt.Errorf("digits 不能超过 10")
+		return nil, fmt.Errorf("digits must not exceed 10")
 	}
 	var h func() hash.Hash
 	switch strings.ToLower(algorithm) {
@@ -34,7 +34,7 @@ func TOTP(seed []byte, now time.Time, period, digits int, algorithm string) ([]b
 	case "sha512":
 		h = sha512.New
 	default:
-		return nil, fmt.Errorf("不支持的算法 %q", algorithm)
+		return nil, fmt.Errorf("unsupported algorithm %q", algorithm)
 	}
 	key, err := decodeSeed(seed)
 	if err != nil {
@@ -65,10 +65,10 @@ func decodeSeed(seed []byte) ([]byte, error) {
 	n, err := base32.StdEncoding.Decode(key, clean)
 	if err != nil {
 		Wipe(key)
-		return nil, fmt.Errorf("种子不是有效的 base32")
+		return nil, fmt.Errorf("the seed is not valid base32")
 	}
 	if n == 0 {
-		return nil, fmt.Errorf("种子为空")
+		return nil, fmt.Errorf("the seed is empty")
 	}
 	return key[:n], nil
 }

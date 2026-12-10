@@ -16,6 +16,7 @@ Hosts, services and keychain entries are placeholders: adapt them before use.
 | [deploy-rollback.yaml](deploy-rollback.yaml) | a change with `on_fail` rollback to the previous revision<br>带 `on_fail` 回滚到上一个版本的变更流程 |
 | [one-time-token.yaml](one-time-token.yaml) | `sensitive` + `send_reg`: a password from the 1Password CLI fed to ssh without exposing it<br>`sensitive` + `send_reg`：把 1Password CLI 取到的密码交给 ssh，全程不暴露 |
 | [installer-prompts.yaml](installer-prompts.yaml) | literal `text` answers for y/N and license questions, `max` > 1<br>用 `text` 字面量回答 y/N 和许可确认，`max` 大于 1 |
+| [ssh-proxycommand.yaml](ssh-proxycommand.yaml) | `ProxyCommand autoflow proxy`: ssh / scp / rsync / VS Code Remote-SSH through an MFA bastion without typing anything, optionally with ControlMaster reuse<br>`ProxyCommand autoflow proxy`：经过 MFA 堡垒机直接 ssh / scp / rsync / VS Code Remote-SSH，无需手动输入，可配合 ControlMaster 复用登录 |
 
 ```bash
 AUTOFLOW_CONFIG=examples/db-cli.yaml autoflow list

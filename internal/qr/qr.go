@@ -1,0 +1,328 @@
+// Package qr reads otpauth:// QR codes from an image file, the clipboard or a screen region.
+//
+// macOS uses the built-in CoreImage QR detector through osascript (JavaScript for
+// Automation), so nothing has to be installed. Linux uses zbarimg for decoding,
+// wl-paste or xclip for the clipboard, and grim+slurp, gnome-screenshot, spectacle or
+// ImageMagick's import for screen regions.
+package qr
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// Source values for Decode besides a file path. A file literally named "clipboard" or
+// "screen" can be given as ./clipboard or ./screen.
+const (
+	Clipboard = "clipboard" // image on the clipboard (e.g. a screenshot copied to it)
+	Screen    = "screen"    // interactively select a screen region
+)
+
+// Runner runs a command and returns its stdout (secret.ExecRunner in production).
+type Runner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
+
+// ErrNoImage means the clipboard holds no image.
+var ErrNoImage = errors.New("the clipboard holds no image")
+
+// coreImageScript decodes every QR code in an image file, or in the clipboard image when the
+// first argument is --clipboard, and prints one payload per line.
+const coreImageScript = `ObjC.import('Foundation'); ObjC.import('CoreImage'); ObjC.import('AppKit');
+function run(argv) {
+  var img;
+  if (argv[0] === '--clipboard') {
+    var pb = $.NSPasteboard.generalPasteboard;
+    var data = pb.dataForType($.NSPasteboardTypePNG);
+    if (data.isNil()) data = pb.dataForType($.NSPasteboardTypeTIFF);
+    if (data.isNil()) return 'ERR:NO_IMAGE';
+    img = $.CIImage.imageWithData(data);
+  } else {
+    img = $.CIImage.imageWithContentsOfURL($.NSURL.fileURLWithPath(argv[0]));
+  }
+  if (img.isNil()) return 'ERR:UNREADABLE';
+  var det = $.CIDetector.detectorOfTypeContextOptions($.CIDetectorTypeQRCode, $(), $({CIDetectorAccuracy: $.CIDetectorAccuracyHigh}));
+  var feats = det.featuresInImage(img);
+  var out = [];
+  for (var i = 0; i < feats.count; i++) out.push(ObjC.unwrap(feats.objectAtIndex(i).messageString));
+  return out.join('\n');
+}`
+
+var (
+	errNoImageMark    = []byte("ERR:NO_IMAGE")
+	errUnreadableMark = []byte("ERR:UNREADABLE")
+)
+
+// Decoder reads QR payloads. Fields are replaceable for tests.
+type Decoder struct {
+	Run    Runner
+	GOOS   string
+	Look   func(string) (string, error) // exec.LookPath
+	Getenv func(string) string          // os.Getenv
+}
+
+// NewDecoder uses the real tools for the current OS.
+func NewDecoder(run Runner) Decoder {
+	return Decoder{Run: run, GOOS: runtime.GOOS, Look: exec.LookPath, Getenv: os.Getenv}
+}
+
+func (d Decoder) has(tool string) bool {
+	look := d.Look
+	if look == nil {
+		look = exec.LookPath
+	}
+	_, err := look(tool)
+	return err == nil
+}
+
+func (d Decoder) env(key string) string {
+	if d.Getenv == nil {
+		return os.Getenv(key)
+	}
+	return d.Getenv(key)
+}
+
+// exitCode returns the exit code wrapped in err, or -1.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	var coder interface{ ExitCode() int }
+	if errors.As(err, &coder) {
+		return coder.ExitCode()
+	}
+	return -1
+}
+
+// Payloads returns every QR payload found in source (a file path, Clipboard or Screen).
+// Callers should wipe the returned slices: they may contain secrets.
+func (d Decoder) Payloads(ctx context.Context, source string) ([][]byte, error) {
+	switch d.GOOS {
+	case "darwin", "linux":
+	default:
+		return nil, fmt.Errorf("reading QR codes is supported on macOS and Linux, not %s", d.GOOS)
+	}
+	switch source {
+	case Clipboard:
+		if d.GOOS == "darwin" {
+			return d.coreImage(ctx, "--clipboard")
+		}
+		return d.linuxClipboard(ctx)
+	case Screen:
+		return d.screen(ctx)
+	}
+	if _, err := os.Stat(source); err != nil {
+		return nil, fmt.Errorf("read image %s: %w", source, err)
+	}
+	if d.GOOS == "darwin" {
+		return d.coreImage(ctx, source)
+	}
+	return d.zbar(ctx, source)
+}
+
+func (d Decoder) coreImage(ctx context.Context, arg string) ([][]byte, error) {
+	if arg != "--clipboard" {
+		abs, err := filepath.Abs(arg)
+		if err != nil {
+			return nil, err
+		}
+		arg = abs
+	}
+	out, err := d.Run(ctx, nil, "osascript", "-l", "JavaScript", "-e", coreImageScript, arg)
+	if err != nil {
+		return nil, fmt.Errorf("CoreImage QR detection: %w", err)
+	}
+	switch trimmed := bytes.TrimSpace(out); {
+	case bytes.Equal(trimmed, errNoImageMark):
+		return nil, ErrNoImage
+	case bytes.Equal(trimmed, errUnreadableMark):
+		return nil, errors.New("cannot read the image (unsupported format or corrupt file)")
+	}
+	return splitLines(out), nil
+}
+
+func (d Decoder) zbar(ctx context.Context, img string) ([][]byte, error) {
+	if !d.has("zbarimg") {
+		return nil, errors.New("decoding QR images on Linux needs zbarimg (Debian/Ubuntu: apt install zbar-tools; Fedora: dnf install zbar)")
+	}
+	out, err := d.Run(ctx, nil, "zbarimg", "-q", "--raw", img)
+	if err != nil {
+		// zbarimg exits 4 when the image has no barcode.
+		if exitCode(err) == 4 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("zbarimg: %w", err)
+	}
+	return splitLines(out), nil
+}
+
+// withTempImage gives fill a path in a private temp dir; the dir is removed by cleanup
+// because the image itself encodes the secret.
+func withTempImage(fill func(path string) error) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "autoflow-qr-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	img := filepath.Join(dir, "capture.png")
+	if err := fill(img); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return img, cleanup, nil
+}
+
+func (d Decoder) linuxClipboard(ctx context.Context) ([][]byte, error) {
+	var data []byte
+	var err error
+	switch {
+	case d.env("WAYLAND_DISPLAY") != "" && d.has("wl-paste"):
+		data, err = d.Run(ctx, nil, "wl-paste", "--no-newline", "--type", "image/png")
+	case d.env("DISPLAY") != "" && d.has("xclip"):
+		data, err = d.Run(ctx, nil, "xclip", "-selection", "clipboard", "-t", "image/png", "-o")
+	default:
+		return nil, errors.New("reading the clipboard on Linux needs wl-paste (Wayland: wl-clipboard) or xclip (X11) and a graphical session")
+	}
+	if err != nil {
+		// Both tools fail with a message like these when the clipboard holds no PNG.
+		msg := strings.ToLower(err.Error())
+		for _, s := range []string{"not available", "no suitable type", "nothing is copied", "no selection"} {
+			if strings.Contains(msg, s) {
+				return nil, ErrNoImage
+			}
+		}
+		return nil, fmt.Errorf("read the clipboard: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, ErrNoImage
+	}
+	img, cleanup, err := withTempImage(func(p string) error { return os.WriteFile(p, data, 0o600) })
+	wipe(data)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	return d.zbar(ctx, img)
+}
+
+func (d Decoder) screen(ctx context.Context) ([][]byte, error) {
+	var capture func(ctx context.Context, path string) error
+	if d.GOOS == "darwin" {
+		capture = func(ctx context.Context, p string) error {
+			_, err := d.Run(ctx, nil, "screencapture", "-i", "-x", p)
+			return err
+		}
+	} else {
+		var err error
+		if capture, err = d.linuxCapture(); err != nil {
+			return nil, err
+		}
+	}
+	img, cleanup, err := withTempImage(func(p string) error { return capture(ctx, p) })
+	if err != nil {
+		return nil, fmt.Errorf("screen capture: %w", err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(img); err != nil {
+		if d.GOOS == "darwin" {
+			return nil, errors.New("screen capture produced no image: it was cancelled, or this terminal lacks the Screen Recording permission (System Settings → Privacy & Security → Screen Recording)")
+		}
+		return nil, errors.New("screen capture produced no image (cancelled?)")
+	}
+	if d.GOOS == "darwin" {
+		return d.coreImage(ctx, img)
+	}
+	return d.zbar(ctx, img)
+}
+
+// linuxCapture picks a region-capture tool for the current session.
+func (d Decoder) linuxCapture() (func(context.Context, string) error, error) {
+	switch {
+	case d.env("WAYLAND_DISPLAY") != "" && d.has("grim") && d.has("slurp"):
+		return func(ctx context.Context, p string) error {
+			geom, err := d.Run(ctx, nil, "slurp")
+			if err != nil {
+				return err
+			}
+			_, err = d.Run(ctx, nil, "grim", "-g", strings.TrimSpace(string(geom)), p)
+			return err
+		}, nil
+	case d.has("gnome-screenshot"):
+		return func(ctx context.Context, p string) error {
+			_, err := d.Run(ctx, nil, "gnome-screenshot", "-a", "-f", p)
+			return err
+		}, nil
+	case d.has("spectacle"):
+		return func(ctx context.Context, p string) error {
+			_, err := d.Run(ctx, nil, "spectacle", "-r", "-b", "-n", "-o", p)
+			return err
+		}, nil
+	case d.env("DISPLAY") != "" && d.has("import"):
+		return func(ctx context.Context, p string) error {
+			_, err := d.Run(ctx, nil, "import", p)
+			return err
+		}, nil
+	}
+	return nil, errors.New("selecting a screen region on Linux needs grim+slurp (Wayland), gnome-screenshot, spectacle or ImageMagick import, and a graphical session")
+}
+
+func splitLines(out []byte) [][]byte {
+	var res [][]byte
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if line = bytes.TrimSpace(line); len(line) > 0 {
+			res = append(res, append([]byte(nil), line...))
+		}
+	}
+	wipe(out)
+	return res
+}
+
+// OTPAuth returns the single otpauth:// payload in source. It reports a clear error when the
+// image has no QR code, holds a Google Authenticator migration code, or has several accounts.
+func (d Decoder) OTPAuth(ctx context.Context, source string) ([]byte, error) {
+	payloads, err := d.Payloads(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	var found [][]byte
+	migration := false
+	for _, p := range payloads {
+		lower := bytes.ToLower(p)
+		switch {
+		case bytes.HasPrefix(lower, []byte("otpauth://")):
+			found = append(found, p)
+		case bytes.HasPrefix(lower, []byte("otpauth-migration://")):
+			migration = true
+			wipe(p)
+		default:
+			wipe(p)
+		}
+	}
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
+		for _, p := range found {
+			wipe(p)
+		}
+		return nil, fmt.Errorf("the image has %d otpauth QR codes; capture or crop it to just one", len(found))
+	case migration:
+		return nil, errors.New("this is a Google Authenticator bulk export code (otpauth-migration://), which is not supported yet; show each account's own QR code in the app instead")
+	case len(payloads) == 0:
+		return nil, errors.New("no QR code found in the image")
+	default:
+		return nil, errors.New("the QR code is not an otpauth:// link")
+	}
+}
+
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}

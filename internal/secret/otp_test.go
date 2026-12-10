@@ -48,9 +48,9 @@ func TestParseOTPURI(t *testing.T) {
 	} {
 		_, err := ParseOTPURI(bad)
 		if err == nil {
-			t.Errorf("%s: 应报错", name)
+			t.Errorf("%s: want an error", name)
 		} else if strings.Contains(err.Error(), demoSeed) {
-			t.Errorf("%s: 错误信息不应包含密钥: %v", name, err)
+			t.Errorf("%s: the error must not contain the seed: %v", name, err)
 		}
 	}
 	k, err = ParseOTPInput([]byte(" jbsw y3dp ehpk 3pxp \n"), OTPKey{Issuer: "VPN", Digits: 8})
@@ -100,16 +100,16 @@ func TestOTPStoreKeychain(t *testing.T) {
 	if err := st.Add(ctx, "demo", k, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Add(ctx, "demo", k, false); err == nil || !strings.Contains(err.Error(), "已存在") {
-		t.Fatalf("重复添加应要求 --force: %v", err)
+	if err := st.Add(ctx, "demo", k, false); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("adding twice should require --force: %v", err)
 	}
 	k2, _ := ParseOTPInput([]byte("GEZDGNBVGY3TQOJQ"), OTPKey{Issuer: "Other", Digits: 8})
 	if err := st.Add(ctx, "demo", k2, true); err != nil {
-		t.Fatalf("--force 覆盖: %v", err)
+		t.Fatalf("--force replace: %v", err)
 	}
 	got, err := st.Get(ctx, "demo")
 	if err != nil || string(got.Secret) != "GEZDGNBVGY3TQOJQ" || got.Issuer != "Other" || got.Digits != 8 {
-		t.Fatalf("读回: %+v %v", got, err)
+		t.Fatalf("read back: %+v %v", got, err)
 	}
 	if err := st.Add(ctx, "second", k, false); err != nil {
 		t.Fatal(err)
@@ -127,15 +127,15 @@ func TestOTPStoreKeychain(t *testing.T) {
 	if err := st.Delete(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Get(ctx, "demo"); err == nil || !strings.Contains(err.Error(), "不存在") {
-		t.Fatalf("删除后应不存在: %v", err)
+	if _, err := st.Get(ctx, "demo"); err == nil || !errors.Is(err, ErrOTPNotFound) {
+		t.Fatalf("should be gone after delete: %v", err)
 	}
 	if err := st.Delete(ctx, "demo"); err == nil {
-		t.Fatal("删除不存在的账号应报错")
+		t.Fatal("deleting a missing account should fail")
 	}
 	for _, a := range rec.argv {
 		if strings.Contains(a, demoSeed) || strings.Contains(a, "GEZDGNBVGY3TQOJQ") {
-			t.Fatalf("密钥出现在命令行参数里: %s", a)
+			t.Fatalf("the seed appeared in argv: %s", a)
 		}
 	}
 }
@@ -157,8 +157,8 @@ func TestResolveOTPSource(t *testing.T) {
 	if err != nil || string(got) != string(want) {
 		t.Fatalf("got %s err %v want %s", got, err, want)
 	}
-	if _, err := r.Resolve(context.Background(), "missing"); err == nil || !strings.Contains(err.Error(), "不存在") {
-		t.Fatalf("不存在的账号应报错: %v", err)
+	if _, err := r.Resolve(context.Background(), "missing"); err == nil || !errors.Is(err, ErrOTPNotFound) {
+		t.Fatalf("a missing account should fail: %v", err)
 	}
 }
 
@@ -166,6 +166,7 @@ func TestReplayGuardSharedAcrossSecretsForSameAccount(t *testing.T) {
 	codes := []string{"111111", "111111", "222222"}
 	calls := 0
 	r := &Resolver{
+		GOOS:    "darwin", // these fakes emulate security(1)
 		Secrets: map[string]config.Secret{"a": {Cotp: &config.CotpRef{Issuer: "Teleport"}}, "b": {Cotp: &config.CotpRef{Issuer: "teleport"}}},
 		Now:     func() time.Time { return time.Unix(0, 0) },
 		Sleep:   func(context.Context, time.Duration) error { return nil },
@@ -181,13 +182,13 @@ func TestReplayGuardSharedAcrossSecretsForSameAccount(t *testing.T) {
 	a, _ := r.Resolve(context.Background(), "a")
 	b, err := r.Resolve(context.Background(), "b")
 	if err != nil || string(a) == string(b) {
-		t.Fatalf("指向同一账号的两个 secret 不应拿到同一个验证码: %s %s %v", a, b, err)
+		t.Fatalf("two secrets for the same account must not get the same code: %s %s %v", a, b, err)
 	}
 }
 
 func TestOTPStoreAddScrubsErrors(t *testing.T) {
 	k, _ := ParseOTPInput([]byte(demoSeed), OTPKey{})
-	st := OTPStore{Run: func(_ context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+	st := OTPStore{GOOS: "darwin", Run: func(_ context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
 		if len(args) > 0 && args[0] == "-i" {
 			return []byte("security: bad command: " + string(stdin)), nil // pretend security echoed the command
 		}
@@ -195,6 +196,6 @@ func TestOTPStoreAddScrubsErrors(t *testing.T) {
 	}}
 	err := st.Add(context.Background(), "x", k, false)
 	if err == nil || strings.Contains(err.Error(), demoSeed) || !strings.Contains(err.Error(), "******") {
-		t.Fatalf("错误信息应屏蔽密钥: %v", err)
+		t.Fatalf("the error should mask the seed: %v", err)
 	}
 }

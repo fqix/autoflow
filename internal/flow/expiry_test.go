@@ -17,13 +17,13 @@ func TestParseExpiry(t *testing.T) {
 		out   []byte
 		want  time.Time
 	}{
-		{"tsh 绝对时间", config.Check{Expires: `Valid until:\s+(.+?) \[`}, tsh,
+		{"tsh absolute time", config.Check{Expires: `Valid until:\s+(.+?) \[`}, tsh,
 			time.Date(2026, 12, 11, 0, 25, 6, 0, time.FixedZone("CST", 8*3600))},
-		{"tsh 剩余时长", config.Check{ExpiresIn: `valid for (\S+?)\]`}, tsh, now.Add(11*time.Hour + 41*time.Minute)},
-		{"unix 秒", config.Check{Expires: `exp=(\d+)`}, []byte("exp=1797000000"), time.Unix(1797000000, 0)},
-		{"自定义格式", config.Check{Expires: `until (.+)$`, ExpiresLayout: "02/01/2006 15:04"}, []byte("until 11/12/2026 08:30"),
+		{"tsh remaining duration", config.Check{ExpiresIn: `valid for (\S+?)\]`}, tsh, now.Add(11*time.Hour + 41*time.Minute)},
+		{"unix seconds", config.Check{Expires: `exp=(\d+)`}, []byte("exp=1797000000"), time.Unix(1797000000, 0)},
+		{"custom layout", config.Check{Expires: `until (.+)$`, ExpiresLayout: "02/01/2006 15:04"}, []byte("until 11/12/2026 08:30"),
 			time.Date(2026, 12, 11, 8, 30, 0, 0, time.Local)},
-		{"绝对时间解析失败时回退到剩余时长", config.Check{Expires: `Valid until:\s+(\S+)`, ExpiresIn: `valid for (\S+?)\]`}, tsh,
+		{"falls back to remaining duration when absolute time fails to parse", config.Check{Expires: `Valid until:\s+(\S+)`, ExpiresIn: `valid for (\S+?)\]`}, tsh,
 			now.Add(11*time.Hour + 41*time.Minute)},
 	}
 	for _, c := range cases {
@@ -33,12 +33,12 @@ func TestParseExpiry(t *testing.T) {
 		}
 	}
 	if _, has, err := parseExpiry(&config.Check{}, tsh, now); has || err != nil {
-		t.Error("未配置到期解析时 has 应为 false")
+		t.Error("has should be false when no expiry parsing is configured")
 	}
-	if _, has, err := parseExpiry(&config.Check{Expires: `nope (\S+)`}, tsh, now); !has || err == nil || !strings.Contains(err.Error(), "没有匹配") {
-		t.Errorf("匹配不到应报错: has=%v err=%v", has, err)
+	if _, has, err := parseExpiry(&config.Check{Expires: `nope (\S+)`}, tsh, now); !has || err == nil || !strings.Contains(err.Error(), "no match for") {
+		t.Errorf("no match should be an error: has=%v err=%v", has, err)
 	}
 	if _, _, err := parseExpiry(&config.Check{ExpiresIn: `(\S+)`}, []byte("soon"), now); err == nil {
-		t.Error("无效时长应报错")
+		t.Error("an invalid duration should be an error")
 	}
 }

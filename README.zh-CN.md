@@ -4,11 +4,11 @@
 
 配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行，或者常驻后台保持登录会话。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
 
-- **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送；登录后可以把终端交还给你（`handoff`）
+- **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送；登录后可以把终端交还给你（`handoff`），也可以作为 ssh 的 `ProxyCommand`，让 ssh / scp / rsync / VS Code Remote-SSH 自动通过 MFA 堡垒机（`autoflow proxy`）
 - **多步编排**：`run` / `interact` / `ensure` 三种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`；失败时执行 `on_fail` 清理
 - **幂等**：flow 可声明 `check`，已满足就跳过；执行完再检查一次，确认真的达成
 - **批量**：`--targets` 按 inventory 分组或列表并发执行同一个 flow，输出带目标前缀，最后给汇总表或 `--json`；多个目标同时 `ensure` 同一个登录 flow 时只会登录一次
-- **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，可用 launchd 开机常驻
+- **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，可用 launchd（macOS）或 systemd 用户服务（Linux）在后台常驻
 - **安全默认值**：秘密不进 argv / 环境变量 / 模板 / 日志；同一提示默认只答 1 次，防止反复输错锁号；`ssh_direct` guard 拒绝经过跳板的目标
 
 ## 安装
@@ -17,7 +17,18 @@
 go install github.com/fqix/autoflow/cmd/autoflow@latest
 ```
 
-或者 clone 后在仓库目录执行 `go install ./cmd/autoflow`。需要 Go 1.27+，支持 macOS 和 Linux。钥匙串来源只支持 macOS（调用 `security`），launchd 也只用于 macOS。
+或者 clone 后在仓库目录执行 `go install ./cmd/autoflow`。需要 Go 1.27+，支持 macOS 和 Linux，不支持 Windows。
+
+| 功能 | macOS | Linux |
+|---|---|---|
+| pty 引擎、编排、批量、keep | 内置 | 内置 |
+| `keychain` 来源和 `autoflow otp` 的存储 | 登录钥匙串，通过 `security` | Secret Service，通过 `secret-tool`（libsecret-tools；GNOME Keyring、KWallet、KeePassXC 均可） |
+| `otp add --qr <图片>` | CoreImage，无需安装 | `zbarimg`（zbar-tools） |
+| `otp add --qr clipboard` | 内置 | `wl-paste`（Wayland）或 `xclip`（X11），加 `zbarimg` |
+| `otp add --qr screen` | `screencapture` | `grim` + `slurp`、`gnome-screenshot`、`spectacle` 或 ImageMagick `import`，加 `zbarimg` |
+| 后台 keep（`autoflow service`） | launchd LaunchAgent | systemd 用户服务 |
+
+Linux 上 `secret-tool` 需要有运行中的 Secret Service 和已解锁的密钥集合，桌面会话会自动提供。无桌面的服务器需要自己启动，例如在 `dbus-run-session` 里执行 `gnome-keyring-daemon --unlock`。
 
 ## 快速开始
 
@@ -42,12 +53,12 @@ vars:                         # 模板里用 {{.vars.名字}}
   proxy: tp.example.com:443
 
 secrets:                      # 每个 secret 只能有一种来源
-  pw:   {keychain: {service: teleport, account: alice}}   # account 可省略
-  otp:  {cotp: {issuer: Teleport, label: alice}}         # 主密码默认取钥匙串 cotp-master，可用 master: <secret> 覆盖
+  pw:   {keychain: {service: teleport, account: alice}}   # macOS 钥匙串 / Linux Secret Service；account 可省略
+  otp:  {cotp: {issuer: Teleport, label: alice}}         # 主密码默认取密钥库里的 cotp-master，可用 master: <secret> 覆盖
   seed: {env: VPN_SEED}
   vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # 内置 RFC 6238
   tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
-  tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号（存在钥匙串）
+  tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号
 
 inventory:                    # 批量目标分组（ssh 别名、kube context 等）
   dev: [host-a, host-b]
@@ -107,18 +118,21 @@ keep:                         # 会话保持条目，只有列在这里的才会
 | `autoflow check <flow> [-p k=v]` | 只执行 check：满足退出 0，不满足退出 1 |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | 执行；`--force` 忽略顶层 check |
 | `autoflow secrets check [name...]` | 验证秘密来源，只显示来源和长度 |
-| `autoflow keep` / `status` / `launchd` | 会话保持，见下文 |
+| `autoflow proxy <flow> [-p k=v] [-v]` | 作为 ssh ProxyCommand 运行，见下文 |
+| `autoflow keep` / `status` / `service` | 会话保持，见下文 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
 
 ## OTP 账号管理
 
-autoflow 可以自己管理 TOTP 账号，cotp 不再是必需的。每个账号是 macOS 钥匙串里的一条通用密码：service 为 `autoflow-otp`，account 为账号名，值是 `otpauth://` 链接；issuer、位数等不敏感的参数放在条目的注释里，列出账号时不需要读取密钥。
+autoflow 可以自己管理 TOTP 账号，cotp 不再是必需的。每个账号是系统密钥库里的一个条目：service 为 `autoflow-otp`，account 为账号名，值是 `otpauth://` 链接；issuer、位数等不敏感的参数和它放在一起（macOS 放在钥匙串条目的注释里，Linux 放在 `meta` 属性里），列出账号时不需要读取密钥。
 
 ```bash
 autoflow otp add teleport                 # 提示输入 otpauth:// 链接或 Base32 密钥（不回显）
 pbpaste | autoflow otp add vpn --issuer VPN --digits 8     # 从管道传入；裸密钥时这些参数生效
-autoflow otp add github --qr ~/Desktop/qr.png              # 从二维码图片导入（需要 zbarimg）
+autoflow otp add github --qr ~/Desktop/qr.png              # 从二维码图片文件导入
+autoflow otp add github --qr clipboard                     # 识别剪贴板里的图片（例如 macOS 上 ⌃⇧⌘4 截到剪贴板）
+autoflow otp add github --qr screen                        # 在屏幕上拖选二维码区域
 autoflow otp list                         # 只显示名字和参数，不显示密钥
 autoflow otp code teleport                # 当前验证码输出到 stdout，剩余秒数输出到 stderr
 autoflow otp rm vpn --yes                 # 删除（不可恢复）
@@ -126,10 +140,11 @@ autoflow otp import-cotp --dry-run        # 预览把 cotp 里的账号全部迁
 autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的账号
 ```
 
-- `add` 不接受把密钥写在参数里：只从不回显的终端或管道读取，再通过 stdin 交给 `security -i` 写入钥匙串，密钥不会出现在命令行参数和 `ps` 里。保存后会显示当前验证码，方便和手机核对。
-- `import-cotp` 用钥匙串里的主密码（`--cotp-master`，默认 `cotp-master`）执行 `cotp export --otp-uri --path /dev/stdout`，导出的明文只在内存里，不写文件。同名账号已存在时跳过，加 `--force` 才覆盖。
+- `add` 不接受把密钥写在参数里：只从不回显的终端或管道读取，再通过 stdin 写入密钥库（macOS 用 `security -i`，Linux 用 `secret-tool store`），密钥不会出现在命令行参数和 `ps` 里。保存后会显示当前验证码，方便和手机核对。
+- 二维码在 macOS 上用自带的 CoreImage 识别（通过 `osascript` 调用），不用安装任何工具；Linux 上用 `zbarimg` 识别，缺少工具时报错信息会写明要装什么。PNG、JPEG、小尺寸截图都能识别。`clipboard` 和 `screen` 的图片只放在私有临时目录里，识别完立即删除。macOS 上 `screen` 提示没有图片时，给终端开启「屏幕录制」权限。文件名恰好是 `clipboard` 或 `screen` 时写成 `./clipboard`。Google Authenticator 的批量导出二维码（`otpauth-migration://`）暂不支持。
+- `import-cotp` 用密钥库里的主密码（`--cotp-master`，默认 `cotp-master`）执行 `cotp export --otp-uri --path /dev/stdout`，导出的明文只在内存里，不写文件。同名账号已存在时跳过，加 `--force` 才覆盖。
 - 在 flow 里引用：`secrets: {x: {otp: {name: teleport}}}`，同样受下文的 OTP 防重放保护。
-- `--keychain <路径>` 可以指定钥匙串文件，不用默认钥匙串（测试就是用临时钥匙串这样做的）。
+- `--keychain <路径>`（仅 macOS）可以指定钥匙串文件，不用默认钥匙串（测试就是用临时钥匙串这样做的）。
 
 ## 编排进阶
 
@@ -153,6 +168,37 @@ autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的�
 - 只能在交互式终端里用：stdin 不是终端时直接报错。含 handoff 的 flow（包括经 ensure 间接包含的）不能批量执行，也不能放进 keep；一次运行最多只能有一个 handoff。
 - 没配 `success` 时，要等每条应答都用过才交还。如果提示可能根本不出现（例如 ssh 复用已有的 ControlMaster 连接、不再问 OTP），要么强制新建连接（`-o ControlMaster=no -o ControlPath=none`），要么加一条 `success` 规则（例如匹配 shell 提示符），否则会一直等到超时。
 - 交还之后，程序的退出码不再算作失败：这段会话由你操作（例如 ssh 会返回远程最后一条命令的退出码）。
+
+### ssh ProxyCommand（autoflow proxy）
+
+`autoflow proxy` 让普通的 ssh、scp、rsync、git 和 VS Code Remote-SSH 直接经过 MFA 堡垒机访问内网主机，不用手动输入：autoflow 充当 ssh 的 `ProxyCommand`，自动应答堡垒机的提示，然后把加密流原样透传。
+
+```
+# ~/.ssh/config
+Host *.corp.example.com
+  ProxyCommand autoflow proxy bastion-jump -p target=%h:%p
+```
+
+```yaml
+flows:
+  bastion-jump:
+    params: {target: {required: true}}
+    steps:
+      - interact:
+          run: [ssh, bastion, -W, "{{.params.target}}"]
+          answers:
+            - {expect: '(?i)password:\s*$', send: jump_pw}
+            - {expect: '(?i)verification code:\s*$', send: jump_otp}
+          echo: false
+          proxy: true
+```
+
+- proxy step 启动的程序以 ssh 的数据流作为 stdin / stdout，stderr 和控制终端则是 pty，所以 ssh 从 `/dev/tty` 读取的提示照样会被自动应答。stdout 上出现第一个字节（目标主机的 SSH banner）即视为登录完成：此后不再匹配应答和 `fail`，超时也不再生效，长连接不会被切断。
+- 其他输出（日志、前面步骤如 `ensure` 登录的输出、程序的 stderr）都写到 stderr。不加 `-v` 时 autoflow 不输出任何内容，只有登录失败时才打印暂存的日志。
+- 并发连接（VS Code、rsync、ansible）按 flow 逐个登录；跨进程的 OTP 账本（keep 状态文件旁的 `otp-ledger.json`，只存哈希）保证两个进程不会发送同一个验证码（服务端会拒绝重复的验证码）。`run` 和 `keep` 也使用同一个账本。
+- 加上 `guards: [{ssh_direct: bastion}]`，确保密码只发给直连的堡垒机；它也能发现 `Host` 通配同时匹配了堡垒机自己的情况，避免 ssh 递归调用 autoflow。
+- 给堡垒机的 ssh 配置加上 `ControlMaster auto` / `ControlPersist`，后续连接复用已有登录，完全不需要 OTP。完整示例见 [examples/ssh-proxycommand.yaml](examples/ssh-proxycommand.yaml)。
+- proxy step 必须是 flow 的最后一步，不能配 `retry`；flow 不能有顶层 `check`（需要的登录放在 `ensure` 里），不能用 handoff，不能批量执行、不能放进 keep，也不能用 `autoflow run` 执行。可以用 `--dry-run` 查看计划。
 
 ## 批量执行
 
@@ -194,21 +240,29 @@ autoflow keep --reset           # 处理完停用原因后清除停用状态和�
   - 两次续期间隔至少 `min_renew_gap`。
   - 续期「成功」但到期时间没有延长，按失败处理，避免每隔 `min_renew_gap` 就登录一次。
 - ❗ 有些系统在会话仍有效时不会真正重新登录。例如 Teleport：profile 还有效时 `tsh login` 不再认证，直接打印当前状态，到期时间不变。这类系统不要依赖 `renew_before` 提前续期，只配 `interval`（例如 5m），让 keep 在会话过期、check 失败后重新登录，最长中断时间约等于 `interval`。
-- 退出信号（Ctrl-C、`launchctl bootout`、注销）打断的检查或续期不计入失败。
-- 常驻模式下配置有问题（lint 不过、没有 keep 条目）时不退出，每分钟重试，改好配置后自动恢复；已有实例在运行时正常退出，避免被 launchd 反复拉起。
+- 退出信号（Ctrl-C、`launchctl bootout`、`systemctl --user stop`、注销）打断的检查或续期不计入失败。
+- 常驻模式下配置有问题（lint 不过、没有 keep 条目）时不退出，每分钟重试，改好配置后自动恢复；已有实例在运行时正常退出，避免被 launchd / systemd 反复拉起。
 - 单实例：状态文件旁的 `.lock` 用 flock 保证只有一个 keep 在运行；状态文件以 0600 原子写入，默认在 `~/.local/state/autoflow/keep.json`。
 - 只有 `keep` 里显式列出的条目才会被后台自动处理。这意味着第二因素由这台机器自动完成，请确认可以接受。
 
-### launchd（macOS 登录后自动启动）
+### 后台服务（launchd / systemd）
 
 ```bash
-autoflow launchd print          # 只打印 plist
-autoflow launchd install        # 写入 ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist，并打印加载命令
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist
-autoflow launchd uninstall      # 打印 launchctl bootout 命令并删除 plist
+autoflow service print          # 只打印服务定义
+autoflow service install        # 写入服务定义，并打印加载命令
+autoflow service uninstall      # 打印卸载命令并删除文件
 ```
 
-`install` 只写文件，不调用 `launchctl`。plist 里写入了当前的 `PATH`（launchd 默认 PATH 里没有 tsh、cotp 等），以及配置和状态文件的绝对路径。异常退出时 60 秒后自动拉起。日志在 `~/Library/Logs/autoflow/keep.log`。
+`install` 只写文件，不调用 `launchctl` 或 `systemctl`。服务定义里写入了当前的 `PATH`（服务管理器默认的 PATH 很精简，没有 tsh、cotp 等），以及配置和状态文件的绝对路径。异常退出时 60 秒后自动拉起。旧命令 `autoflow launchd ...` 仍可用，作为别名。
+
+| | macOS | Linux |
+|---|---|---|
+| 文件 | `~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist` | `~/.config/systemd/user/autoflow-keep.service`（遵循 `$XDG_CONFIG_HOME`） |
+| 加载 | `launchctl bootstrap gui/$(id -u) <plist>` | `systemctl --user daemon-reload && systemctl --user enable --now autoflow-keep.service` |
+| 卸载 | `launchctl bootout gui/$(id -u)/io.github.fqix.autoflow.keep` | `systemctl --user disable --now autoflow-keep.service` |
+| 日志 | `~/Library/Logs/autoflow/keep.log` | `journalctl --user -u autoflow-keep` |
+
+Linux 上执行 `loginctl enable-linger $USER` 后，注销登录服务也会继续运行。
 
 ## 安全模型
 
@@ -217,7 +271,7 @@ autoflow launchd uninstall      # 打印 launchctl bootout 命令并删除 plist
 - `max` 默认 1；命中 `fail` 或超过 `max` 时立即中止，而且**不重试**；已经发送过秘密的交互步骤失败后也不重试：重试只会多消耗 OTP，增加锁号风险。
 - OTP 防重放：同一个 cotp / totp secret 串行取值，并且不会发出与上一次相同的验证码（会等到下一个周期，最多 40 秒）。只在单个 autoflow 进程内有效，多个进程同时登录同一账号时仍可能冲突。
 - `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板；批量目标不能以 `-` 开头、不能包含空白，防止被当成命令行选项。
-- 秘密和 TOTP 种子仍然保存在这台机器上（钥匙串 / cotp），第二因素的强度取决于这台机器本身的安全。
+- 秘密和 TOTP 种子仍然保存在这台机器上（钥匙串 / Secret Service / cotp），第二因素的强度取决于这台机器本身的安全。
 
 ## License
 

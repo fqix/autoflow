@@ -16,14 +16,14 @@ type Runner func(ctx context.Context, stdin []byte, name string, args ...string)
 // so auto-answers never hand credentials to an unexpected intermediate host. It returns host:port for logging.
 func SSHDirect(ctx context.Context, run Runner, target string) (string, error) {
 	if target == "" {
-		return "", fmt.Errorf("ssh_direct: 目标为空")
+		return "", fmt.Errorf("ssh_direct: empty target")
 	}
 	if strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t\n") {
-		return "", fmt.Errorf("ssh_direct: 目标 %q 不合法", target)
+		return "", fmt.Errorf("ssh_direct: invalid target %q", target)
 	}
 	out, err := run(ctx, nil, "ssh", "-G", target)
 	if err != nil {
-		return "", fmt.Errorf("ssh_direct: 解析 %s 的 ssh 配置: %w", target, err)
+		return "", fmt.Errorf("ssh_direct: resolve the ssh config of %s: %w", target, err)
 	}
 	return checkSSHConfig(target, out)
 }
@@ -41,15 +41,15 @@ func checkSSHConfig(target string, out []byte) (string, error) {
 			port = v
 		case "proxyjump", "proxycommand":
 			if v != "" && !strings.EqualFold(v, "none") {
-				return "", fmt.Errorf("ssh_direct: %s 配置了 %s（%s），拒绝自动应答", target, k, v)
+				return "", fmt.Errorf("ssh_direct: %s sets %s (%s); refusing to answer automatically", target, k, v)
 			}
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return "", fmt.Errorf("ssh_direct: 读取 ssh -G 输出: %w", err)
+		return "", fmt.Errorf("ssh_direct: read ssh -G output: %w", err)
 	}
 	if host == "" {
-		return "", fmt.Errorf("ssh_direct: ssh -G %s 没有给出 hostname", target)
+		return "", fmt.Errorf("ssh_direct: ssh -G %s printed no hostname", target)
 	}
 	return host + ":" + port, nil
 }

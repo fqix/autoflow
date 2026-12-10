@@ -60,7 +60,7 @@ func decodeMeta(name, s string) OTPMeta {
 func ParseOTPInput(in []byte, def OTPKey) (OTPKey, error) {
 	s := strings.TrimSpace(string(in))
 	if s == "" {
-		return OTPKey{}, errors.New("输入为空")
+		return OTPKey{}, errors.New("empty input")
 	}
 	if strings.HasPrefix(strings.ToLower(s), "otpauth://") {
 		return ParseOTPURI(s)
@@ -75,13 +75,13 @@ func ParseOTPInput(in []byte, def OTPKey) (OTPKey, error) {
 func ParseOTPURI(s string) (OTPKey, error) {
 	u, err := url.Parse(strings.TrimSpace(s))
 	if err != nil {
-		return OTPKey{}, errors.New("不是有效的 otpauth:// 链接")
+		return OTPKey{}, errors.New("not a valid otpauth:// link")
 	}
 	if !strings.EqualFold(u.Scheme, "otpauth") {
-		return OTPKey{}, errors.New("不是 otpauth:// 链接")
+		return OTPKey{}, errors.New("not an otpauth:// link")
 	}
 	if !strings.EqualFold(u.Host, "totp") {
-		return OTPKey{}, fmt.Errorf("只支持 totp，不支持 %q", u.Host)
+		return OTPKey{}, fmt.Errorf("only totp is supported, not %q", u.Host)
 	}
 	q := u.Query()
 	k := OTPKey{Secret: []byte(normalizeSeed(q.Get("secret"))), Algorithm: q.Get("algorithm")}
@@ -96,12 +96,12 @@ func ParseOTPURI(s string) (OTPKey, error) {
 	}
 	if d := q.Get("digits"); d != "" {
 		if k.Digits, err = strconv.Atoi(d); err != nil {
-			return OTPKey{}, fmt.Errorf("digits %q 无效", d)
+			return OTPKey{}, fmt.Errorf("invalid digits %q", d)
 		}
 	}
 	if p := q.Get("period"); p != "" {
 		if k.Period, err = strconv.Atoi(p); err != nil {
-			return OTPKey{}, fmt.Errorf("period %q 无效", p)
+			return OTPKey{}, fmt.Errorf("invalid period %q", p)
 		}
 	}
 	return k.normalize()
@@ -110,7 +110,7 @@ func ParseOTPURI(s string) (OTPKey, error) {
 // normalize fills defaults and validates; the seed must decode as base32.
 func (k OTPKey) normalize() (OTPKey, error) {
 	if len(k.Secret) == 0 {
-		return OTPKey{}, errors.New("缺少 secret")
+		return OTPKey{}, errors.New("missing secret")
 	}
 	switch strings.ToUpper(k.Algorithm) {
 	case "", "SHA1":
@@ -118,19 +118,19 @@ func (k OTPKey) normalize() (OTPKey, error) {
 	case "SHA256", "SHA512":
 		k.Algorithm = strings.ToUpper(k.Algorithm)
 	default:
-		return OTPKey{}, fmt.Errorf("不支持的算法 %q", k.Algorithm)
+		return OTPKey{}, fmt.Errorf("unsupported algorithm %q", k.Algorithm)
 	}
 	if k.Digits == 0 {
 		k.Digits = 6
 	}
 	if k.Digits < 6 || k.Digits > 10 {
-		return OTPKey{}, fmt.Errorf("digits 必须在 6–10 之间，实际 %d", k.Digits)
+		return OTPKey{}, fmt.Errorf("digits must be between 6 and 10, got %d", k.Digits)
 	}
 	if k.Period == 0 {
 		k.Period = 30
 	}
 	if k.Period < 1 {
-		return OTPKey{}, fmt.Errorf("period 必须为正数，实际 %d", k.Period)
+		return OTPKey{}, fmt.Errorf("period must be positive, got %d", k.Period)
 	}
 	key, err := decodeSeed(k.Secret)
 	if err != nil {

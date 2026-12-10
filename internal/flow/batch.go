@@ -77,35 +77,38 @@ const outputTailMax = 64 << 10
 func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error) {
 	f, ok := r.Cfg.Flows[o.Flow]
 	if !ok {
-		return nil, fmt.Errorf("%w: flow %q 不存在（autoflow list 查看）", ErrUsage, o.Flow)
+		return nil, fmt.Errorf("%w: flow %q does not exist (see autoflow list)", ErrUsage, o.Flow)
+	}
+	if f, ok := r.Cfg.Flows[o.Flow]; ok && f.HasProxy() {
+		return nil, fmt.Errorf("%w: flow %s has a proxy step; it only runs as an ssh ProxyCommand", ErrUsage, o.Flow)
 	}
 	if !o.CheckOnly && r.Cfg.UsesHandoff(o.Flow) {
-		return nil, fmt.Errorf("%w: flow %s 含有 handoff（交还终端）的 step，不能批量执行", ErrUsage, o.Flow)
+		return nil, fmt.Errorf("%w: flow %s has a handoff step (hands back the terminal), so it cannot run in batch", ErrUsage, o.Flow)
 	}
 	if o.CheckOnly && f.Check == nil {
-		return nil, fmt.Errorf("%w: flow %q 没有 check", ErrUsage, o.Flow)
+		return nil, fmt.Errorf("%w: flow %q has no check", ErrUsage, o.Flow)
 	}
 	if _, ok := f.Params[o.Param]; !ok {
-		return nil, fmt.Errorf("%w: flow %s 没有参数 %q，无法接收目标", ErrUsage, o.Flow, o.Param)
+		return nil, fmt.Errorf("%w: flow %s has no parameter %q to receive targets", ErrUsage, o.Flow, o.Param)
 	}
 	if _, dup := o.Params[o.Param]; dup {
-		return nil, fmt.Errorf("%w: 参数 %s 已由 --targets 提供，不能再用 -p 指定", ErrUsage, o.Param)
+		return nil, fmt.Errorf("%w: parameter %s comes from --targets; do not also set it with -p", ErrUsage, o.Param)
 	}
 	if len(o.Targets) == 0 {
-		return nil, fmt.Errorf("%w: 目标列表为空", ErrUsage)
+		return nil, fmt.Errorf("%w: the target list is empty", ErrUsage)
 	}
 	perTarget := make([]map[string]string, len(o.Targets))
 	for i, t := range o.Targets {
 		// Targets end up in command arguments: a leading - would be parsed as an option (e.g. ssh -oProxyCommand=...), so it is refused, as are whitespace and control characters.
 		if t == "" || strings.HasPrefix(t, "-") || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c == 0x7f }) {
-			return nil, fmt.Errorf("%w: 目标 %q 不合法（不能为空、以 - 开头或包含空白 / 控制字符）", ErrUsage, t)
+			return nil, fmt.Errorf("%w: invalid target %q (must not be empty, start with -, or contain whitespace / control characters)", ErrUsage, t)
 		}
 		p := map[string]string{o.Param: t}
 		for k, v := range o.Params {
 			p[k] = v
 		}
 		if _, err := resolveParams(r.Cfg, f, p); err != nil {
-			return nil, fmt.Errorf("目标 %s: %w", t, err)
+			return nil, fmt.Errorf("target %s: %w", t, err)
 		}
 		perTarget[i] = p
 	}
@@ -128,7 +131,7 @@ func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error
 	if o.CheckOnly {
 		mode = "check"
 	}
-	fmt.Fprintf(r.Stderr, "▶ 批量 %s %s：%d 个目标，并发 %d\n", mode, o.Flow, len(o.Targets), parallel)
+	fmt.Fprintf(r.Stderr, "▶ batch %s %s: %d target(s), parallel %d\n", mode, o.Flow, len(o.Targets), parallel)
 
 	r.locks() // all targets share one ensure lock table
 	start := time.Now()
@@ -264,9 +267,9 @@ func PrintSummary(w io.Writer, b *BatchResult) {
 			parts = append(parts, fmt.Sprintf("%s %s %d", statusIcon[st], st, n))
 		}
 	}
-	fmt.Fprintf(w, "\n📊 批量 %s %s：%d 个目标，%s，总耗时 %s\n\n", mode, b.Flow, b.Total,
-		strings.Join(parts, "，"), (time.Duration(b.DurationMS) * time.Millisecond).Round(100*time.Millisecond))
-	fmt.Fprintf(w, "| 目标 | 结果 | 退出码 | 耗时 | 说明 |\n|---|---|---|---|---|\n")
+	fmt.Fprintf(w, "\n📊 batch %s %s: %d target(s), %s, total %s\n\n", mode, b.Flow, b.Total,
+		strings.Join(parts, ", "), (time.Duration(b.DurationMS) * time.Millisecond).Round(100*time.Millisecond))
+	fmt.Fprintf(w, "| Target | Result | Exit | Time | Note |\n|---|---|---|---|---|\n")
 	for _, t := range b.Results {
 		note := t.Error
 		if note == "" {

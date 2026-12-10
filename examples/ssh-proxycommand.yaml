@@ -1,0 +1,47 @@
+# Reach hosts behind an MFA bastion with plain ssh / scp / rsync / git / VS Code Remote-SSH:
+# autoflow runs as the ssh ProxyCommand, answers the bastion's password and OTP prompts, then
+# passes the encrypted stream through untouched.
+#
+# ~/.ssh/config:
+#
+#   Host bastion
+#     HostName bastion.example.com
+#     User alice
+#     # Optional: later connections reuse this login for 10 minutes, with no new OTP.
+#     ControlMaster auto
+#     ControlPath ~/.ssh/cm-%r@%h:%p
+#     ControlPersist 10m
+#
+#   Host *.corp.example.com
+#     User alice
+#     ProxyCommand autoflow proxy bastion-jump -p target=%h:%p
+#
+# Then `ssh db01.corp.example.com` just works. Add -v after `proxy` to see progress on stderr;
+# without it autoflow stays silent unless the login fails.
+version: 1
+
+secrets:
+  jump_pw:  {keychain: {service: bastion, account: alice}}
+  jump_otp: {otp: {name: bastion}}          # autoflow otp add bastion --qr <image>
+
+flows:
+  bastion-jump:
+    desc: ssh ProxyCommand through the MFA bastion (autoflow proxy bastion-jump -p target=%h:%p)
+    params:
+      target: {required: true, desc: "host:port to reach, from ssh's %h:%p"}
+    # The bastion itself must be reached directly: this refuses it if its ssh config has a
+    # ProxyCommand / ProxyJump (for example a Host pattern that also matches the bastion,
+    # which would make ssh call autoflow recursively).
+    guards: [{ssh_direct: bastion}]
+    steps:
+      - name: tunnel
+        timeout: 60s                      # login only: once the stream is up the timeout stops
+        interact:
+          # -W turns this ssh into a plain byte pipe to the target once the bastion login is done.
+          run: [ssh, bastion, -W, "{{.params.target}}"]
+          answers:
+            - {expect: '(?i)password:\s*$', send: jump_pw}
+            - {expect: '(?i)(verification code|otp code)[^:]*:\s*$', send: jump_otp}
+          fail: ['Permission denied', 'Too many authentication failures']
+          echo: false                     # prompts are not shown; they appear in the error if the login fails
+          proxy: true

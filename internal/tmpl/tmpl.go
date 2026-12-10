@@ -81,7 +81,7 @@ func Render(s string, d Data) (string, error) {
 	}
 	var b strings.Builder
 	if err := t.Execute(&b, data); err != nil {
-		return "", fmt.Errorf("渲染 %q: %w", s, err)
+		return "", fmt.Errorf("render %q: %w", s, err)
 	}
 	return b.String(), nil
 }

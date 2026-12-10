@@ -45,7 +45,7 @@ func parseExpiry(c *config.Check, out []byte, now time.Time) (time.Time, bool, e
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(text))
 	if err != nil {
-		return time.Time{}, true, fmt.Errorf("check.expires_in: %q 不是有效时长: %w", text, err)
+		return time.Time{}, true, fmt.Errorf("check.expires_in: %q is not a valid duration: %w", text, err)
 	}
 	return now.Add(d), true, nil
 }
@@ -53,11 +53,11 @@ func parseExpiry(c *config.Check, out []byte, now time.Time) (time.Time, bool, e
 func capture(pattern string, out []byte) (string, error) {
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return "", fmt.Errorf("%w: 正则无效: %w", ErrUsage, err)
+		return "", fmt.Errorf("%w: invalid regexp: %w", ErrUsage, err)
 	}
 	m := re.FindSubmatch(out)
 	if len(m) < 2 {
-		return "", fmt.Errorf("输出中没有匹配 %q", pattern)
+		return "", fmt.Errorf("no match for %q in the output", pattern)
 	}
 	return strings.TrimSpace(string(m[1])), nil
 }
@@ -74,5 +74,5 @@ func parseTime(text, layout string) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("无法解析时间 %q（可用 expires_layout 指定格式）", text)
+	return time.Time{}, fmt.Errorf("cannot parse time %q (set expires_layout to give the format)", text)
 }

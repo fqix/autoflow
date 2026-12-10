@@ -88,6 +88,32 @@ func fakeMain(mode string) int {
 	case "exit3":
 		fmt.Println("bye")
 		return 3
+	case "proxy", "proxy-noprompt", "proxy-denied":
+		// Like ssh -W: prompts on /dev/tty, errors on stderr, the stream on stdin/stdout.
+		if mode != "proxy-noprompt" {
+			tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "no controlling terminal:", err)
+				return 2
+			}
+			r := bufio.NewReader(tty)
+			fmt.Fprint(tty, "alice@bastion's password: ")
+			pw, _ := r.ReadString('\n')
+			if mode == "proxy-denied" || strings.TrimRight(pw, "\r\n") != fakePassword {
+				fmt.Fprintln(os.Stderr, "Permission denied (keyboard-interactive).")
+				return 255
+			}
+			fmt.Fprint(tty, "Verification code: ")
+			otp, _ := r.ReadString('\n')
+			if strings.TrimRight(otp, "\r\n") != fakeOTP {
+				fmt.Fprintln(os.Stderr, "Permission denied (keyboard-interactive).")
+				return 255
+			}
+		}
+		fmt.Fprintln(os.Stderr, "Authenticated to bastion.")
+		_, _ = os.Stdout.Write([]byte("SSH-2.0-fake\r\n"))
+		_, _ = io.Copy(os.Stdout, os.Stdin)
+		return 0
 	}
 	return 99
 }
@@ -149,11 +175,11 @@ func TestRunLoginAndRedaction(t *testing.T) {
 	// The pty echoes input by default; secrets in the echo must be masked.
 	for _, s := range []string{fakePassword, fakeOTP} {
 		if strings.Contains(got, s) || strings.Contains(res.Tail, s) || strings.Contains(strings.Join(logs, "\n"), s) {
-			t.Fatalf("秘密 %q 泄露到输出/日志", s)
+			t.Fatalf("secret %q leaked into the output/log", s)
 		}
 	}
 	if !strings.Contains(got, Mask) {
-		t.Fatalf("回显应被替换为 %s，实际输出:\n%s", Mask, got)
+		t.Fatalf("the echo should be replaced with %s, got:\n%s", Mask, got)
 	}
 }
 
@@ -180,7 +206,7 @@ func TestRunFailPattern(t *testing.T) {
 		t.Fatalf("want ErrFail, got %v", err)
 	}
 	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("命中 fail 后应立即中止，耗时 %v", d)
+		t.Fatalf("a fail-pattern hit should abort immediately, took %v", d)
 	}
 }
 
@@ -195,7 +221,7 @@ func TestRunTimeout(t *testing.T) {
 		t.Fatalf("want ErrTimeout, got %v", err)
 	}
 	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("超时后应杀掉进程组并返回，耗时 %v", d)
+		t.Fatalf("on timeout the process group should be killed and Run should return, took %v", d)
 	}
 }
 
@@ -213,7 +239,7 @@ func TestRunBackgroundedChildDoesNotBlock(t *testing.T) {
 		t.Fatalf("exit=%d", res.ExitCode)
 	}
 	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("后台子进程持有 pty 不应阻塞返回，耗时 %v", d)
+		t.Fatalf("a background child holding the pty should not block the return, took %v", d)
 	}
 }
 
@@ -249,7 +275,7 @@ func TestRedactorAcrossWrites(t *testing.T) {
 	r.flush()
 	got := out.String()
 	if strings.Contains(got, "abcdef") {
-		t.Fatalf("跨 Write 的秘密未被屏蔽: %q", got)
+		t.Fatalf("a secret split across Writes was not masked: %q", got)
 	}
 	if want := "x: " + Mask + "\nnext " + Mask + " tail"; got != want {
 		t.Fatalf("got %q want %q", got, want)
@@ -262,7 +288,7 @@ func TestRedactorWithoutSecretsPassesThrough(t *testing.T) {
 	r.Write([]byte("hello "))
 	r.Write([]byte("world"))
 	if out.String() != "hello world" {
-		t.Fatalf("没有秘密时不应缓存输出: %q", out.String())
+		t.Fatalf("output should not be buffered when there are no secrets: %q", out.String())
 	}
 }
 
@@ -313,17 +339,17 @@ func TestHandoffPassesInputAndRestoresTerminal(t *testing.T) {
 			t.Fatalf("Run: %v\n%s", r.err, out.String())
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("handoff 后程序没有结束:\n%s", out.String())
+		t.Fatalf("the program did not exit after handoff:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "you typed: hello") {
-		t.Fatalf("用户输入应透传给程序:\n%s", out.String())
+		t.Fatalf("user input should pass through to the program:\n%s", out.String())
 	}
 	if strings.Contains(out.String(), fakeOTP) {
-		t.Fatal("handoff 后仍应屏蔽已发送的秘密")
+		t.Fatal("sent secrets should still be masked after handoff")
 	}
 	after, err := getTermios(userTTY.Fd())
 	if err != nil || after.Lflag != before.Lflag || after.Iflag != before.Iflag {
-		t.Fatalf("退出后终端模式应恢复: before=%#x after=%#x err=%v", before.Lflag, after.Lflag, err)
+		t.Fatalf("the terminal mode should be restored on exit: before=%#x after=%#x err=%v", before.Lflag, after.Lflag, err)
 	}
 }
 
@@ -346,7 +372,7 @@ func waitFor(t *testing.T, b *safeBuf, s string) {
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(b.String(), s) {
 		if time.Now().After(deadline) {
-			t.Fatalf("等待 %q 超时:\n%s", s, b.String())
+			t.Fatalf("timed out waiting for %q:\n%s", s, b.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -358,11 +384,11 @@ func TestRedactorHoldsOnlyPossibleSecretPrefix(t *testing.T) {
 	r.add([]byte("424242"))
 	r.Write([]byte("Welcome\r\n$ "))
 	if out.String() != "Welcome\r\n$ " {
-		t.Fatalf("与秘密无关的输出应立即写出: %q", out.String())
+		t.Fatalf("output unrelated to secrets should be written immediately: %q", out.String())
 	}
 	r.Write([]byte("code 42"))
 	if out.String() != "Welcome\r\n$ code " {
-		t.Fatalf("可能是秘密开头的尾部应暂存: %q", out.String())
+		t.Fatalf("a tail that may start a secret should be held back: %q", out.String())
 	}
 	r.Write([]byte("4242 end"))
 	r.flush()
@@ -386,12 +412,12 @@ func TestInheritSizeIgnoresZero(t *testing.T) {
 	_ = pty.Setsize(src, &pty.Winsize{Rows: 0, Cols: 0})
 	inheritSize(srcTTY, dst)
 	if ws, _ := pty.GetsizeFull(dstTTY); ws.Rows != 40 || ws.Cols != 160 {
-		t.Fatalf("0x0 不应覆盖原尺寸: %+v", ws)
+		t.Fatalf("0x0 should not overwrite the original size: %+v", ws)
 	}
 	_ = pty.Setsize(src, &pty.Winsize{Rows: 50, Cols: 200})
 	inheritSize(srcTTY, dst)
 	if ws, _ := pty.GetsizeFull(dstTTY); ws.Rows != 50 || ws.Cols != 200 {
-		t.Fatalf("有效尺寸应同步: %+v", ws)
+		t.Fatalf("a valid size should be synced: %+v", ws)
 	}
 }
 
@@ -416,10 +442,10 @@ func TestHandoffNonZeroExitIsNotAFailure(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil || res.ExitCode != 3 {
-			t.Fatalf("handoff 后的非 0 退出码不应算失败: err=%v exit=%d", err, res.ExitCode)
+			t.Fatalf("a non-zero exit code after handoff should not count as a failure: err=%v exit=%d", err, res.ExitCode)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("没有结束")
+		t.Fatal("did not exit")
 	}
 }
 
@@ -441,15 +467,109 @@ func TestReadSecretLineRestoresEchoOnInterrupt(t *testing.T) {
 	go func() { _, _ = io.Copy(io.Discard, ptmx) }()
 	waitFor(t, &stderr, "SECRET-PROMPT:")
 	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO != 0 {
-		t.Fatal("读取时应关闭回显")
+		t.Fatal("echo should be off while reading")
 	}
 	_ = cmd.Process.Signal(os.Interrupt)
 	err = cmd.Wait()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 130 {
-		t.Fatalf("应以 130 退出: %v", err)
+		t.Fatalf("should exit with 130: %v", err)
 	}
 	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO == 0 {
-		t.Fatal("Ctrl-C 后终端回显没有恢复")
+		t.Fatal("terminal echo was not restored after Ctrl-C")
+	}
+}
+
+// proxyRun runs a proxy-mode session whose stdin is fed with payload, keeping it open for
+// hold after the payload has been written.
+func proxyRun(t *testing.T, mode string, payload []byte, hold, timeout time.Duration, answers []Answer) (Result, []byte, string, int, error) {
+	t.Helper()
+	argv, env := fakeArgv(t, mode)
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = inW.Write(payload)
+		time.Sleep(hold)
+		_ = inW.Close()
+	}()
+	var out, log safeBuf
+	connects := 0
+	res, err := Run(context.Background(), Options{
+		Argv: argv, Env: env, Answers: answers, Timeout: timeout,
+		Out: &log, ProxyIn: inR, ProxyOut: &out,
+		OnConnect: func() { connects++ },
+	})
+	_ = inR.Close()
+	return res, []byte(out.String()), log.String(), connects, err
+}
+
+func TestProxyModePassesBinaryStreamAndAnswersTTYPrompts(t *testing.T) {
+	payload := []byte("hello\r\n\x03\x04\x1b[31m\xff\x00 end")
+	payload = append(payload, bytes.Repeat([]byte{0, 1, 2, '\r', '\n', 0x7f}, 1<<17)...) // ~768 KiB
+	answers := []Answer{
+		{Re: regexp.MustCompile(`password: $`), Label: "pw", Secret: true, Value: val(fakePassword)},
+		{Re: regexp.MustCompile(`Verification code: $`), Label: "otp", Secret: true, Value: val(fakeOTP)},
+	}
+	// The stream stays open well past the 1s timeout: after connecting, the timeout no longer applies.
+	res, out, log, connects, err := proxyRun(t, "proxy", payload, 1500*time.Millisecond, time.Second, answers)
+	if err != nil {
+		t.Fatalf("%v\nlog: %s", err, log)
+	}
+	want := append([]byte("SSH-2.0-fake\r\n"), payload...)
+	if !bytes.Equal(out, want) {
+		t.Fatalf("stream changed: got %d bytes, want %d", len(out), len(want))
+	}
+	if connects != 1 || res.Answered[0] != 1 || res.Answered[1] != 1 {
+		t.Fatalf("connects=%d answered=%v", connects, res.Answered)
+	}
+	if strings.Contains(log, fakePassword) || strings.Contains(log, fakeOTP) {
+		t.Fatalf("secrets leaked into the log: %q", log)
+	}
+	if !strings.Contains(log, "Authenticated to bastion.") {
+		t.Fatalf("stderr of the program should go to Out: %q", log)
+	}
+}
+
+func TestProxyModeWithoutPrompts(t *testing.T) {
+	_, out, _, connects, err := proxyRun(t, "proxy-noprompt", []byte("x"), 0, time.Second, nil)
+	if err != nil || string(out) != "SSH-2.0-fake\r\nx" || connects != 1 {
+		t.Fatalf("%v %q %d", err, out, connects)
+	}
+}
+
+func TestProxyModeFailureBeforeConnect(t *testing.T) {
+	answers := []Answer{{Re: regexp.MustCompile(`password: $`), Label: "pw", Secret: true, Value: val("wrong")}}
+	res, out, _, connects, err := proxyRun(t, "proxy-denied", nil, 0, 5*time.Second, answers)
+	if !errors.Is(err, ErrExitStatus) || res.ExitCode != 255 || connects != 0 || len(out) != 0 {
+		t.Fatalf("err=%v exit=%d connects=%d out=%q", err, res.ExitCode, connects, out)
+	}
+	if !strings.Contains(res.Tail, "Permission denied") {
+		t.Fatalf("tail should explain the failure: %q", res.Tail)
+	}
+	// Handoff and proxy mode cannot be combined.
+	if _, err := Run(context.Background(), Options{Argv: []string{"true"}, Handoff: true, ProxyOut: io.Discard}); err == nil {
+		t.Fatal("handoff + proxy should be rejected")
+	}
+}
+
+func TestProxyModeCancelAfterConnectIsClean(t *testing.T) {
+	argv, env := fakeArgv(t, "proxy-noprompt")
+	inR, inW, _ := os.Pipe() // never closed: the connection stays up until ctx ends
+	defer func() { _ = inW.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	var out safeBuf
+	_, err := Run(ctx, Options{Argv: argv, Env: env, Timeout: 5 * time.Second, ProxyIn: inR, ProxyOut: &out,
+		OnConnect: func() { go func() { time.Sleep(100 * time.Millisecond); cancel() }() }})
+	if err != nil || !strings.HasPrefix(out.String(), "SSH-2.0-fake") {
+		t.Fatalf("cancel after connect should be a clean close: %v %q", err, out.String())
+	}
+	// Before connecting, cancellation is still an error.
+	argv, env = fakeArgv(t, "proxy")
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel2()
+	if _, err := Run(ctx2, Options{Argv: argv, Env: env, ProxyIn: inR, ProxyOut: &out}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancel before connect: %v", err)
 	}
 }

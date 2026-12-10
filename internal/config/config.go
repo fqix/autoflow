@@ -252,6 +252,10 @@ type Interact struct {
 	// Handoff hands the terminal to the user after login (see term.Options.Handoff).
 	// Only for single interactive runs: not allowed in batch or keep.
 	Handoff bool `yaml:"handoff"`
+	// Proxy makes this step the data channel of an ssh ProxyCommand: the program's stdin and
+	// stdout carry the stream, its prompts are answered on the pty (see term.Options.ProxyOut).
+	// It must be the flow's last step and the flow is run with `autoflow proxy`.
+	Proxy bool `yaml:"proxy"`
 }
 
 // EchoEnabled reports whether output is forwarded.
@@ -323,7 +327,7 @@ func (c *Command) UnmarshalYAML(n *yaml.Node) error {
 	case yaml.SequenceNode:
 		return n.Decode(&c.Argv)
 	default:
-		return fmt.Errorf("line %d: 命令必须是字符串或字符串数组", n.Line)
+		return fmt.Errorf("line %d: a command must be a string or a list of strings", n.Line)
 	}
 }
 
@@ -337,10 +341,10 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	v, err := time.ParseDuration(n.Value)
 	if err != nil {
-		return fmt.Errorf("line %d: 无效的时长 %q: %w", n.Line, n.Value, err)
+		return fmt.Errorf("line %d: invalid duration %q: %w", n.Line, n.Value, err)
 	}
 	if v < 0 {
-		return fmt.Errorf("line %d: 时长不能为负: %q", n.Line, n.Value)
+		return fmt.Errorf("line %d: duration must not be negative: %q", n.Line, n.Value)
 	}
 	*d = Duration(v)
 	return nil
@@ -362,7 +366,7 @@ func DefaultPath() string {
 func Load(path string) (*Config, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("读取配置 %s: %w", path, err)
+		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 	files := []string{path}
 	if info.IsDir() {
@@ -371,7 +375,7 @@ func Load(path string) (*Config, error) {
 			return nil, err
 		}
 		if len(files) == 0 {
-			return nil, fmt.Errorf("配置目录 %s 下没有 *.yaml / *.yml 文件", path)
+			return nil, fmt.Errorf("config directory %s has no *.yaml / *.yml files", path)
 		}
 	}
 	merged := &Config{
@@ -402,7 +406,7 @@ func (c *Config) Origin(kind, name string) string { return c.origin[kind+"/"+nam
 func yamlFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("读取配置目录 %s: %w", dir, err)
+		return nil, fmt.Errorf("read config directory %s: %w", dir, err)
 	}
 	var out []string
 	for _, e := range entries {
@@ -419,7 +423,7 @@ func yamlFiles(dir string) ([]string, error) {
 func parseFile(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return Parse(data, path)
 }
@@ -433,10 +437,10 @@ func Parse(data []byte, name string) (*Config, error) {
 		if errors.Is(err, io.EOF) {
 			return &Config{}, nil
 		}
-		return nil, fmt.Errorf("解析 %s: %w", name, err)
+		return nil, fmt.Errorf("parse %s: %w", name, err)
 	}
 	if c.Version != 0 && c.Version != 1 {
-		return nil, fmt.Errorf("解析 %s: 不支持的 version %d（当前只支持 1）", name, c.Version)
+		return nil, fmt.Errorf("parse %s: unsupported version %d (only 1 is supported)", name, c.Version)
 	}
 	for n, f := range c.Flows {
 		if f != nil {
@@ -449,14 +453,14 @@ func Parse(data []byte, name string) (*Config, error) {
 func (c *Config) merge(o *Config, file string) error {
 	for k, v := range o.Vars {
 		if prev, ok := c.origin["var/"+k]; ok {
-			return fmt.Errorf("var %q 在 %s 和 %s 中重复定义", k, prev, file)
+			return fmt.Errorf("var %q is defined in both %s and %s", k, prev, file)
 		}
 		c.Vars[k] = v
 		c.origin["var/"+k] = file
 	}
 	for k, v := range o.Secrets {
 		if prev, ok := c.origin["secret/"+k]; ok {
-			return fmt.Errorf("secret %q 在 %s 和 %s 中重复定义", k, prev, file)
+			return fmt.Errorf("secret %q is defined in both %s and %s", k, prev, file)
 		}
 		c.Secrets[k] = v
 		c.origin["secret/"+k] = file
@@ -464,17 +468,17 @@ func (c *Config) merge(o *Config, file string) error {
 	c.Keep = append(c.Keep, o.Keep...)
 	for k, v := range o.Inventory {
 		if prev, ok := c.origin["inventory/"+k]; ok {
-			return fmt.Errorf("inventory 分组 %q 在 %s 和 %s 中重复定义", k, prev, file)
+			return fmt.Errorf("inventory group %q is defined in both %s and %s", k, prev, file)
 		}
 		c.Inventory[k] = v
 		c.origin["inventory/"+k] = file
 	}
 	for k, v := range o.Flows {
 		if prev, ok := c.origin["flow/"+k]; ok {
-			return fmt.Errorf("flow %q 在 %s 和 %s 中重复定义", k, prev, file)
+			return fmt.Errorf("flow %q is defined in both %s and %s", k, prev, file)
 		}
 		if v == nil {
-			return fmt.Errorf("flow %q（%s）内容为空", k, file)
+			return fmt.Errorf("flow %q (%s) is empty", k, file)
 		}
 		c.Flows[k] = v
 		c.origin["flow/"+k] = file
@@ -490,6 +494,16 @@ func (c *Config) GroupNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// HasProxy reports whether the flow has a proxy step.
+func (f *Flow) HasProxy() bool {
+	for _, s := range f.Steps {
+		if s.Interact != nil && s.Interact.Proxy {
+			return true
+		}
+	}
+	return false
 }
 
 // UsesHandoff reports whether the flow, or any flow it ensures, has a handoff step.

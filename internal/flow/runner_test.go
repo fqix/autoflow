@@ -105,10 +105,10 @@ flows:
 		}
 	}
 	if !e.exists("m") {
-		t.Fatal("marker 应被创建")
+		t.Fatal("marker should be created")
 	}
-	if strings.Count(e.stderr.String(), "已满足，跳过") != 1 {
-		t.Fatalf("第二次 ensure 应跳过:\n%s", e.stderr.String())
+	if strings.Count(e.stderr.String(), "already satisfied, skipping") != 1 {
+		t.Fatalf("the second ensure should be skipped:\n%s", e.stderr.String())
 	}
 }
 
@@ -134,13 +134,13 @@ flows:
 		t.Fatalf("%v\n%s", err, e.stderr.String())
 	}
 	if !e.exists("yes") || e.exists("no") {
-		t.Fatal("when 判断错误")
+		t.Fatal("when evaluated wrongly")
 	}
 	if strings.Count(e.stderr.String(), "🔁") != 2 {
-		t.Fatalf("应重试 2 次:\n%s", e.stderr.String())
+		t.Fatalf("should retry 2 times:\n%s", e.stderr.String())
 	}
-	if !strings.Contains(e.stderr.String(), "失败已忽略") {
-		t.Fatal("ignore_error 未生效")
+	if !strings.Contains(e.stderr.String(), "failure ignored") {
+		t.Fatal("ignore_error had no effect")
 	}
 }
 
@@ -152,7 +152,7 @@ flows:
     steps: [{run: "false", retry: {times: 1, delay: 1ms}}]
 `)
 	if err := r.Run(context.Background(), "main", nil); err == nil {
-		t.Fatal("应失败")
+		t.Fatal("expected a failure")
 	}
 }
 
@@ -181,7 +181,7 @@ flows:
 	}
 	b, _ := os.ReadFile(filepath.Join(e.dir, "p"))
 	if strings.TrimSpace(string(b)) != "a x" {
-		t.Fatalf("默认值: %q", b)
+		t.Fatalf("default value: %q", b)
 	}
 }
 
@@ -207,13 +207,13 @@ flows:
 		t.Fatalf("%v\n%s", err, e.stderr.String())
 	}
 	if e.exists("x") || e.exists("y") {
-		t.Fatal("dry-run 不应执行命令")
+		t.Fatal("dry-run should not run commands")
 	}
-	if !strings.Contains(e.stderr.String(), "when 依赖运行时结果") {
-		t.Fatalf("dry-run 中引用未执行 step 的 when 应显示 ❓:\n%s", e.stderr.String())
+	if !strings.Contains(e.stderr.String(), "when depends on runtime results") {
+		t.Fatalf("in dry-run, a when that refers to an unexecuted step should show ❓:\n%s", e.stderr.String())
 	}
-	if !strings.Contains(e.stderr.String(), "遇到 /Password:/ → 发送 secret pw") {
-		t.Fatalf("dry-run 应展示应答计划:\n%s", e.stderr.String())
+	if !strings.Contains(e.stderr.String(), "on /Password:/ -> send secret pw") {
+		t.Fatalf("dry-run should show the answer plan:\n%s", e.stderr.String())
 	}
 }
 
@@ -245,15 +245,15 @@ func TestInteractLogin(t *testing.T) {
 	}
 	all := e.stdout.String() + e.stderr.String()
 	if strings.Contains(all, "pw-123") || strings.Contains(all, "777888") {
-		t.Fatalf("秘密泄露:\n%s", all)
+		t.Fatalf("secret leaked:\n%s", all)
 	}
-	if !strings.Contains(all, "Logged in as alice") || !strings.Contains(e.stderr.String(), "check 通过") {
-		t.Fatalf("输出:\n%s", all)
+	if !strings.Contains(all, "Logged in as alice") || !strings.Contains(e.stderr.String(), "check passed") {
+		t.Fatalf("output:\n%s", all)
 	}
 	// Second run: the check passes, so the flow is skipped.
 	e.stderr.Reset()
-	if err := r.Run(context.Background(), "login", nil); err != nil || !strings.Contains(e.stderr.String(), "已满足，跳过") {
-		t.Fatalf("第二次应跳过: %v\n%s", err, e.stderr.String())
+	if err := r.Run(context.Background(), "login", nil); err != nil || !strings.Contains(e.stderr.String(), "already satisfied, skipping") {
+		t.Fatalf("the second run should be skipped: %v\n%s", err, e.stderr.String())
 	}
 }
 
@@ -267,7 +267,7 @@ func TestFailPatternNotRetried(t *testing.T) {
 		t.Fatalf("want ErrFail, got %v", err)
 	}
 	if strings.Contains(e.stderr.String(), "🔁") {
-		t.Fatalf("命中 fail 规则不应重试（会多消耗 OTP、增加锁号风险）:\n%s", e.stderr.String())
+		t.Fatalf("a fail-pattern hit must not be retried (it burns OTPs and risks account lockout):\n%s", e.stderr.String())
 	}
 }
 
@@ -290,8 +290,8 @@ flows:
     steps: [{run: "true"}]
 `)
 	err := r.Run(context.Background(), "main", nil)
-	if err == nil || !strings.Contains(err.Error(), "check 仍未满足") {
-		t.Fatalf("执行后 check 不通过应报错: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "its check is still not satisfied") {
+		t.Fatalf("a check that still fails after the run should be an error: %v", err)
 	}
 }
 
@@ -307,10 +307,10 @@ flows:
     steps: [{run: "true"}]
 `)
 	if ok, _, err := r.Check(context.Background(), "a", nil); !ok || err != nil {
-		t.Fatalf("a 应满足: %v", err)
+		t.Fatalf("a should be satisfied: %v", err)
 	}
 	if ok, why, err := r.Check(context.Background(), "b", nil); ok || err != nil || !strings.Contains(why, "not_ok") {
-		t.Fatalf("b 应不满足: %v %s", err, why)
+		t.Fatalf("b should not be satisfied: %v %s", err, why)
 	}
 }
 
@@ -329,7 +329,7 @@ flows:
 	})
 	err := r.Run(context.Background(), "main", nil)
 	if err == nil || !strings.Contains(err.Error(), "proxyjump") || e.exists("ran") {
-		t.Fatalf("guard 应在执行任何 step 前拦截: %v", err)
+		t.Fatalf("the guard should block before any step runs: %v", err)
 	}
 }
 
@@ -346,7 +346,7 @@ flows:
 		t.Fatalf("want ErrTimeout, got %v", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("超时后应杀掉整个进程组，实际耗时 %v", d)
+		t.Fatalf("the whole process group should be killed on timeout, took %v", d)
 	}
 }
 
@@ -360,8 +360,8 @@ func TestNoRetryAfterSecretSent(t *testing.T) {
 	if !errors.Is(err, term.ErrExitStatus) {
 		t.Fatalf("want ErrExitStatus, got %v", err)
 	}
-	if strings.Contains(e.stderr.String(), "🔁") || !strings.Contains(e.stderr.String(), "不再重试") {
-		t.Fatalf("已发送秘密后不应重试:\n%s", e.stderr.String())
+	if strings.Contains(e.stderr.String(), "🔁") || !strings.Contains(e.stderr.String(), "not retrying") {
+		t.Fatalf("should not retry after a secret was sent:\n%s", e.stderr.String())
 	}
 }
 
@@ -394,20 +394,20 @@ func TestOnFailRunsAndKeepsOriginalError(t *testing.T) {
 	r := e.runner(onFailDoc)
 	err := r.Run(context.Background(), "main", nil)
 	if err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("应返回原错误: %v", err)
+		t.Fatalf("should return the original error: %v", err)
 	}
 	b, _ := os.ReadFile(filepath.Join(e.dir, "fail"))
 	if !strings.HasPrefix(string(b), "2/2 › boom|") || !strings.Contains(string(b), "rc=3") {
-		t.Fatalf(".fail.step / .fail.error 不对: %q", b)
+		t.Fatalf(".fail.step / .fail.error wrong: %q", b)
 	}
-	if !e.exists("cleanup2") || !strings.Contains(e.stderr.String(), "清理失败，继续") {
-		t.Fatalf("单个清理步骤失败后应继续:\n%s", e.stderr.String())
+	if !e.exists("cleanup2") || !strings.Contains(e.stderr.String(), "cleanup failed, continuing") {
+		t.Fatalf("should continue after a single cleanup step fails:\n%s", e.stderr.String())
 	}
 	if err := r.Run(context.Background(), "ok", nil); err != nil || e.exists("should-not") {
-		t.Fatalf("成功时不应执行 on_fail: %v", err)
+		t.Fatalf("on_fail should not run on success: %v", err)
 	}
 	if err := r.Run(context.Background(), "postcheck", nil); err == nil || !e.exists("post-cleanup") {
-		t.Fatalf("执行后 check 不通过也应执行 on_fail: %v", err)
+		t.Fatalf("on_fail should also run when the post-run check fails: %v", err)
 	}
 }
 
@@ -417,10 +417,10 @@ func TestOnFailRunsAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
 	if err := r.Run(ctx, "slow", nil); err == nil {
-		t.Fatal("应失败")
+		t.Fatal("expected a failure")
 	}
 	if !e.exists("slow-cleanup") {
-		t.Fatalf("Ctrl-C 之后也要执行清理:\n%s", e.stderr.String())
+		t.Fatalf("cleanup should run after Ctrl-C too:\n%s", e.stderr.String())
 	}
 }
 
@@ -428,8 +428,8 @@ func TestOnFailDryRun(t *testing.T) {
 	e := newEnv(t)
 	r := e.runner(onFailDoc, func(r *Runner) { r.DryRun = true })
 	_ = r.Run(context.Background(), "main", nil)
-	if !strings.Contains(e.stderr.String(), "失败时会执行 on_fail") || e.exists("a") || e.exists("fail") {
-		t.Fatalf("dry-run 只展示 on_fail 计划:\n%s", e.stderr.String())
+	if !strings.Contains(e.stderr.String(), "on failure, on_fail runs") || e.exists("a") || e.exists("fail") {
+		t.Fatalf("dry-run should only show the on_fail plan:\n%s", e.stderr.String())
 	}
 }
 
@@ -461,10 +461,10 @@ func TestSensitiveRegisterSendReg(t *testing.T) {
 	}
 	all := e.stdout.String() + e.stderr.String()
 	if strings.Contains(all, "TOPSECRET-123") || strings.Contains(all, "noise") {
-		t.Fatalf("敏感输出泄露:\n%s", all)
+		t.Fatalf("sensitive output leaked:\n%s", all)
 	}
-	if !strings.Contains(all, "sensitive：输出已隐藏") || !strings.Contains(all, "Logged in as alice") {
-		t.Fatalf("输出:\n%s", all)
+	if !strings.Contains(all, "sensitive: output hidden") || !strings.Contains(all, "Logged in as alice") {
+		t.Fatalf("output:\n%s", all)
 	}
 }
 
@@ -490,7 +490,7 @@ flows:
 `)
 	for _, f := range []string{"shell", "wrap"} {
 		if _, err := r.Batch(context.Background(), BatchOptions{Flow: f, Param: "host", Targets: []string{"a"}}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "handoff") {
-			t.Errorf("%s: 含 handoff（包括经 ensure）的 flow 应拒绝批量: %v", f, err)
+			t.Errorf("%s: a flow with a handoff (including via ensure) should be refused in batch: %v", f, err)
 		}
 	}
 }
@@ -508,9 +508,9 @@ flows:
 	err := r.Run(context.Background(), "main", nil)
 	all := e.stdout.String() + e.stderr.String()
 	if err == nil || !strings.Contains(err.Error(), "stderr: lookup failed near ******") {
-		t.Fatalf("失败时应给出屏蔽后的 stderr 首行: %v", err)
+		t.Fatalf("a failure should report the masked first stderr line: %v", err)
 	}
 	if strings.Contains(err.Error()+all, "SECRETVAL") {
-		t.Fatalf("敏感值泄露: %v\n%s", err, all)
+		t.Fatalf("sensitive value leaked: %v\n%s", err, all)
 	}
 }

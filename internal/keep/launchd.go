@@ -36,7 +36,7 @@ func DefaultLogPath(home string) string {
 func Plist(s LaunchdSpec) (string, error) {
 	for name, v := range map[string]string{"Executable": s.Executable, "Config": s.Config, "State": s.State, "LogFile": s.LogFile, "Home": s.Home} {
 		if !filepath.IsAbs(v) {
-			return "", fmt.Errorf("launchd: %s 必须是绝对路径：%q", name, v)
+			return "", fmt.Errorf("launchd: %s must be an absolute path: %q", name, v)
 		}
 	}
 	esc := func(v string) string {
@@ -85,15 +85,15 @@ func Plist(s LaunchdSpec) (string, error) {
 `, Label, argXML.String(), esc(s.PathEnv), esc(s.Home), esc(s.LogFile), esc(s.LogFile)), nil
 }
 
-// InstallPlist writes the plist (an existing, different file needs force).
-// It only writes the file and never calls launchctl: loading and unloading are left to the user.
-func InstallPlist(path, content string, force bool) (changed bool, err error) {
+// InstallFile writes a service definition (an existing, different file needs force).
+// It only writes the file and never calls launchctl / systemctl: loading is left to the user.
+func InstallFile(path, content string, force bool) (changed bool, err error) {
 	if old, err := os.ReadFile(path); err == nil {
 		if string(old) == content {
 			return false, nil
 		}
 		if !force {
-			return false, fmt.Errorf("%s 已存在且内容不同，确认后加 --force 覆盖", path)
+			return false, fmt.Errorf("%s already exists with different content; use --force to replace it", path)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -103,4 +103,9 @@ func InstallPlist(path, content string, force bool) (changed bool, err error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// InstallPlist is InstallFile, kept for the launchd wording.
+func InstallPlist(path, content string, force bool) (bool, error) {
+	return InstallFile(path, content, force)
 }

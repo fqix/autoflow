@@ -36,6 +36,12 @@ type Runner struct {
 	Now     func() time.Time // clock for expires_in; nil means time.Now
 	Stdin   *os.File         // terminal handed to the user on handoff; nil disables handoff
 
+	// Proxy steps (autoflow proxy): the stream ssh gives a ProxyCommand. ProxyOut nil means
+	// proxy steps are refused. OnProxyConnect is called once the stream is up.
+	ProxyIn        *os.File
+	ProxyOut       io.Writer
+	OnProxyConnect func()
+
 	// ensureMu runs each ensure target (flow + params) at most once at a time. In parallel batches,
 	// when many targets ensure the same login flow, only the first runs it; the rest wait and then skip on its check.
 	ensureMu *keyedMutex
@@ -48,7 +54,7 @@ type Outcome struct {
 }
 
 // ErrUsage marks invalid parameters or configuration.
-var ErrUsage = errors.New("用法错误")
+var ErrUsage = errors.New("usage error")
 
 const (
 	defaultCheckTimeout = 30 * time.Second
@@ -102,10 +108,10 @@ type State struct {
 func (r *Runner) Inspect(ctx context.Context, name string, params map[string]string) (State, error) {
 	f, ok := r.Cfg.Flows[name]
 	if !ok {
-		return State{}, fmt.Errorf("%w: flow %q 不存在", ErrUsage, name)
+		return State{}, fmt.Errorf("%w: flow %q does not exist", ErrUsage, name)
 	}
 	if f.Check == nil {
-		return State{}, fmt.Errorf("%w: flow %q 没有 check", ErrUsage, name)
+		return State{}, fmt.Errorf("%w: flow %q has no check", ErrUsage, name)
 	}
 	p, err := resolveParams(r.Cfg, f, params)
 	if err != nil {
@@ -135,10 +141,10 @@ func (r *Runner) Inspect(ctx context.Context, name string, params map[string]str
 func (r *Runner) Check(ctx context.Context, name string, params map[string]string) (bool, string, error) {
 	f, ok := r.Cfg.Flows[name]
 	if !ok {
-		return false, "", fmt.Errorf("%w: flow %q 不存在", ErrUsage, name)
+		return false, "", fmt.Errorf("%w: flow %q does not exist", ErrUsage, name)
 	}
 	if f.Check == nil {
-		return false, "", fmt.Errorf("%w: flow %q 没有 check", ErrUsage, name)
+		return false, "", fmt.Errorf("%w: flow %q has no check", ErrUsage, name)
 	}
 	p, err := resolveParams(r.Cfg, f, params)
 	if err != nil {
@@ -159,12 +165,12 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	depth := len(stack)
 	for _, s := range stack {
 		if s == name {
-			return Outcome{}, fmt.Errorf("%w: ensure 循环: %s -> %s", ErrUsage, strings.Join(stack, " -> "), name)
+			return Outcome{}, fmt.Errorf("%w: ensure cycle: %s -> %s", ErrUsage, strings.Join(stack, " -> "), name)
 		}
 	}
 	f, ok := r.Cfg.Flows[name]
 	if !ok {
-		return Outcome{}, fmt.Errorf("%w: flow %q 不存在（autoflow list 查看）", ErrUsage, name)
+		return Outcome{}, fmt.Errorf("%w: flow %q does not exist (see autoflow list)", ErrUsage, name)
 	}
 	params, err := resolveParams(r.Cfg, f, given)
 	if err != nil {
@@ -192,7 +198,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 		if err != nil {
 			return Outcome{}, err
 		}
-		r.logf(depth, "🔒 guard ssh_direct %s → %s 直连", target, addr)
+		r.logf(depth, "🔒 guard ssh_direct %s -> %s is a direct connection", target, addr)
 	}
 
 	if f.Check != nil && !force {
@@ -201,10 +207,10 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			return Outcome{}, err
 		}
 		if okNow {
-			r.logf(depth, "✅ 已满足，跳过（%s）", why)
+			r.logf(depth, "✅ already satisfied, skipping (%s)", why)
 			return Outcome{Skipped: true, Reason: why}, nil
 		}
-		r.logf(depth, "⏳ 未满足（%s），开始执行", why)
+		r.logf(depth, "⏳ not satisfied (%s), running", why)
 	}
 
 	if r.DryRun && len(f.OnFail) > 0 {
@@ -212,7 +218,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 		for i, s := range f.OnFail {
 			names[i] = stepName(s, data)
 		}
-		r.logf(depth, "📝 失败时会执行 on_fail：%s", strings.Join(names, "；"))
+		r.logf(depth, "📝 on failure, on_fail runs: %s", strings.Join(names, "; "))
 	}
 	total := len(f.Steps)
 	for i, s := range f.Steps {
@@ -221,13 +227,13 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			w, err := tmpl.Render(s.When, data)
 			if err != nil {
 				if r.DryRun {
-					r.logf(depth, "❓ %s（when 依赖运行时结果，dry-run 无法判断）", label)
+					r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
 					continue
 				}
 				return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
 			}
 			if !tmpl.Truthy(w) {
-				r.logf(depth, "⏩ %s（when 为假）", label)
+				r.logf(depth, "⏩ %s (when is false)", label)
 				continue
 			}
 		}
@@ -237,7 +243,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 		dur := time.Since(start).Round(100 * time.Millisecond)
 		if err != nil {
 			if s.IgnoreError && !errors.Is(err, ErrUsage) {
-				r.logf(depth, "🟡 %s  %s（失败已忽略：%v）", label, dur, err)
+				r.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
 			} else {
 				r.logf(depth, "❌ %s  %s", label, dur)
 				return r.failed(ctx, f, data, label, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}, stack, depth)
@@ -256,9 +262,9 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			return Outcome{}, err
 		}
 		if !okNow {
-			return r.failed(ctx, f, data, "check", fmt.Errorf("flow %s 执行完毕，但 check 仍未满足（%s）", name, why), stack, depth)
+			return r.failed(ctx, f, data, "check", fmt.Errorf("flow %s finished, but its check is still not satisfied (%s)", name, why), stack, depth)
 		}
-		r.logf(depth, "✅ check 通过（%s）", why)
+		r.logf(depth, "✅ check passed (%s)", why)
 		return Outcome{Reason: why}, nil
 	}
 	return Outcome{}, nil
@@ -275,18 +281,18 @@ func (r *Runner) failed(ctx context.Context, f *config.Flow, data tmpl.Data, lab
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onFailTimeout)
 	defer cancel()
 	data.Fail = map[string]string{"step": label, "error": firstLineErr(cause)}
-	r.logf(depth, "↩ 执行 on_fail（%d 步）", len(f.OnFail))
+	r.logf(depth, "↩ running on_fail (%d steps)", len(f.OnFail))
 	total := len(f.OnFail)
 	for i, s := range f.OnFail {
 		l := fmt.Sprintf("on_fail %d/%d › %s", i+1, total, stepName(s, data))
 		if s.When != "" {
 			w, err := tmpl.Render(s.When, data)
 			if err != nil {
-				r.logf(depth, "🟡 %s（when 渲染失败，跳过：%v）", l, err)
+				r.logf(depth, "🟡 %s (rendering when failed, skipping: %v)", l, err)
 				continue
 			}
 			if !tmpl.Truthy(w) {
-				r.logf(depth, "⏩ %s（when 为假）", l)
+				r.logf(depth, "⏩ %s (when is false)", l)
 				continue
 			}
 		}
@@ -295,7 +301,7 @@ func (r *Runner) failed(ctx context.Context, f *config.Flow, data tmpl.Data, lab
 		reg, err := r.step(cctx, s, data, stack, f.Name, depth)
 		dur := time.Since(start).Round(100 * time.Millisecond)
 		if err != nil {
-			r.logf(depth, "🟡 %s  %s（清理失败，继续：%v）", l, dur, err)
+			r.logf(depth, "🟡 %s  %s (cleanup failed, continuing: %v)", l, dur, err)
 		} else {
 			r.logf(depth, "✅ %s  %s", l, dur)
 		}
@@ -317,7 +323,7 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 	var lastErr error
 	for a := 1; a <= attempts; a++ {
 		if a > 1 {
-			r.logf(depth+1, "🔁 第 %d/%d 次尝试（%v 后）：上次失败：%v", a, attempts, delay, lastErr)
+			r.logf(depth+1, "🔁 attempt %d/%d (after %v); last failure: %v", a, attempts, delay, lastErr)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -335,7 +341,7 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		if errors.Is(err, ErrUsage) || errors.Is(err, term.ErrRepeated) || errors.Is(err, term.ErrFail) ||
 			errors.As(err, &ns) || ctx.Err() != nil {
 			if errors.As(err, &ns) && a < attempts {
-				r.logf(depth+1, "⏩ 已发送过秘密，不再重试（防止锁号）")
+				r.logf(depth+1, "⏩ a secret was already sent; not retrying (avoids account lockout)")
 			}
 			return reg, err
 		}
@@ -371,7 +377,7 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		}
 		target := r.Cfg.Flows[s.Ensure.Flow]
 		if target == nil || target.Check == nil {
-			return nil, fmt.Errorf("%w: ensure 的目标 flow %q 不存在或没有 check", ErrUsage, s.Ensure.Flow)
+			return nil, fmt.Errorf("%w: ensure target flow %q does not exist or has no check", ErrUsage, s.Ensure.Flow)
 		}
 		// The same ensure target runs serially: later callers wait, re-check, and usually skip.
 		unlock := r.locks().lock(s.Ensure.Flow + "\x00" + formatParams(params))
@@ -379,7 +385,7 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		_, err := r.run(ctx, s.Ensure.Flow, params, append(append([]string{}, stack...), self), false)
 		return nil, err
 	default:
-		return nil, fmt.Errorf("%w: step 类型无效", ErrUsage)
+		return nil, fmt.Errorf("%w: invalid step type", ErrUsage)
 	}
 }
 
@@ -412,9 +418,9 @@ func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step,
 	}
 	raw := out.Bytes()
 	defer secret.Wipe(raw)
-	r.logf(depth+1, "（sensitive：输出已隐藏）")
+	r.logf(depth+1, "(sensitive: output hidden)")
 	if ctx.Err() == context.DeadlineExceeded {
-		return reg, fmt.Errorf("%w（%s）", term.ErrTimeout, s.Timeout.D())
+		return reg, fmt.Errorf("%w (%s)", term.ErrTimeout, s.Timeout.D())
 	}
 	if err != nil {
 		// Show the first stderr line for diagnosis, with any stdout value masked.
@@ -423,13 +429,13 @@ func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step,
 			hint = bytes.ReplaceAll(hint, v, []byte(term.Mask))
 		}
 		if line := firstLine(hint); line != "" {
-			return reg, fmt.Errorf("命令失败（rc=%d）: %w；stderr: %s", reg.Rc, err, line)
+			return reg, fmt.Errorf("command failed (rc=%d): %w; stderr: %s", reg.Rc, err, line)
 		}
-		return reg, fmt.Errorf("命令失败（rc=%d）: %w", reg.Rc, err)
+		return reg, fmt.Errorf("command failed (rc=%d): %w", reg.Rc, err)
 	}
 	v := bytes.TrimRight(raw, "\r\n")
 	if len(v) == 0 {
-		return reg, fmt.Errorf("sensitive 命令没有输出")
+		return reg, fmt.Errorf("sensitive command produced no output")
 	}
 	if old, ok := data.Secret[s.Register]; ok {
 		secret.Wipe(old)
@@ -455,10 +461,10 @@ func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duratio
 		reg.Rc = cmd.ProcessState.ExitCode()
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return reg, fmt.Errorf("%w（%s）", term.ErrTimeout, timeout)
+		return reg, fmt.Errorf("%w (%s)", term.ErrTimeout, timeout)
 	}
 	if err != nil {
-		return reg, fmt.Errorf("命令失败（rc=%d）: %w", reg.Rc, err)
+		return reg, fmt.Errorf("command failed (rc=%d): %w", reg.Rc, err)
 	}
 	return reg, nil
 }
@@ -472,25 +478,31 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 	if r.DryRun {
 		r.logf(depth+1, "dry-run: [pty] %s", strings.Join(argv, " "))
 		if in.Handoff {
-			r.logf(depth+1, "  登录完成后交还终端（handoff）")
+			r.logf(depth+1, "  hand the terminal back after login (handoff)")
+		}
+		if in.Proxy {
+			r.logf(depth+1, "  pass stdin / stdout through as the ssh ProxyCommand stream (proxy)")
 		}
 		for _, a := range in.Answers {
 			what := "secret " + a.Send
 			switch {
 			case a.Text != "":
-				what = fmt.Sprintf("文本 %q", a.Text)
+				what = fmt.Sprintf("text %q", a.Text)
 			case a.SendReg != "":
 				what = "register " + a.SendReg
 			}
-			r.logf(depth+1, "  遇到 /%s/ → 发送 %s（最多 %d 次）", a.Expect, what, a.MaxTimes())
+			r.logf(depth+1, "  on /%s/ -> send %s (at most %d times)", a.Expect, what, a.MaxTimes())
 		}
 		return nil, nil
+	}
+	if in.Proxy && r.ProxyOut == nil {
+		return nil, fmt.Errorf("%w: this step is an ssh ProxyCommand (proxy: true); use it from ~/.ssh/config as `ProxyCommand autoflow proxy <flow> ...`", ErrUsage)
 	}
 	answers := make([]term.Answer, 0, len(in.Answers))
 	for _, a := range in.Answers {
 		re, err := regexp.Compile(a.Expect)
 		if err != nil {
-			return nil, fmt.Errorf("%w: expect 正则无效: %w", ErrUsage, err)
+			return nil, fmt.Errorf("%w: invalid expect regexp: %w", ErrUsage, err)
 		}
 		ta := term.Answer{Re: re, Max: a.MaxTimes()}
 		switch {
@@ -508,11 +520,11 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 				if reg, ok := data.Reg[name]; ok && !reg.Sensitive {
 					return []byte(reg.Out), nil
 				}
-				return nil, fmt.Errorf("register %q 尚未产生值（前面的 step 没有执行或失败）", name)
+				return nil, fmt.Errorf("register %q has no value yet (an earlier step did not run or failed)", name)
 			}
 		default:
 			text := a.Text
-			ta.Label = fmt.Sprintf("文本 %q", text)
+			ta.Label = fmt.Sprintf("text %q", text)
 			ta.Value = func(context.Context) ([]byte, error) { return []byte(text), nil }
 		}
 		answers = append(answers, ta)
@@ -522,7 +534,7 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 		for _, s := range list {
 			re, err := regexp.Compile(s)
 			if err != nil {
-				return nil, fmt.Errorf("%w: 正则无效 %q: %w", ErrUsage, s, err)
+				return nil, fmt.Errorf("%w: invalid regexp %q: %w", ErrUsage, s, err)
 			}
 			out = append(out, re)
 		}
@@ -549,17 +561,24 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 		Out:     out,
 		Handoff: in.Handoff,
 		Stdin:   r.Stdin,
-		Log:     func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
+		// Proxy mode; ProxyOut stays a nil interface unless the step is a proxy step.
+		ProxyIn:   proxyIn(in.Proxy, r.ProxyIn),
+		ProxyOut:  proxyOut(in.Proxy, r.ProxyOut),
+		OnConnect: r.OnProxyConnect,
+		Log:       func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
 	})
 	reg := &tmpl.Reg{Out: strings.TrimRight(res.Tail, "\r\n"), Rc: res.ExitCode}
 	if err != nil {
 		if tail := lastLines(res.Tail, 8); tail != "" && !in.EchoEnabled() {
-			r.logf(depth+1, "最后的输出（已屏蔽秘密）:\n%s", tail)
+			r.logf(depth+1, "last output (secrets masked):\n%s", tail)
 		}
 		for i, n := range res.Answered {
 			if n > 0 && answers[i].Secret {
 				return reg, noRetry{err}
 			}
+		}
+		if in.Proxy {
+			return reg, noRetry{err} // the ssh stream may already be consumed
 		}
 		return reg, err
 	}
@@ -591,36 +610,36 @@ func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (
 	runErr := cmd.Run()
 	out := buf.Bytes()
 	if cctx.Err() == context.DeadlineExceeded {
-		return false, fmt.Sprintf("check 超时 %s", timeout), out, nil
+		return false, fmt.Sprintf("check timed out after %s", timeout), out, nil
 	}
 	if runErr != nil {
 		var ee *exec.ExitError
 		if !errors.As(runErr, &ee) {
-			return false, "", nil, fmt.Errorf("check 无法执行: %w", runErr)
+			return false, "", nil, fmt.Errorf("check cannot run: %w", runErr)
 		}
-		return false, fmt.Sprintf("check 退出码 %d", ee.ExitCode()), out, nil
+		return false, fmt.Sprintf("check exit code %d", ee.ExitCode()), out, nil
 	}
 	if c.NotOK != "" {
 		re, err := regexp.Compile(c.NotOK)
 		if err != nil {
-			return false, "", nil, fmt.Errorf("%w: check.not_ok 正则无效: %w", ErrUsage, err)
+			return false, "", nil, fmt.Errorf("%w: invalid check.not_ok regexp: %w", ErrUsage, err)
 		}
 		if m := re.Find(out); m != nil {
-			return false, fmt.Sprintf("命中 not_ok：%s", firstLine(m)), out, nil
+			return false, fmt.Sprintf("matched not_ok: %s", firstLine(m)), out, nil
 		}
 	}
 	if c.OK != "" {
 		re, err := regexp.Compile(c.OK)
 		if err != nil {
-			return false, "", nil, fmt.Errorf("%w: check.ok 正则无效: %w", ErrUsage, err)
+			return false, "", nil, fmt.Errorf("%w: invalid check.ok regexp: %w", ErrUsage, err)
 		}
 		m := re.Find(out)
 		if m == nil {
-			return false, "未命中 ok", out, nil
+			return false, "ok did not match", out, nil
 		}
 		return true, firstLine(m), out, nil
 	}
-	return true, "check 退出码 0", out, nil
+	return true, "check exit code 0", out, nil
 }
 
 // resolveParams applies defaults and validates: undeclared, missing required and disallowed values are errors.
@@ -629,10 +648,10 @@ func resolveParams(cfg *config.Config, f *config.Flow, given map[string]string) 
 	for k, v := range given {
 		p, ok := f.Params[k]
 		if !ok {
-			return nil, fmt.Errorf("%w: flow %s 没有参数 %q", ErrUsage, f.Name, k)
+			return nil, fmt.Errorf("%w: flow %s has no parameter %q", ErrUsage, f.Name, k)
 		}
 		if allowed := cfg.Allowed(p); p.Restricted() && !slices.Contains(allowed, v) {
-			return nil, fmt.Errorf("%w: flow %s 参数 %s=%q 不在允许列表 %v 中", ErrUsage, f.Name, k, v, allowed)
+			return nil, fmt.Errorf("%w: flow %s: parameter %s=%q is not one of %v", ErrUsage, f.Name, k, v, allowed)
 		}
 		out[k] = v
 	}
@@ -644,7 +663,7 @@ func resolveParams(cfg *config.Config, f *config.Flow, given map[string]string) 
 		case p.Default != "":
 			out[k] = p.Default
 		case p.Required:
-			return nil, fmt.Errorf("%w: flow %s 缺少必填参数 %s（-p %s=...）", ErrUsage, f.Name, k, k)
+			return nil, fmt.Errorf("%w: flow %s: missing required parameter %s (-p %s=...)", ErrUsage, f.Name, k, k)
 		case len(cfg.Allowed(p)) == 1:
 			out[k] = cfg.Allowed(p)[0]
 		default:
@@ -789,4 +808,18 @@ func (k *keyedMutex) lock(key string) (unlock func()) {
 	k.mu.Unlock()
 	l.Lock()
 	return l.Unlock
+}
+
+func proxyIn(on bool, f *os.File) *os.File {
+	if on {
+		return f
+	}
+	return nil
+}
+
+func proxyOut(on bool, w io.Writer) io.Writer {
+	if on {
+		return w
+	}
+	return nil
 }

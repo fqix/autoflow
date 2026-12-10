@@ -55,7 +55,7 @@ func TestTOTPSeedNormalization(t *testing.T) {
 		t.Fatalf("got %s err %v, want %s", got, err, want)
 	}
 	if _, err := TOTP([]byte("not base32 !!"), time.Now(), 30, 6, ""); err == nil || strings.Contains(err.Error(), "!!") {
-		t.Fatalf("无效种子应报错且不回显种子: %v", err)
+		t.Fatalf("an invalid seed should fail without echoing it: %v", err)
 	}
 }
 
@@ -67,6 +67,7 @@ type call struct {
 func fakeResolver(secrets map[string]config.Secret, outputs map[string]string) (*Resolver, *[]call) {
 	var calls []call
 	r := &Resolver{
+		GOOS:    "darwin", // these fakes emulate security(1)
 		Secrets: secrets,
 		Now:     func() time.Time { return time.Unix(59, 0) },
 		Getenv: func(k string) string {
@@ -117,7 +118,7 @@ func TestResolveSources(t *testing.T) {
 		if c.argv[0] == "cotp" {
 			joined := strings.Join(c.argv, " ")
 			if strings.Contains(joined, "master-pw") || strings.Contains(joined, "env-value") {
-				t.Fatalf("主密码出现在 argv: %v", c.argv)
+				t.Fatalf("the master password appeared in argv: %v", c.argv)
 			}
 			if c.stdin != "master-pw\n" && c.stdin != "env-value\n" {
 				t.Fatalf("cotp stdin = %q", c.stdin)
@@ -125,10 +126,10 @@ func TestResolveSources(t *testing.T) {
 		}
 	}
 	if _, err := r.Resolve(context.Background(), "missing"); err == nil {
-		t.Fatal("未设置的环境变量应报错")
+		t.Fatal("an unset environment variable should fail")
 	}
 	if _, err := r.Resolve(context.Background(), "nope"); err == nil {
-		t.Fatal("未定义的 secret 应报错")
+		t.Fatal("an undefined secret should fail")
 	}
 }
 
@@ -140,18 +141,21 @@ func TestCotpNonDigitOutputRejected(t *testing.T) {
 	})
 	_, err := r.Resolve(context.Background(), "otp")
 	if err == nil || strings.Contains(err.Error(), "SECRETVALUE") {
-		t.Fatalf("非数字输出应报错且不回显: %v", err)
+		t.Fatalf("non-numeric output should fail without echoing it: %v", err)
 	}
 }
 
 func TestExecRunnerErrorOmitsStdout(t *testing.T) {
 	_, err := ExecRunner(context.Background(), nil, "/bin/sh", "-c", "echo TOPSECRET; echo oops >&2; exit 3")
 	if err == nil || strings.Contains(err.Error(), "TOPSECRET") || !strings.Contains(err.Error(), "oops") {
-		t.Fatalf("错误应只带 stderr: %v", err)
+		t.Fatalf("the error should carry only stderr: %v", err)
+	}
+	if exitCode(err) != 3 {
+		t.Fatalf("exit code: %d", exitCode(err))
 	}
 	out, err := ExecRunner(context.Background(), []byte("in"), "/bin/cat")
 	if err != nil || string(out) != "in" {
-		t.Fatalf("stdin 传递: %q %v", out, err)
+		t.Fatalf("stdin passing: %q %v", out, err)
 	}
 }
 
@@ -160,6 +164,7 @@ func TestOTPNotReusedSequentially(t *testing.T) {
 	var mu sync.Mutex
 	calls, sleeps := 0, 0
 	r := &Resolver{
+		GOOS:    "darwin", // these fakes emulate security(1)
 		Secrets: map[string]config.Secret{"otp": {Cotp: &config.CotpRef{Issuer: "X"}}, "pw": {Env: "TOKEN"}},
 		Now:     func() time.Time { return time.Unix(0, 0) },
 		Getenv:  func(string) string { return "same" },
@@ -184,7 +189,7 @@ func TestOTPNotReusedSequentially(t *testing.T) {
 	x, _ := r.Resolve(context.Background(), "pw")
 	y, _ := r.Resolve(context.Background(), "pw")
 	if string(x) != "same" || string(y) != "same" {
-		t.Fatal("非 OTP 来源不应去重")
+		t.Fatal("non-OTP sources must not be deduplicated")
 	}
 }
 
@@ -194,6 +199,7 @@ func TestOTPConcurrentCallersGetDistinctCodes(t *testing.T) {
 	now := time.Unix(59, 0)
 	seed := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 	r := &Resolver{
+		GOOS:    "darwin", // these fakes emulate security(1)
 		Secrets: map[string]config.Secret{"seed": {Env: "SEED"}, "otp": {TOTP: &config.TOTPRef{Seed: "seed"}}},
 		Getenv:  func(string) string { return seed },
 		Now: func() time.Time {
@@ -225,7 +231,7 @@ func TestOTPConcurrentCallersGetDistinctCodes(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range got {
 		if seen[c] {
-			t.Fatalf("并发取到了重复的验证码: %v", got)
+			t.Fatalf("concurrent resolves got a duplicate code: %v", got)
 		}
 		seen[c] = true
 	}
@@ -234,6 +240,7 @@ func TestOTPConcurrentCallersGetDistinctCodes(t *testing.T) {
 func TestOTPGivesUpAfterMaxWait(t *testing.T) {
 	now := time.Unix(0, 0)
 	r := &Resolver{
+		GOOS:    "darwin", // these fakes emulate security(1)
 		Secrets: map[string]config.Secret{"otp": {Command: "x"}, "c": {Cotp: &config.CotpRef{Issuer: "X"}}},
 		Now:     func() time.Time { return now },
 		Sleep:   func(context.Context, time.Duration) error { now = now.Add(10 * time.Second); return nil },
@@ -247,7 +254,7 @@ func TestOTPGivesUpAfterMaxWait(t *testing.T) {
 	if _, err := r.Resolve(context.Background(), "c"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Resolve(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "等待新的验证码超时") {
-		t.Fatalf("一直相同时应在上限后报错: %v", err)
+	if _, err := r.Resolve(context.Background(), "c"); err == nil || !strings.Contains(err.Error(), "timed out waiting for a new code") {
+		t.Fatalf("should fail after the limit when the code never changes: %v", err)
 	}
 }

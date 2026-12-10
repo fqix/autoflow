@@ -45,6 +45,14 @@ type Options struct {
 	// timeout stop applying, and output is forwarded without stripping control sequences.
 	Handoff bool
 	Stdin   *os.File
+	// ProxyOut switches to proxy mode, for ssh ProxyCommand: the program's stdin is ProxyIn
+	// and its stdout is copied to ProxyOut unchanged, while its stderr and controlling
+	// terminal are the pty, so prompts read from /dev/tty are still answered. The first byte
+	// on stdout means the connection is up: answers, fail patterns and the timeout stop
+	// applying, OnConnect is called, and the program's later exit is not a failure.
+	ProxyIn   *os.File
+	ProxyOut  io.Writer
+	OnConnect func()
 }
 
 // Result is the outcome of a session.
@@ -57,12 +65,12 @@ type Result struct {
 
 // Session failure reasons, for use with errors.Is.
 var (
-	ErrRepeated   = errors.New("同一提示出现次数超过上限，已中止（防止反复输错导致锁号）")
-	ErrFail       = errors.New("输出命中 fail 规则，已中止")
-	ErrTimeout    = errors.New("超时，已中止")
-	ErrNoSuccess  = errors.New("进程已退出，但输出中没有出现 success 规则")
-	ErrExitStatus = errors.New("进程以非 0 状态退出")
-	ErrNoTTY      = errors.New("handoff 需要在交互式终端里运行（stdin 不是终端）")
+	ErrRepeated   = errors.New("the same prompt appeared too many times; aborted (avoids account lockout from repeated wrong answers)")
+	ErrFail       = errors.New("output matched a fail pattern; aborted")
+	ErrTimeout    = errors.New("timed out; aborted")
+	ErrNoSuccess  = errors.New("the process exited without the output matching success")
+	ErrExitStatus = errors.New("the process exited with a non-zero status")
+	ErrNoTTY      = errors.New("handoff needs an interactive terminal (stdin is not a terminal)")
 )
 
 const (
@@ -76,7 +84,7 @@ const (
 func Run(ctx context.Context, o Options) (Result, error) {
 	res := Result{Answered: make([]int, len(o.Answers)), ExitCode: -1}
 	if len(o.Argv) == 0 {
-		return res, errors.New("命令为空")
+		return res, errors.New("empty command")
 	}
 	if o.Timeout <= 0 {
 		o.Timeout = defaultTimeout
@@ -103,6 +111,9 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			restoreTerm()
 		}
 	}()
+	if o.Handoff && o.ProxyOut != nil {
+		return res, errors.New("handoff and proxy mode are mutually exclusive")
+	}
 	if o.Handoff && (o.Stdin == nil || !isTerminal(o.Stdin)) {
 		return res, ErrNoTTY
 	}
@@ -118,9 +129,16 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	} else {
 		cmd.Env = os.Environ()
 	}
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 160})
+	var connectedC <-chan struct{} // proxy mode: closed at the first byte on stdout
+	var ptmx *os.File
+	var err error
+	if o.ProxyOut != nil {
+		ptmx, connectedC, err = startProxy(cmd, o.ProxyIn, o.ProxyOut)
+	} else {
+		ptmx, err = pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 160})
+	}
 	if err != nil {
-		return res, fmt.Errorf("启动 %s: %w", o.Argv[0], err)
+		return res, fmt.Errorf("start %s: %w", o.Argv[0], err)
 	}
 	defer func() { _ = ptmx.Close() }()
 
@@ -171,10 +189,10 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		if !lines.atLineStart() {
 			_, _ = lines.Write([]byte("\n"))
 		}
-		logf("已登录，交还终端（handoff）；程序退出后结束")
+		logf("logged in; handing the terminal back (handoff) until the program exits")
 		restore, err := makeRaw(o.Stdin)
 		if err != nil {
-			return fmt.Errorf("切换终端 raw 模式: %w", err)
+			return fmt.Errorf("switch the terminal to raw mode: %w", err)
 		}
 		restoreTerm = restore
 		inheritSize(o.Stdin, ptmx)
@@ -200,6 +218,22 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		return nil
 	}
 
+	// connected switches proxy mode to passthrough once the stream is up.
+	connected := func() {
+		connectedC = nil
+		red.flush()
+		if !lines.atLineStart() {
+			_, _ = lines.Write([]byte("\n"))
+		}
+		logf("connected; passing the stream through (proxy)")
+		timer.Stop()
+		timeoutC = nil
+		handedOff = true // no more matching; the exit status is no longer ours to judge
+		if o.OnConnect != nil {
+			o.OnConnect()
+		}
+	}
+
 	// handle processes one chunk of output; a non-nil error aborts the session.
 	handle := func(chunk []byte) error {
 		red.Write(chunk)
@@ -213,7 +247,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		}
 		for _, re := range o.Fail {
 			if re.Match(window) {
-				return fmt.Errorf("%w（%s）", ErrFail, re)
+				return fmt.Errorf("%w (%s)", ErrFail, re)
 			}
 		}
 		for _, re := range o.Success {
@@ -249,11 +283,11 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				max = 1
 			}
 			if res.Answered[idx] > max {
-				return fmt.Errorf("%w：%q 第 %d 次出现", ErrRepeated, a.Re.String(), res.Answered[idx])
+				return fmt.Errorf("%w: %q appeared %d times", ErrRepeated, a.Re.String(), res.Answered[idx])
 			}
 			v, err := a.Value(ctx)
 			if err != nil {
-				return fmt.Errorf("取应答值 %s: %w", a.Label, err)
+				return fmt.Errorf("get the answer %s: %w", a.Label, err)
 			}
 			if a.Secret {
 				red.add(v)
@@ -264,7 +298,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			if o.Out != nil && !lines.atLineStart() {
 				_, _ = lines.Write([]byte("\n"))
 			}
-			logf("应答 %s（第 %d/%d 次）", a.Label, res.Answered[idx], max)
+			logf("answered %s (%d/%d)", a.Label, res.Answered[idx], max)
 			line := append(append(make([]byte, 0, len(v)+1), v...), '\r')
 			_, werr := ptmx.Write(line)
 			wipe(line)
@@ -272,7 +306,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				wipe(v)
 			}
 			if werr != nil {
-				return fmt.Errorf("写入应答: %w", werr)
+				return fmt.Errorf("write the answer: %w", werr)
 			}
 			window = window[loc[1]:]
 		}
@@ -281,9 +315,16 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	for {
 		select {
 		case <-ctx.Done():
+			if handedOff && o.ProxyOut != nil {
+				// ssh sends its ProxyCommand SIGHUP when the connection ends: a normal close.
+				res, _ = abort(nil)
+				return res, nil
+			}
 			return abort(ctx.Err())
 		case <-timeoutC:
-			return abort(fmt.Errorf("%w（%s）", ErrTimeout, o.Timeout))
+			return abort(fmt.Errorf("%w (%s)", ErrTimeout, o.Timeout))
+		case <-connectedC:
+			connected()
 		case chunk, ok := <-chunks:
 			if !ok {
 				chunks = nil // reader finished; wait for the process to exit
@@ -298,6 +339,13 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				}
 			}
 		case werr := <-waitCh:
+			if connectedC != nil {
+				select {
+				case <-connectedC: // data was passed before the exit was noticed
+					connected()
+				default:
+				}
+			}
 			// The process exited; a backgrounded child (e.g. ssh -f) may still hold the pty, so read for at most Drain.
 			drain := time.NewTimer(o.Drain)
 		drainLoop:
@@ -325,7 +373,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				return res, nil
 			}
 			if res.ExitCode != 0 {
-				return res, fmt.Errorf("%w（exit %d）", ErrExitStatus, res.ExitCode)
+				return res, fmt.Errorf("%w (exit %d)", ErrExitStatus, res.ExitCode)
 			}
 			if len(o.Success) > 0 && !res.SuccessSeen {
 				return res, ErrNoSuccess
@@ -412,4 +460,47 @@ func inheritSize(from, to *os.File) {
 		return
 	}
 	_ = pty.Setsize(to, ws)
+}
+
+// startProxy starts cmd for proxy mode: stdin is in (nil means /dev/null), stdout is copied
+// to out, and stderr is a new pty that also becomes the controlling terminal, so programs
+// that prompt on /dev/tty (ssh) talk to the pty while the data stream bypasses it. The
+// returned channel is closed at the first byte the program writes to stdout.
+func startProxy(cmd *exec.Cmd, in *os.File, out io.Writer) (*os.File, <-chan struct{}, error) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 40, Cols: 160})
+	fb := &firstByteWriter{w: out, ch: make(chan struct{})}
+	if in != nil {
+		cmd.Stdin = in
+	}
+	cmd.Stdout = fb
+	cmd.Stderr = tty
+	// Ctty is a descriptor number in the child: fd 2, the pty slave.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 2}
+	// Do not wait forever for a stdout pipe held open by a backgrounded grandchild.
+	cmd.WaitDelay = 2 * time.Second
+	err = cmd.Start()
+	_ = tty.Close()
+	if err != nil {
+		_ = ptmx.Close()
+		return nil, nil, err
+	}
+	return ptmx, fb.ch, nil
+}
+
+// firstByteWriter forwards writes and closes ch at the first non-empty one.
+type firstByteWriter struct {
+	w    io.Writer
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (f *firstByteWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		f.once.Do(func() { close(f.ch) })
+	}
+	return f.w.Write(p)
 }

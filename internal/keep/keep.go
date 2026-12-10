@@ -111,18 +111,18 @@ func (k *Keeper) logf(format string, a ...any) {
 // Lock takes the single-instance lock and returns its release function; it fails if another keep is running.
 func Lock(statePath string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
-		return nil, fmt.Errorf("创建状态目录: %w", err)
+		return nil, fmt.Errorf("create state directory: %w", err)
 	}
 	f, err := os.OpenFile(statePath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("打开锁文件: %w", err)
+		return nil, fmt.Errorf("open lock file: %w", err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("已有 autoflow keep 在运行（锁 %s.lock）", statePath)
+			return nil, fmt.Errorf("another autoflow keep is already running (lock %s.lock)", statePath)
 		}
-		return nil, fmt.Errorf("加锁: %w", err)
+		return nil, fmt.Errorf("lock: %w", err)
 	}
 	var once sync.Once // release may be called more than once
 	return func() {
@@ -155,7 +155,7 @@ func ReadState(path string) (*File, error) {
 	}
 	var f File
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("解析状态文件 %s: %w", path, err)
+		return nil, fmt.Errorf("parse state file %s: %w", path, err)
 	}
 	return &f, nil
 }
@@ -167,7 +167,7 @@ func (k *Keeper) Init(reset bool) error {
 		return err
 	}
 	if len(cfg.Keep) == 0 {
-		return errors.New("配置里没有 keep 条目，没有需要保持的会话")
+		return errors.New("the config has no keep entries, so there are no sessions to keep")
 	}
 	k.cfg = cfg
 	k.started = k.now()
@@ -181,7 +181,7 @@ func (k *Keeper) Init(reset bool) error {
 			k.resetAll()
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		k.logf("🟡 忽略无法读取的旧状态：%v", err)
+		k.logf("🟡 ignoring unreadable old state: %v", err)
 	}
 	k.sync()
 	return nil
@@ -209,7 +209,7 @@ func (k *Keeper) sync() {
 func (k *Keeper) reload() {
 	cfg, err := k.Load()
 	if err != nil {
-		k.logf("🟡 重新加载配置失败，继续使用上一份配置：%v", err)
+		k.logf("🟡 reloading the config failed; keeping the previous one: %v", err)
 		return
 	}
 	k.cfg = cfg
@@ -236,7 +236,7 @@ func (k *Keeper) Pass(ctx context.Context, all bool) time.Time {
 	k.reload()
 	if err := os.Remove(ResetMarker(k.StatePath)); err == nil {
 		k.resetAll()
-		k.logf("🔁 收到重置请求：已清除所有条目的停用状态和失败计数")
+		k.logf("🔁 reset requested: cleared disabled states and failure counts of all entries")
 	}
 	next := time.Time{}
 	for _, entry := range k.cfg.Keep {
@@ -253,7 +253,7 @@ func (k *Keeper) Pass(ctx context.Context, all bool) time.Time {
 		}
 	}
 	if err := k.save(); err != nil {
-		k.logf("🟡 写状态文件失败：%v", err)
+		k.logf("🟡 writing the state file failed: %v", err)
 	}
 	return next
 }
@@ -271,18 +271,18 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 		return // shutting down: the check was interrupted and cannot be trusted; leave state alone
 	}
 	if err != nil {
-		k.disable(st, "check 出错："+err.Error())
+		k.disable(st, "check error: "+err.Error())
 		return
 	}
 	need, why := false, ""
 	switch {
 	case !state.OK:
-		need, why = true, "会话无效（"+state.Reason+"）"
+		need, why = true, "session invalid ("+state.Reason+")"
 	case state.HasExpires && state.Expires.Sub(now) < e.RenewBefore.D():
-		need, why = true, fmt.Sprintf("剩余 %s，少于 renew_before %s", round(state.Expires.Sub(now)), e.RenewBefore.D())
+		need, why = true, fmt.Sprintf("%s left, less than renew_before %s", round(state.Expires.Sub(now)), e.RenewBefore.D())
 	}
 	if state.ExpiryErr != "" {
-		k.logf("🟡 [%s] 无法解析到期时间：%s", e.ID(), state.ExpiryErr)
+		k.logf("🟡 [%s] cannot parse the expiry time: %s", e.ID(), state.ExpiryErr)
 	}
 	if state.HasExpires {
 		st.Expires = state.Expires
@@ -296,20 +296,20 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 		return
 	}
 	if !st.LastRenew.IsZero() && now.Sub(st.LastRenew) < e.MinRenewGap.D() {
-		st.Status, st.Reason = StatusWaiting, why+"；距上次续期不足 min_renew_gap，暂不续期"
+		st.Status, st.Reason = StatusWaiting, why+"; less than min_renew_gap since the last renewal, not renewing yet"
 		st.NextCheck = st.LastRenew.Add(e.MinRenewGap.D())
 		k.logf("⏩ [%s] %s", e.ID(), st.Reason)
 		return
 	}
 
-	k.logf("🔁 [%s] 续期：%s", e.ID(), why)
+	k.logf("🔁 [%s] renewing: %s", e.ID(), why)
 	r.Force = state.OK // still valid but near expiry: the check would pass, so force the run
 	_, err = r.RunOutcome(ctx, e.Flow, e.Params)
 	now = k.now()
 	if ctx.Err() != nil {
 		// Renewal interrupted by shutdown: not a failure; check again right after the next start.
 		st.NextCheck = time.Time{}
-		k.logf("⏩ [%s] 续期被退出信号中断，不计入失败", e.ID())
+		k.logf("⏩ [%s] renewal interrupted by a shutdown signal; not counted as a failure", e.ID())
 		return
 	}
 	if err != nil {
@@ -318,13 +318,13 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 		code := flow.ExitCode(err)
 		switch {
 		case code == flow.ExitRepeated || code == flow.ExitFail || code == flow.ExitUsage:
-			k.disable(st, fmt.Sprintf("续期失败（退出码 %d，凭据或配置问题，自动重试可能导致锁号）：%s", code, st.LastError))
+			k.disable(st, fmt.Sprintf("renewal failed (exit code %d: a credential or config problem; retrying automatically could lock the account): %s", code, st.LastError))
 		case st.Failures >= e.MaxFailures:
-			k.disable(st, fmt.Sprintf("连续失败 %d 次：%s", st.Failures, st.LastError))
+			k.disable(st, fmt.Sprintf("%d failures in a row: %s", st.Failures, st.LastError))
 		default:
 			backoff := min(time.Minute<<(st.Failures-1), maxBackoff, e.Interval.D())
-			st.Status, st.Reason, st.NextCheck = StatusFailed, "续期失败，"+round(backoff).String()+" 后重试", now.Add(backoff)
-			k.logf("❌ [%s] %s：%s", e.ID(), st.Reason, st.LastError)
+			st.Status, st.Reason, st.NextCheck = StatusFailed, "renewal failed, retrying in "+round(backoff).String(), now.Add(backoff)
+			k.logf("❌ [%s] %s: %s", e.ID(), st.Reason, st.LastError)
 		}
 		return
 	}
@@ -337,7 +337,7 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 	// renewing on schedule would only log in every min_renew_gap and burn OTPs, so treat it as a failure.
 	if state.OK && state.HasExpires && err == nil && after.HasExpires && !after.Expires.After(state.Expires) {
 		st.Failures++
-		st.LastError = fmt.Sprintf("续期后到期时间没有延长（仍为 %s），renew_before %s 可能大于服务端允许的最长有效期",
+		st.LastError = fmt.Sprintf("the expiry did not move after renewal (still %s); renew_before %s may exceed the longest validity the server allows",
 			after.Expires.Format("2006-01-02 15:04:05"), e.RenewBefore.D())
 		if st.Failures >= e.MaxFailures {
 			k.disable(st, st.LastError)
@@ -345,16 +345,16 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 		}
 		st.Status, st.Reason = StatusFailed, st.LastError
 		st.NextCheck = now.Add(e.MinRenewGap.D())
-		k.logf("🟡 [%s] %s；%s 后再试（连续 %d/%d 次）", e.ID(), st.LastError, e.MinRenewGap.D(), st.Failures, e.MaxFailures)
+		k.logf("🟡 [%s] %s; retrying in %s (%d/%d failures in a row)", e.ID(), st.LastError, e.MinRenewGap.D(), st.Failures, e.MaxFailures)
 		return
 	}
 	st.Failures, st.LastError = 0, ""
 	st.Status, st.Reason = StatusRenewed, why
 	st.NextCheck = k.nextAfterOK(e, after, now)
 	if !st.Expires.IsZero() {
-		k.logf("✅ [%s] 已续期，有效期到 %s", e.ID(), st.Expires.Format("2006-01-02 15:04:05"))
+		k.logf("✅ [%s] renewed, valid until %s", e.ID(), st.Expires.Format("2006-01-02 15:04:05"))
 	} else {
-		k.logf("✅ [%s] 已续期", e.ID())
+		k.logf("✅ [%s] renewed", e.ID())
 	}
 }
 
@@ -372,7 +372,7 @@ func (k *Keeper) nextAfterOK(e config.KeepEntry, s flow.State, now time.Time) ti
 func (k *Keeper) disable(st *EntryState, reason string) {
 	st.Status, st.DisabledReason, st.Reason = StatusDisabled, reason, reason
 	st.NextCheck = time.Time{}
-	k.logf("🛑 [%s] 已停用：%s。处理后运行 autoflow keep --reset", st.ID, reason)
+	k.logf("🛑 [%s] disabled: %s. Fix it, then run autoflow keep --reset", st.ID, reason)
 }
 
 func (k *Keeper) save() error {
@@ -405,11 +405,11 @@ func (k *Keeper) save() error {
 
 // Loop runs until ctx is cancelled.
 func (k *Keeper) Loop(ctx context.Context) error {
-	k.logf("▶ autoflow keep 启动：%d 个条目，状态文件 %s", len(k.cfg.Keep), k.StatePath)
+	k.logf("▶ autoflow keep started: %d entries, state file %s", len(k.cfg.Keep), k.StatePath)
 	for {
 		next := k.Pass(ctx, false)
 		if ctx.Err() != nil {
-			k.logf("🛑 收到退出信号")
+			k.logf("🛑 shutdown signal received")
 			return nil
 		}
 		wait := time.Minute // wake up periodically even when all entries are disabled, to pick up config edits
@@ -423,7 +423,7 @@ func (k *Keeper) Loop(ctx context.Context) error {
 			sleep = sleepCtx
 		}
 		if err := sleep(ctx, wait); err != nil {
-			k.logf("🛑 收到退出信号")
+			k.logf("🛑 shutdown signal received")
 			return nil
 		}
 	}

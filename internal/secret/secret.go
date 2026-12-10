@@ -31,6 +31,10 @@ type Resolver struct {
 	Now     func() time.Time
 	Getenv  func(string) string
 	Sleep   func(context.Context, time.Duration) error
+	GOOS    string // platform secret store to use; defaults to runtime.GOOS
+	// Ledger, if set, extends OTP replay protection across processes (see OTPLedger).
+	// A ledger that cannot be read or written is skipped, leaving the in-process guard.
+	Ledger *OTPLedger
 
 	// OTP replay protection: each OTP secret is resolved serially and never returns the previous code again.
 	// Servers such as Teleport reject a reused code when parallel batch logins share one account.
@@ -81,15 +85,22 @@ func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 		h := sha256.Sum256(v)
 		r.otpMu.Lock()
 		last, seen := r.lastOTP[id]
-		if !seen || last != h {
+		r.otpMu.Unlock()
+		fresh := !seen || last != h
+		if fresh && r.Ledger != nil {
+			if ok, err := r.Ledger.Claim(ctx, id, v, r.Now()); err == nil {
+				fresh = ok
+			}
+		}
+		if fresh {
+			r.otpMu.Lock()
 			r.lastOTP[id] = h
 			r.otpMu.Unlock()
 			return v, nil
 		}
-		r.otpMu.Unlock()
 		Wipe(v)
 		if r.Now().After(deadline) {
-			return nil, fmt.Errorf("secret %q: 等待新的验证码超时（%s 内一直与上次相同）", name, otpMaxWait)
+			return nil, fmt.Errorf("secret %q: timed out waiting for a new code (unchanged for %s)", name, otpMaxWait)
 		}
 		sleep := r.Sleep
 		if sleep == nil {
@@ -132,19 +143,19 @@ func (r *Resolver) lockOTP(name string) func() {
 
 func (r *Resolver) resolve(ctx context.Context, name string, depth int) ([]byte, error) {
 	if depth > maxDepth {
-		return nil, fmt.Errorf("secret %q: 引用层级过深", name)
+		return nil, fmt.Errorf("secret %q: references nested too deeply", name)
 	}
 	s, ok := r.Secrets[name]
 	if !ok {
-		return nil, fmt.Errorf("secret %q 未定义", name)
+		return nil, fmt.Errorf("secret %q is not defined", name)
 	}
 	v, err := r.fetch(ctx, name, s, depth)
 	if err != nil {
-		return nil, fmt.Errorf("secret %q（%s）: %w", name, s.Source(), err)
+		return nil, fmt.Errorf("secret %q (%s): %w", name, s.Source(), err)
 	}
 	if len(v) == 0 {
 		Wipe(v)
-		return nil, fmt.Errorf("secret %q（%s）: 取到的值为空", name, s.Source())
+		return nil, fmt.Errorf("secret %q (%s): the value is empty", name, s.Source())
 	}
 	return v, nil
 }
@@ -162,7 +173,7 @@ func (r *Resolver) fetch(ctx context.Context, name string, s config.Secret, dept
 			master, err = r.keychain(ctx, DefaultCotpMasterService, "")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("取 cotp 主密码: %w", err)
+			return nil, fmt.Errorf("get the cotp master password: %w", err)
 		}
 		defer Wipe(master)
 		stdin := append(append([]byte{}, master...), '\n')
@@ -178,18 +189,18 @@ func (r *Resolver) fetch(ctx context.Context, name string, s config.Secret, dept
 		code := trimEOL(out)
 		if !isDigits(code) {
 			Wipe(out)
-			return nil, errors.New("cotp 输出不是纯数字验证码（issuer / label 是否匹配到唯一账号？）")
+			return nil, errors.New("cotp did not print a numeric code (do issuer / label match exactly one account?)")
 		}
 		return code, nil
 	case "totp":
 		seed, err := r.resolve(ctx, s.TOTP.Seed, depth+1)
 		if err != nil {
-			return nil, fmt.Errorf("取 TOTP 种子: %w", err)
+			return nil, fmt.Errorf("get the TOTP seed: %w", err)
 		}
 		defer Wipe(seed)
 		return TOTP(seed, r.Now(), s.TOTP.Period, s.TOTP.Digits, s.TOTP.Algorithm)
 	case "otp":
-		k, err := OTPStore{Run: r.Run, Keychain: s.OTP.Keychain}.Get(ctx, s.OTP.Name)
+		k, err := OTPStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.OTP.Keychain}.Get(ctx, s.OTP.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -204,28 +215,62 @@ func (r *Resolver) fetch(ctx context.Context, name string, s config.Secret, dept
 	case "env":
 		v := r.Getenv(s.Env)
 		if v == "" {
-			return nil, fmt.Errorf("环境变量 %s 未设置或为空", s.Env)
+			return nil, fmt.Errorf("environment variable %s is unset or empty", s.Env)
 		}
 		return []byte(v), nil
 	default:
-		return nil, errors.New("来源配置无效（应且只应有一种）")
+		return nil, errors.New("invalid source config (set exactly one)")
 	}
 }
 
 func (r *Resolver) keychain(ctx context.Context, service, account string) ([]byte, error) {
-	args := []string{"find-generic-password", "-s", service}
-	if account != "" {
-		args = append(args, "-a", account)
-	}
-	args = append(args, "-w")
-	out, err := r.Run(ctx, nil, "security", args...)
-	if err != nil {
-		return nil, fmt.Errorf("钥匙串 service=%s: %w", service, err)
-	}
-	return trimEOL(out), nil
+	return Keyring{Run: r.Run, GOOS: r.GOOS}.Get(ctx, service, account)
 }
 
-// ExecRunner is the real command runner. Errors carry at most 200 bytes of stderr and never stdout.
+// ExecError is returned by ExecRunner when a command fails. It carries at most 200 bytes of
+// stderr and never stdout (stdout may hold a secret).
+type ExecError struct {
+	Name   string
+	Code   int // exit code, -1 when the command did not run or was killed
+	Stderr string
+	Err    error
+}
+
+func (e *ExecError) Error() string {
+	if e.Stderr != "" {
+		return fmt.Sprintf("%s failed: %v: %s", e.Name, e.Err, e.Stderr)
+	}
+	return fmt.Sprintf("%s failed: %v", e.Name, e.Err)
+}
+
+func (e *ExecError) Unwrap() error { return e.Err }
+
+// exitCode returns the exit code of a failed ExecRunner call, or -1.
+func exitCode(err error) int {
+	var ee *ExecError
+	if errors.As(err, &ee) {
+		return ee.Code
+	}
+	return -1
+}
+
+// ExecStderr runs a command with stdout sent to /dev/null and returns its stderr. Errors
+// are *ExecError without the stderr text.
+func ExecStderr(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		return nil, &ExecError{Name: name, Code: code, Err: err}
+	}
+	return stderr.Bytes(), nil
+}
+
+// ExecRunner is the real command runner. Errors are *ExecError.
 func ExecRunner(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != nil {
@@ -240,10 +285,11 @@ func ExecRunner(ctx context.Context, stdin []byte, name string, args ...string) 
 		if len(msg) > 200 {
 			msg = msg[:200] + "…"
 		}
-		if msg != "" {
-			return nil, fmt.Errorf("%s 失败: %w: %s", name, err, msg)
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
 		}
-		return nil, fmt.Errorf("%s 失败: %w", name, err)
+		return nil, &ExecError{Name: name, Code: code, Stderr: msg, Err: err}
 	}
 	return stdout.Bytes(), nil
 }

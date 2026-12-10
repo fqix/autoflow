@@ -11,9 +11,10 @@ inventory:
   jms-all: [jms-dev, jms-test]
 
 secrets:
-  # macOS keychain: security add-generic-password -s teleport -a alice -w
+  # Stored with: security add-generic-password -s teleport -a alice -w   (macOS keychain)
+  #          or: secret-tool store --label teleport service teleport       (Linux Secret Service)
   teleport_pw: {keychain: {service: teleport}}
-  # OTP from cotp; the cotp master password comes from keychain service cotp-master unless master: <secret> is set.
+  # OTP from cotp; the cotp master password comes from secret store service cotp-master unless master: <secret> is set.
   # Without cotp: `autoflow otp import-cotp` (or `autoflow otp add teleport`), then use
   #   teleport_otp: {otp: {name: teleport}}
   teleport_otp: {cotp: {issuer: Teleport}}
@@ -89,7 +90,7 @@ flows:
       # quote turns template values into shell-safe literals
       - run: 'echo "$(date)" {{quote .params.host}} {{quote .fail.step}} {{quote .fail.error}} >> /tmp/node-gpus-failures.log'
 
-# Session keepalive (autoflow keep / launchd): only entries listed here are renewed in the background.
+# Session keepalive (autoflow keep / autoflow service): only entries listed here are renewed in the background.
 # Uncomment what you need.
 # Teleport: while the profile is still valid, tsh login does not authenticate again and the expiry
 # does not move, so do not rely on renew_before; keep logs in again once the session has expired

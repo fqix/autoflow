@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -37,40 +38,46 @@ const (
 
 const defaultParallel = 4
 
-const usage = `autoflow — 配置驱动的终端自动化
+const usage = `autoflow - config-driven terminal automation
 
-用法:
-  autoflow list                         列出 flow、参数和 inventory 分组
-  autoflow lint                         校验配置
-  autoflow check <flow> [-p k=v ...]    只执行 check：已满足退出 0，未满足退出 1
-  autoflow run <flow> [-p k=v ...]      执行 flow（check 已满足时跳过）
-        --dry-run                       只展示计划：执行 guard 和 check，不取秘密、不执行 step
-        --force                         忽略顶层 check，直接执行
-  autoflow secrets check [name ...]     逐个取秘密验证来源可用（只显示长度，不显示值）
-  autoflow otp add|list|code|rm|import-cotp            管理 OTP 账号（存入 macOS 钥匙串，替代 cotp）
+Usage:
+  autoflow list                         list flows, parameters and inventory groups
+  autoflow lint                         validate the config
+  autoflow check <flow> [-p k=v ...]    run only the check: exit 0 when satisfied, 1 otherwise
+  autoflow run <flow> [-p k=v ...]      run a flow (skipped when its check already passes)
+        --dry-run                       show the plan: runs guards and checks, fetches no secret, runs no step
+        --force                         ignore the top-level check
+  autoflow secrets check [name ...]     verify each secret source (prints lengths only, never values)
+  autoflow proxy <flow> [-p k=v ...] [-v]
+                                        run as an ssh ProxyCommand: answers the jump host's prompts,
+                                        then passes the stream through (flow's last step has proxy: true)
+  autoflow otp add|list|code|rm|import-cotp
+                                        manage OTP accounts in the OS secret store (replaces cotp)
   autoflow version
 
-会话保持（只处理配置里 keep 列出的条目）:
-  autoflow keep [--once] [--reset]      常驻：定期 check，失效或临近到期时自动续期
-        --once                          只跑一轮就退出
-        --reset                         清除停用状态和失败计数（处理完凭据问题后使用）
-  autoflow status [--json]              查看 keep 状态：是否在运行、每个条目的有效期和下次检查时间
-  autoflow launchd print|install|uninstall [--force]
-                                        生成 / 写入 / 删除 macOS LaunchAgent plist（不会调用 launchctl）
-        --state <路径>                  状态文件（默认 ~/.local/state/autoflow/keep.json）
+Session keepalive (only entries listed under keep in the config):
+  autoflow keep [--once] [--reset]      daemon: run checks on schedule, renew sessions that expired or are about to
+        --once                          run one pass and exit
+        --reset                         clear disabled states and failure counts (after fixing a credential problem)
+  autoflow status [--json]              keep status: running or not, expiry and next check of each entry
+  autoflow service print|install|uninstall [--force]
+                                        write / remove the background service: launchd LaunchAgent on macOS,
+                                        systemd user unit on Linux (never calls launchctl / systemctl)
+        --state <path>                  state file (default ~/.local/state/autoflow/keep.json)
 
-批量（run / check 均可用）:
-  --targets <列表>       逗号分隔；每项是 inventory 分组名（展开为成员）或单个目标值
-  --target-param <名字>  目标代入哪个参数；flow 只有一个参数时可省略
-  --parallel <N>         并发数，默认 4
-  --fail-fast            出现失败后不再启动新目标（已在执行的继续）
-  --json                 结果以 JSON 输出到 stdout（命令输出只进结果，不再转发）
+Batch (run and check):
+  --targets <list>       comma-separated; each item is an inventory group (expanded) or a single target
+  --target-param <name>  parameter that receives the target; optional when the flow has one parameter
+  --parallel <N>         concurrency, default 4
+  --fail-fast            start no new targets after a failure (running ones finish)
+  --json                 print results as JSON on stdout (command output goes only into the results)
 
-通用选项:
-  -c <路径>    配置文件或目录（默认 $AUTOFLOW_CONFIG，否则 ~/.config/autoflow）
+Common options:
+  -c <path>    config file or directory (default $AUTOFLOW_CONFIG, else ~/.config/autoflow)
 
-退出码: 0 成功 / 1 失败 / 2 用法或配置错误 / 3 提示重复超限 / 4 命中 fail 规则 / 124 超时
-批量时: 0 全部成功或已满足 / 1 有目标失败或未满足 / 2 用法错误（任何目标都不会执行）
+Exit codes: 0 success / 1 failure / 2 usage or config error / 3 prompt repeated too often /
+            4 fail pattern matched / 124 timeout
+Batch:      0 all succeeded or satisfied / 1 some target failed or unsatisfied / 2 usage error (nothing ran)
 `
 
 func main() {
@@ -83,10 +90,10 @@ func (p paramFlag) String() string { return "" }
 func (p paramFlag) Set(v string) error {
 	k, val, ok := strings.Cut(v, "=")
 	if !ok || k == "" {
-		return fmt.Errorf("参数格式应为 key=value: %q", v)
+		return fmt.Errorf("parameter must be key=value: %q", v)
 	}
 	if _, dup := p[k]; dup {
-		return fmt.Errorf("参数 %s 重复", k)
+		return fmt.Errorf("parameter %s given twice", k)
 	}
 	p[k] = val
 	return nil
@@ -114,6 +121,7 @@ type opts struct {
 	digits      int
 	period      int
 	cotpMaster  string
+	verbose     bool
 	args        []string
 }
 
@@ -123,27 +131,28 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
-	fs.StringVar(&o.config, "c", config.DefaultPath(), "配置文件或目录")
-	fs.Var(o.params, "p", "flow 参数 key=value，可重复")
-	fs.BoolVar(&o.dryRun, "dry-run", false, "只展示计划")
-	fs.BoolVar(&o.force, "force", false, "忽略顶层 check；launchd install 时覆盖已有 plist")
-	fs.StringVar(&o.targets, "targets", "", "批量目标：逗号分隔的分组名或目标值")
-	fs.StringVar(&o.targetParam, "target-param", "", "目标代入的参数名")
-	fs.IntVar(&o.parallel, "parallel", defaultParallel, "批量并发数")
-	fs.BoolVar(&o.failFast, "fail-fast", false, "出现失败后不再启动新目标")
-	fs.BoolVar(&o.json, "json", false, "以 JSON 输出")
-	fs.BoolVar(&o.once, "once", false, "keep 只跑一轮")
-	fs.BoolVar(&o.reset, "reset", false, "keep 清除停用状态")
-	fs.StringVar(&o.state, "state", keep.DefaultStatePath(), "keep 状态文件")
-	fs.StringVar(&o.keychain, "keychain", "", "otp：钥匙串文件（默认登录钥匙串）")
-	fs.BoolVar(&o.yes, "yes", false, "otp rm：确认删除")
-	fs.StringVar(&o.qr, "qr", "", "otp add：从二维码图片导入")
-	fs.StringVar(&o.issuer, "issuer", "", "otp add：裸密钥的 issuer；import-cotp：按 issuer 过滤（通配）")
-	fs.StringVar(&o.account, "account", "", "otp add：裸密钥的账号名")
-	fs.StringVar(&o.algorithm, "algorithm", "", "otp add：裸密钥的算法 SHA1/SHA256/SHA512")
-	fs.IntVar(&o.digits, "digits", 0, "otp add：裸密钥的位数")
-	fs.IntVar(&o.period, "period", 0, "otp add：裸密钥的周期（秒）")
-	fs.StringVar(&o.cotpMaster, "cotp-master", secret.DefaultCotpMasterService, "otp import-cotp：cotp 主密码的钥匙串 service")
+	fs.StringVar(&o.config, "c", config.DefaultPath(), "config file or directory")
+	fs.Var(o.params, "p", "flow parameter key=value (repeatable)")
+	fs.BoolVar(&o.dryRun, "dry-run", false, "show the plan only")
+	fs.BoolVar(&o.force, "force", false, "ignore the top-level check; with service install / otp add, replace an existing entry")
+	fs.StringVar(&o.targets, "targets", "", "batch targets: comma-separated groups or values")
+	fs.StringVar(&o.targetParam, "target-param", "", "parameter that receives each target")
+	fs.IntVar(&o.parallel, "parallel", defaultParallel, "batch concurrency")
+	fs.BoolVar(&o.failFast, "fail-fast", false, "start no new targets after a failure")
+	fs.BoolVar(&o.json, "json", false, "print JSON")
+	fs.BoolVar(&o.once, "once", false, "keep: run one pass and exit")
+	fs.BoolVar(&o.reset, "reset", false, "keep: clear disabled states")
+	fs.StringVar(&o.state, "state", keep.DefaultStatePath(), "keep state file")
+	fs.StringVar(&o.keychain, "keychain", "", "otp: macOS keychain file (default: login keychain)")
+	fs.BoolVar(&o.yes, "yes", false, "otp rm: confirm the deletion")
+	fs.StringVar(&o.qr, "qr", "", "otp add: import a QR code from an image path, clipboard or screen")
+	fs.StringVar(&o.issuer, "issuer", "", "otp add: issuer for a bare seed; import-cotp: filter by issuer (glob)")
+	fs.StringVar(&o.account, "account", "", "otp add: account name for a bare seed")
+	fs.StringVar(&o.algorithm, "algorithm", "", "otp add: algorithm for a bare seed (SHA1/SHA256/SHA512)")
+	fs.IntVar(&o.digits, "digits", 0, "otp add: digits for a bare seed")
+	fs.IntVar(&o.period, "period", 0, "otp add: period in seconds for a bare seed")
+	fs.StringVar(&o.cotpMaster, "cotp-master", secret.DefaultCotpMasterService, "otp import-cotp: secret store service holding the cotp master password")
+	fs.BoolVar(&o.verbose, "v", false, "proxy: print progress on stderr as it happens")
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err
@@ -183,12 +192,16 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	switch cmd {
 	case "status":
 		return cmdStatus(o, stdout, stderr)
-	case "launchd":
-		return cmdLaunchd(o, stdout, stderr)
+	case "service":
+		return cmdService(o, runtime.GOOS, stdout, stderr)
+	case "launchd": // macOS name kept as an alias
+		return cmdService(o, runtime.GOOS, stdout, stderr)
 	case "keep":
 		return cmdKeep(o, stdout, stderr)
 	case "otp":
 		return cmdOTP(o, stdout, stderr)
+	case "proxy":
+		return cmdProxy(o, os.Stdin, stdout, stderr)
 	}
 	cfg, err := config.Load(o.config)
 	if err != nil {
@@ -199,7 +212,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		for _, e := range errs {
 			fmt.Fprintln(stderr, "❌", e)
 		}
-		fmt.Fprintf(stderr, "📊 配置有 %d 个问题（%s）\n", len(errs), o.config)
+		fmt.Fprintf(stderr, "📊 %d config problem(s) in %s\n", len(errs), o.config)
 		return exitUsage
 	}
 
@@ -208,7 +221,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 
 	switch cmd {
 	case "lint":
-		fmt.Fprintf(stdout, "✅ 配置有效：%d 个 flow，%d 个 secret，%d 个 inventory 分组（%s）\n",
+		fmt.Fprintf(stdout, "✅ config is valid: %d flow(s), %d secret(s), %d inventory group(s) (%s)\n",
 			len(cfg.Flows), len(cfg.Secrets), len(cfg.Inventory), o.config)
 		return exitOK
 	case "list":
@@ -217,12 +230,12 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return cmdSecrets(ctx, cfg, o.args, stdout, stderr)
 	case "check", "run":
 		if len(o.args) != 1 {
-			fmt.Fprintf(stderr, "❌ 用法：autoflow %s <flow> [-p k=v ...]\n", cmd)
+			fmt.Fprintf(stderr, "❌ usage: autoflow %s <flow> [-p k=v ...]\n", cmd)
 			return exitUsage
 		}
 		r := &flow.Runner{
 			Cfg:     cfg,
-			Secrets: secret.NewResolver(cfg.Secrets),
+			Secrets: withLedger(secret.NewResolver(cfg.Secrets), o.state),
 			Exec:    secret.ExecRunner,
 			Stdout:  stdout,
 			Stderr:  stderr,
@@ -234,7 +247,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 			return cmdBatch(ctx, r, cfg, cmd == "check", o, stdout, stderr)
 		}
 		if o.json || o.failFast || o.targetParam != "" {
-			fmt.Fprintln(stderr, "❌ --json / --fail-fast / --target-param 只能和 --targets 一起用")
+			fmt.Fprintln(stderr, "❌ --json / --fail-fast / --target-param only work together with --targets")
 			return exitUsage
 		}
 		if cmd == "check" {
@@ -244,10 +257,10 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 				return flow.ExitCode(err)
 			}
 			if ok {
-				fmt.Fprintf(stdout, "✅ %s 已满足（%s）\n", o.args[0], why)
+				fmt.Fprintf(stdout, "✅ %s is satisfied (%s)\n", o.args[0], why)
 				return exitOK
 			}
-			fmt.Fprintf(stdout, "⏩ %s 未满足（%s）\n", o.args[0], why)
+			fmt.Fprintf(stdout, "⏩ %s is not satisfied (%s)\n", o.args[0], why)
 			return exitFailed
 		}
 		if err := r.Run(ctx, o.args[0], o.params); err != nil {
@@ -256,7 +269,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitOK
 	default:
-		fmt.Fprintf(stderr, "❌ 未知子命令 %q\n\n%s", cmd, usage)
+		fmt.Fprintf(stderr, "❌ unknown command %q\n\n%s", cmd, usage)
 		return exitUsage
 	}
 }
@@ -265,7 +278,7 @@ func cmdBatch(ctx context.Context, r *flow.Runner, cfg *config.Config, checkOnly
 	name := o.args[0]
 	f, ok := cfg.Flows[name]
 	if !ok {
-		fmt.Fprintf(stderr, "❌ flow %q 不存在（autoflow list 查看）\n", name)
+		fmt.Fprintf(stderr, "❌ flow %q does not exist (see autoflow list)\n", name)
 		return exitUsage
 	}
 	param, err := targetParam(f, o.targetParam)
@@ -279,7 +292,7 @@ func cmdBatch(ctx context.Context, r *flow.Runner, cfg *config.Config, checkOnly
 		return exitUsage
 	}
 	if o.parallel < 1 {
-		fmt.Fprintln(stderr, "❌ --parallel 必须 >= 1")
+		fmt.Fprintln(stderr, "❌ --parallel must be >= 1")
 		return exitUsage
 	}
 	res, err := r.Batch(ctx, flow.BatchOptions{
@@ -295,7 +308,7 @@ func cmdBatch(ctx context.Context, r *flow.Runner, cfg *config.Config, checkOnly
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(res); err != nil {
-			fmt.Fprintln(stderr, "❌ 输出 JSON:", err)
+			fmt.Fprintln(stderr, "❌ write JSON:", err)
 			return exitFailed
 		}
 	} else {
@@ -312,7 +325,7 @@ func cmdBatch(ctx context.Context, r *flow.Runner, cfg *config.Config, checkOnly
 func targetParam(f *config.Flow, explicit string) (string, error) {
 	if explicit != "" {
 		if _, ok := f.Params[explicit]; !ok {
-			return "", fmt.Errorf("flow %s 没有参数 %q", f.Name, explicit)
+			return "", fmt.Errorf("flow %s has no parameter %q", f.Name, explicit)
 		}
 		return explicit, nil
 	}
@@ -331,9 +344,9 @@ func targetParam(f *config.Flow, explicit string) (string, error) {
 		return fromInv[0], nil
 	}
 	if len(f.Params) == 0 {
-		return "", fmt.Errorf("flow %s 没有参数，无法批量执行", f.Name)
+		return "", fmt.Errorf("flow %s has no parameters, so it cannot run in batch", f.Name)
 	}
-	return "", fmt.Errorf("flow %s 有多个参数，请用 --target-param 指定目标代入哪一个", f.Name)
+	return "", fmt.Errorf("flow %s has several parameters; use --target-param to choose the one that receives targets", f.Name)
 }
 
 // expandTargets expands --targets: group names become their members, other items are literal values; duplicates are dropped, order is kept.
@@ -357,7 +370,7 @@ func expandTargets(cfg *config.Config, spec string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("--targets %q 展开后为空", spec)
+		return nil, fmt.Errorf("--targets %q expands to nothing", spec)
 	}
 	return out, nil
 }
@@ -367,7 +380,7 @@ func cmdList(cfg *config.Config, w io.Writer) int {
 		f := cfg.Flows[name]
 		check := ""
 		if f.Check != nil {
-			check = "  [有 check]"
+			check = "  [has check]"
 		}
 		fmt.Fprintf(w, "%-20s %s%s\n", name, f.Desc, check)
 		pnames := make([]string, 0, len(f.Params))
@@ -379,18 +392,18 @@ func cmdList(cfg *config.Config, w io.Writer) int {
 			p := f.Params[pn]
 			var attrs []string
 			if p.Required {
-				attrs = append(attrs, "必填")
+				attrs = append(attrs, "required")
 			}
 			if p.Default != "" {
-				attrs = append(attrs, "默认 "+p.Default)
+				attrs = append(attrs, "default "+p.Default)
 			}
 			if len(p.Allow) > 0 {
-				attrs = append(attrs, "可选 "+strings.Join(p.Allow, " | "))
+				attrs = append(attrs, "one of "+strings.Join(p.Allow, " | "))
 			}
 			if p.AllowFrom != "" {
-				attrs = append(attrs, "可选 inventory "+p.AllowFrom)
+				attrs = append(attrs, "from inventory "+p.AllowFrom)
 			}
-			fmt.Fprintf(w, "  -p %-16s %s %s\n", pn+"=", p.Desc, strings.Join(attrs, "，"))
+			fmt.Fprintf(w, "  -p %-16s %s %s\n", pn+"=", p.Desc, strings.Join(attrs, ", "))
 		}
 	}
 	if len(cfg.Inventory) > 0 {
@@ -404,7 +417,7 @@ func cmdList(cfg *config.Config, w io.Writer) int {
 
 func cmdSecrets(ctx context.Context, cfg *config.Config, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "check" {
-		fmt.Fprintln(stderr, "❌ 用法：autoflow secrets check [name ...]")
+		fmt.Fprintln(stderr, "❌ usage: autoflow secrets check [name ...]")
 		return exitUsage
 	}
 	names := args[1:]
@@ -419,7 +432,7 @@ func cmdSecrets(ctx context.Context, cfg *config.Config, args []string, stdout, 
 	for _, n := range names {
 		s, ok := cfg.Secrets[n]
 		if !ok {
-			fmt.Fprintf(stdout, "❌ %s  未定义\n", n)
+			fmt.Fprintf(stdout, "❌ %s  not defined\n", n)
 			failed++
 			continue
 		}
@@ -429,7 +442,7 @@ func cmdSecrets(ctx context.Context, cfg *config.Config, args []string, stdout, 
 			failed++
 			continue
 		}
-		fmt.Fprintf(stdout, "✅ %s  %s，长度 %d\n", n, s.Source(), len(v))
+		fmt.Fprintf(stdout, "✅ %s  %s, length %d\n", n, s.Source(), len(v))
 		secret.Wipe(v)
 	}
 	if failed > 0 {
@@ -449,14 +462,14 @@ func loadLinted(path string) (*config.Config, error) {
 		for i, e := range errs {
 			msgs[i] = e.Error()
 		}
-		return nil, fmt.Errorf("配置有 %d 个问题：%s", len(errs), strings.Join(msgs, "；"))
+		return nil, fmt.Errorf("%d config problem(s): %s", len(errs), strings.Join(msgs, "; "))
 	}
 	return cfg, nil
 }
 
 func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 	if len(o.args) > 0 {
-		fmt.Fprintln(stderr, "❌ 用法：autoflow keep [--once] [--reset]")
+		fmt.Fprintln(stderr, "❌ usage: autoflow keep [--once] [--reset]")
 		return exitUsage
 	}
 	unlock, err := keep.Lock(o.state)
@@ -468,12 +481,12 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 					fmt.Fprintln(stderr, "❌", err)
 					return exitFailed
 				}
-				fmt.Fprintln(stdout, "✅ 已通知运行中的 autoflow keep：下一轮（1 分钟内）清除停用状态和失败计数")
+				fmt.Fprintln(stdout, "✅ asked the running autoflow keep to clear disabled states and failure counts on its next pass (within a minute)")
 				return exitOK
 			}
 			if !o.once {
 				// Another instance is already running (e.g. under launchd): exit cleanly so KeepAlive does not keep relaunching us.
-				fmt.Fprintln(stderr, "⏩", err, "，本进程退出")
+				fmt.Fprintln(stderr, "⏩", err, "- exiting")
 				return exitOK
 			}
 		}
@@ -481,7 +494,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 		return exitFailed
 	}
 	defer unlock()
-	res := secret.NewResolver(nil) // shared across passes: OTP replay protection must survive config reloads
+	res := withLedger(secret.NewResolver(nil), o.state) // shared across passes: OTP replay protection must survive config reloads
 	k := &keep.Keeper{
 		ConfigPath: o.config,
 		StatePath:  o.state,
@@ -504,7 +517,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		// In daemon mode a bad config is not fatal (launchd would relaunch us in a loop): retry every minute and recover once it is fixed.
-		fmt.Fprintf(stderr, "%s 🟡 %v；1 分钟后重试\n", time.Now().Format("2006-01-02 15:04:05"), err)
+		fmt.Fprintf(stderr, "%s 🟡 %v; retrying in a minute\n", time.Now().Format("2006-01-02 15:04:05"), err)
 		select {
 		case <-ctx.Done():
 			return exitOK
@@ -526,7 +539,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 func cmdStatus(o *opts, stdout, stderr io.Writer) int {
 	st, err := keep.ReadState(o.state)
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(stderr, "⏩ 没有 keep 状态（%s 不存在）：还没运行过 autoflow keep\n", o.state)
+		fmt.Fprintf(stderr, "⏩ no keep state (%s does not exist): autoflow keep has not run yet\n", o.state)
 		return exitFailed
 	}
 	if err != nil {
@@ -546,13 +559,13 @@ func cmdStatus(o *opts, stdout, stderr io.Writer) int {
 	}
 	now := time.Now()
 	if running {
-		fmt.Fprintf(stdout, "✅ autoflow keep 运行中（pid %d），状态更新于 %s 前\n", st.PID, ago(now.Sub(st.Updated)))
+		fmt.Fprintf(stdout, "✅ autoflow keep is running (pid %d), state updated %s ago\n", st.PID, ago(now.Sub(st.Updated)))
 	} else {
-		fmt.Fprintf(stdout, "💤 autoflow keep 未运行；以下是 %s 前的最后状态\n", ago(now.Sub(st.Updated)))
+		fmt.Fprintf(stdout, "💤 autoflow keep is not running; last state from %s ago\n", ago(now.Sub(st.Updated)))
 	}
 	icons := map[string]string{keep.StatusOK: "✅", keep.StatusRenewed: "✅", keep.StatusWaiting: "⏳",
 		keep.StatusFailed: "🔁", keep.StatusDisabled: "🛑", keep.StatusUnknown: "❓"}
-	fmt.Fprintf(stdout, "\n| 条目 | 状态 | 到期 | 剩余 | 上次续期 | 下次检查 | 说明 |\n|---|---|---|---|---|---|---|\n")
+	fmt.Fprintf(stdout, "\n| Entry | Status | Expires | Left | Last renewal | Next check | Note |\n|---|---|---|---|---|---|---|\n")
 	for _, e := range st.Entries {
 		exp, left := "-", "-"
 		if !e.Expires.IsZero() {
@@ -568,14 +581,14 @@ func cmdStatus(o *opts, stdout, stderr io.Writer) int {
 		}
 		note := e.Reason
 		if e.LastError != "" && e.Status != keep.StatusDisabled && e.LastError != e.Reason {
-			note += "；上次错误：" + e.LastError
+			note += "; last error: " + e.LastError
 		}
 		fmt.Fprintf(stdout, "| %s | %s %s | %s | %s | %s | %s | %s |\n", e.ID, icons[e.Status], e.Status, exp, left, renew, next,
 			strings.ReplaceAll(note, "|", `\|`))
 	}
 	for _, e := range st.Entries {
 		if e.Status == keep.StatusDisabled {
-			fmt.Fprintln(stdout, "\n🛑 有条目已停用：处理完原因后运行 autoflow keep --reset（常驻运行时会通知它在下一轮重置）")
+			fmt.Fprintln(stdout, "\n🛑 Some entries are disabled: fix the cause, then run autoflow keep --reset (a running keep resets on its next pass)")
 			break
 		}
 	}
@@ -584,7 +597,7 @@ func cmdStatus(o *opts, stdout, stderr io.Writer) int {
 
 func ago(d time.Duration) string {
 	if d < 0 {
-		return "已过期 " + (-d).Round(time.Minute).String()
+		return "expired " + (-d).Round(time.Minute).String()
 	}
 	if d < time.Minute {
 		return d.Round(time.Second).String()
@@ -592,9 +605,16 @@ func ago(d time.Duration) string {
 	return d.Round(time.Minute).String()
 }
 
-func cmdLaunchd(o *opts, stdout, stderr io.Writer) int {
+// cmdService manages the background service for keep: a launchd LaunchAgent on macOS,
+// a systemd user unit on Linux. It only writes or removes files and prints the commands
+// that load them; it never calls launchctl or systemctl itself.
+func cmdService(o *opts, goos string, stdout, stderr io.Writer) int {
 	if len(o.args) != 1 {
-		fmt.Fprintln(stderr, "❌ 用法：autoflow launchd print|install|uninstall [--force]")
+		fmt.Fprintln(stderr, "❌ usage: autoflow service print|install|uninstall [--force]")
+		return exitUsage
+	}
+	if goos != "darwin" && goos != "linux" {
+		fmt.Fprintf(stderr, "❌ background service is supported on macOS (launchd) and Linux (systemd), not %s\n", goos)
 		return exitUsage
 	}
 	home, err := os.UserHomeDir()
@@ -602,7 +622,10 @@ func cmdLaunchd(o *opts, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "❌", err)
 		return exitFailed
 	}
-	plistPath := keep.DefaultPlistPath(home)
+	path := keep.DefaultPlistPath(home)
+	if goos == "linux" {
+		path = keep.DefaultUnitPath(home)
+	}
 	uid := os.Getuid()
 	switch o.args[0] {
 	case "print", "install":
@@ -611,7 +634,7 @@ func cmdLaunchd(o *opts, stdout, stderr io.Writer) int {
 			exe, err = filepath.EvalSymlinks(exe)
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, "❌ 无法确定 autoflow 可执行文件路径:", err)
+			fmt.Fprintln(stderr, "❌ cannot determine the autoflow executable path:", err)
 			return exitFailed
 		}
 		cfgPath, _ := filepath.Abs(o.config)
@@ -620,8 +643,14 @@ func cmdLaunchd(o *opts, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitUsage
 		}
-		content, err := keep.Plist(keep.LaunchdSpec{Executable: exe, Config: cfgPath, State: statePath,
-			LogFile: keep.DefaultLogPath(home), PathEnv: os.Getenv("PATH"), Home: home})
+		spec := keep.LaunchdSpec{Executable: exe, Config: cfgPath, State: statePath,
+			LogFile: keep.DefaultLogPath(home), PathEnv: os.Getenv("PATH"), Home: home}
+		var content string
+		if goos == "linux" {
+			content, err = keep.Unit(spec)
+		} else {
+			content, err = keep.Plist(spec)
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitFailed
@@ -630,34 +659,46 @@ func cmdLaunchd(o *opts, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, content)
 			return exitOK
 		}
-		if err := os.MkdirAll(filepath.Dir(keep.DefaultLogPath(home)), 0o755); err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitFailed
+		if goos == "darwin" {
+			if err := os.MkdirAll(filepath.Dir(keep.DefaultLogPath(home)), 0o755); err != nil {
+				fmt.Fprintln(stderr, "❌", err)
+				return exitFailed
+			}
 		}
-		changed, err := keep.InstallPlist(plistPath, content, o.force)
+		changed, err := keep.InstallFile(path, content, o.force)
 		if err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitFailed
 		}
 		if changed {
-			fmt.Fprintf(stdout, "✅ 已写入 %s\n", plistPath)
+			fmt.Fprintf(stdout, "✅ wrote %s\n", path)
 		} else {
-			fmt.Fprintf(stdout, "⏩ %s 已是最新\n", plistPath)
+			fmt.Fprintf(stdout, "⏩ %s is already up to date\n", path)
 		}
-		fmt.Fprintf(stdout, "👉 加载（登录后自动启动）：launchctl bootstrap gui/%d %s\n", uid, plistPath)
-		fmt.Fprintf(stdout, "   已加载过需要重新加载时，先执行：launchctl bootout gui/%d/%s\n", uid, keep.Label)
-		fmt.Fprintf(stdout, "📄 日志：%s\n", keep.DefaultLogPath(home))
+		if goos == "linux" {
+			fmt.Fprintf(stdout, "👉 enable and start it: systemctl --user daemon-reload && systemctl --user enable --now %s\n", keep.UnitName)
+			fmt.Fprintln(stdout, "   to keep it running after logout: loginctl enable-linger $USER")
+			fmt.Fprintf(stdout, "📄 logs: journalctl --user -u %s\n", keep.UnitName)
+		} else {
+			fmt.Fprintf(stdout, "👉 load it (starts at login): launchctl bootstrap gui/%d %s\n", uid, path)
+			fmt.Fprintf(stdout, "   if it was loaded before, unload first: launchctl bootout gui/%d/%s\n", uid, keep.Label)
+			fmt.Fprintf(stdout, "📄 logs: %s\n", keep.DefaultLogPath(home))
+		}
 		return exitOK
 	case "uninstall":
-		fmt.Fprintf(stdout, "👉 先停止并卸载：launchctl bootout gui/%d/%s\n", uid, keep.Label)
-		if err := os.Remove(plistPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if goos == "linux" {
+			fmt.Fprintf(stdout, "👉 stop and disable it first: systemctl --user disable --now %s\n", keep.UnitName)
+		} else {
+			fmt.Fprintf(stdout, "👉 stop and unload it first: launchctl bootout gui/%d/%s\n", uid, keep.Label)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitFailed
 		}
-		fmt.Fprintf(stdout, "✅ 已删除 %s（如果存在）\n", plistPath)
+		fmt.Fprintf(stdout, "✅ removed %s (if it existed)\n", path)
 		return exitOK
 	default:
-		fmt.Fprintf(stderr, "❌ 未知操作 %q：只支持 print / install / uninstall\n", o.args[0])
+		fmt.Fprintf(stderr, "❌ unknown action %q: use print, install or uninstall\n", o.args[0])
 		return exitUsage
 	}
 }

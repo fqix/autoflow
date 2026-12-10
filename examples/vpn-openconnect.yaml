@@ -5,7 +5,7 @@ version: 1
 secrets:
   vpn_sudo_pw: {keychain: {service: sudo-local}}
   vpn_pw:      {keychain: {service: corp-vpn}}
-  # The TOTP account was added once with: autoflow otp add corp-vpn --qr vpn-qr.png
+  # The TOTP account was added once with: autoflow otp add corp-vpn --qr screen   (drag-select the QR code)
   vpn_otp:     {otp: {name: corp-vpn}}
   # Alternative without `autoflow otp`: keep the base32 seed in the keychain and compute it here.
   # vpn_seed:  {keychain: {service: corp-vpn-totp-seed}}
