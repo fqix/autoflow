@@ -13,6 +13,8 @@ import (
 
 var (
 	nameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	// SessionNameRe is a browser session name: also allows dots, for host names.
+	SessionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	// otpNameRe matches secret.ValidOTPName (kept here to avoid an import cycle).
 	otpNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
 	regOutRe  = regexp.MustCompile(`\.reg\.([A-Za-z][A-Za-z0-9_]*)\.out\b`)
@@ -227,6 +229,15 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			}
 		}
 	}
+	// A browser session name may use templates (e.g. web-{{.params.host}}) so one flow can keep
+	// a session per target; the rendered name is validated when the step runs.
+	checkState := func(ctx, state string) {
+		if strings.Contains(state, "{{") {
+			checkTmpl(ctx, state)
+		} else if !SessionNameRe.MatchString(state) {
+			add("%s: %s must be a session name (letters, digits, '.', '_' and '-'), optionally with templates", where, ctx)
+		}
+	}
 	checkCmd := func(ctx string, cmd Command) {
 		if cmd.IsZero() {
 			add("%s: %s command is empty", where, ctx)
@@ -252,7 +263,22 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 		}
 		checkTmpl(ctx, g.SSHDirect)
 	}
-	if f.Check != nil {
+	if f.Check != nil && f.Check.Browser != nil {
+		b := f.Check.Browser
+		if !f.Check.Run.IsZero() || f.Check.OK != "" || f.Check.NotOK != "" || f.Check.Expires != "" || f.Check.ExpiresIn != "" {
+			add("%s: check.browser cannot be combined with check.run / ok / not_ok / expires / expires_in", where)
+		}
+		checkState("check.browser.state", b.State)
+		if b.Goto == "" {
+			add("%s: check.browser.goto must not be empty", where)
+		}
+		checkTmpl("check.browser.goto", b.Goto)
+		checkTmpl("check.browser.expect_selector", b.ExpectSelector)
+		if b.ExpectURL == "" && b.ExpectSelector == "" {
+			add("%s: check.browser needs expect_url and / or expect_selector", where)
+		}
+		checkRe("check.browser.expect_url", b.ExpectURL)
+	} else if f.Check != nil {
 		checkCmd("check.run", f.Check.Run)
 		checkRe("check.ok", f.Check.OK)
 		checkRe("check.not_ok", f.Check.NotOK)
@@ -292,7 +318,7 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			}
 			switch s.Kind() {
 			case "":
-				add("%s: %s must set exactly one of run / interact / ensure", where, ctx)
+				add("%s: %s must set exactly one of run / interact / ensure / browser", where, ctx)
 			case "run":
 				checkCmd(ctx+".run", s.Run)
 			case "interact":
@@ -350,6 +376,62 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 				}
 				for j, re := range in.Fail {
 					checkRe(fmt.Sprintf("%s.interact.fail[%d]", ctx, j), re)
+				}
+			case "browser":
+				b := s.Browser
+				bctx := ctx + ".browser"
+				checkState(bctx+".state", b.State)
+				if len(b.Actions) == 0 {
+					add("%s: %s.actions must not be empty", where, bctx)
+				}
+				for j, re := range b.Fail {
+					checkRe(fmt.Sprintf("%s.fail[%d]", bctx, j), re)
+				}
+				for j, a := range b.Actions {
+					actx := fmt.Sprintf("%s.actions[%d]", bctx, j)
+					switch a.Kind() {
+					case "":
+						add("%s: %s must set exactly one of goto / fill / click / press / wait_for / wait_url", where, actx)
+					case "goto":
+						checkTmpl(actx+".goto", a.Goto)
+					case "click":
+						checkTmpl(actx+".click", a.Click)
+					case "wait_for":
+						checkTmpl(actx+".wait_for", a.WaitFor)
+					case "wait_url":
+						checkRe(actx+".wait_url", a.WaitURL)
+					case "press":
+						if a.Press.Selector == "" || a.Press.Key == "" {
+							add("%s: %s.press needs selector and key", where, actx)
+						}
+						checkTmpl(actx+".press.selector", a.Press.Selector)
+					case "fill":
+						fl := a.Fill
+						if fl.Selector == "" {
+							add("%s: %s.fill.selector must not be empty", where, actx)
+						}
+						checkTmpl(actx+".fill.selector", fl.Selector)
+						n := 0
+						for _, v := range []string{fl.Send, fl.Text, fl.SendReg} {
+							if v != "" {
+								n++
+							}
+						}
+						switch {
+						case n != 1:
+							add("%s: %s.fill must set exactly one of send (secret name), text (literal) or send_reg (register name)", where, actx)
+						case fl.Send != "":
+							if _, ok := c.Secrets[fl.Send]; !ok {
+								add("%s: %s.fill.send refers to unknown secret %q", where, actx, fl.Send)
+							}
+						case fl.SendReg != "":
+							if !registered[fl.SendReg] {
+								add("%s: %s.fill.send_reg refers to register %q, which does not exist or is defined after this step", where, actx, fl.SendReg)
+							}
+						default:
+							checkTmpl(actx+".fill.text", fl.Text)
+						}
+					}
 				}
 			case "ensure":
 				e := s.Ensure

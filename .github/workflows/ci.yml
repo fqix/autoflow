@@ -73,3 +73,22 @@ jobs:
           docker run --rm -e SKIP_UNIT=1
           -v "${{ github.workspace }}:/src" -w /src
           golang:1.27-trixie bash scripts/e2e/run.sh
+
+  browser:
+    name: browser (Playwright, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      # Downloads the Playwright driver and Chromium; --with-deps installs Chromium's system
+      # libraries through sudo.
+      - name: autoflow browser install --with-deps
+        run: go run ./cmd/autoflow browser install --with-deps
+      # AUTOFLOW_BROWSER_TESTS=1 turns "browser not installed" into a failure instead of a skip.
+      - name: Browser tests against a local login site
+        env:
+          AUTOFLOW_BROWSER_TESTS: "1"
+        run: go test -race -count=1 -v -run 'Login|Wrong|Wait|MatchFail|Browser' ./internal/browser ./internal/flow

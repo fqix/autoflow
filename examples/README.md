@@ -19,6 +19,7 @@ Hosts, services and keychain entries are placeholders: adapt them before use.
 | [ssh-proxycommand.yaml](ssh-proxycommand.yaml) | `ProxyCommand autoflow proxy`: ssh / scp / rsync / VS Code Remote-SSH through an MFA bastion without typing anything, optionally with ControlMaster reuse<br>`ProxyCommand autoflow proxy`：经过 MFA 堡垒机直接 ssh / scp / rsync / VS Code Remote-SSH，无需手动输入，可配合 ControlMaster 复用登录 |
 | [github.yaml](github.yaml) | `gh auth login` with a token from the secret store, `git push` over HTTPS answering the username / token prompts, `ssh-add` with the key passphrase; the browser login is left to you (paste `autoflow otp code github`)<br>用密钥库里的 token 执行 `gh auth login`；HTTPS 的 `git push` 自动应答用户名和 token；`ssh-add` 自动输入私钥口令。浏览器登录不自动化，可以粘贴 `autoflow otp code github` |
 | [google-cloud.yaml](google-cloud.yaml) | `gcloud auth login --cred-file=/dev/stdin` as a service account, key fed on stdin (never written to a file); why a Google user login stays in the browser<br>以服务账号执行 `gcloud auth login --cred-file=/dev/stdin`，密钥经 stdin 传入、不落盘；并说明 Google 用户登录为什么只能在浏览器里完成 |
+| [web-login.yaml](web-login.yaml) | a `browser` step (headless Chromium via Playwright): Grafana password + TOTP login, session saved and reused by `check.browser`<br>`browser` step（通过 Playwright 驱动无界面 Chromium）：Grafana 密码 + TOTP 登录，会话保存后由 `check.browser` 复用 |
 
 ```bash
 AUTOFLOW_CONFIG=examples/db-cli.yaml autoflow list

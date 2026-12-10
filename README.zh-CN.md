@@ -40,6 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 | `otp add --qr clipboard` | 内置 | `wl-paste`（Wayland）或 `xclip`（X11），加 `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`、`gnome-screenshot`、`spectacle` 或 ImageMagick `import`，加 `zbarimg` |
 | 后台 keep（`autoflow service`） | launchd LaunchAgent | systemd 用户服务 |
+| `browser` step（网页登录） | `autoflow browser install`（Playwright 驱动 + Chromium） | 同左，另可加 `--with-deps` 安装 Chromium 依赖的系统库 |
 
 Linux 上 `secret-tool` 需要有运行中的 Secret Service 和已解锁的密钥集合，桌面会话会自动提供。无桌面的服务器需要自己启动，例如在 `dbus-run-session` 里执行 `gnome-keyring-daemon --unlock`。
 
@@ -132,6 +133,7 @@ keep:                         # 会话保持条目，只有列在这里的才会
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | 执行；`--force` 忽略顶层 check |
 | `autoflow secrets check [name...]` | 验证秘密来源，只显示来源和长度 |
 | `autoflow proxy <flow> [-p k=v] [-v]` | 作为 ssh ProxyCommand 运行，见下文 |
+| `autoflow browser install \| status` | 下载 / 检查 `browser` step 使用的 Chromium |
 | `autoflow keep` / `status` / `service` | 会话保持，见下文 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
@@ -181,6 +183,35 @@ autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的�
 - 只能在交互式终端里用：stdin 不是终端时直接报错。含 handoff 的 flow（包括经 ensure 间接包含的）不能批量执行，也不能放进 keep；一次运行最多只能有一个 handoff。
 - 没配 `success` 时，要等每条应答都用过才交还。如果提示可能根本不出现（例如 ssh 复用已有的 ControlMaster 连接、不再问 OTP），要么强制新建连接（`-o ControlMaster=no -o ControlPath=none`），要么加一条 `success` 规则（例如匹配 shell 提示符），否则会一直等到超时。
 - 交还之后，程序的退出码不再算作失败：这段会话由你操作（例如 ssh 会返回远程最后一条命令的退出码）。
+
+### 浏览器登录（browser step）
+
+对于你自己运维的 Web 系统（内部 Grafana、JumpServer Web 控制台、带 TOTP 的 SSO 页面），`browser` step 通过 [Playwright](https://playwright.dev) 驱动无界面的 Chromium，用的秘密和 `interact` 一样；`check.browser` 会复用保存下来的会话，只有会话失效时才重新登录。浏览器只需安装一次：`autoflow browser install`（Playwright 驱动 + Chromium 及其无界面版本，约 800 MB，放在用户缓存目录；Linux 上加 `--with-deps` 会顺带安装 Chromium 需要的系统库）；`autoflow browser status` 检查能否启动。
+
+```yaml
+flows:
+  grafana-web:
+    check:
+      browser: {state: grafana, goto: "https://grafana.example.com/", expect_url: '^https://grafana\.example\.com/(?:$|d/)'}
+    steps:
+      - browser:
+          state: grafana
+          actions:
+            - goto: https://grafana.example.com/login
+            - fill: {selector: 'input[name=user]', text: alice}
+            - fill: {selector: 'input[name=password]', send: grafana_pw}
+            - click: 'button[type=submit]'
+            - fill: {selector: 'input[autocomplete=one-time-code]', send: grafana_otp}
+            - press: {selector: 'input[autocomplete=one-time-code]', key: Enter}
+            - wait_url: '^https://grafana\.example\.com/(?:$|d/)'
+          fail: ['Invalid username or password', '(?i)captcha']
+```
+
+- 动作：`goto`、`fill`（`text` / `send` / `send_reg`，和 interact 的应答一样）、`click`、`press`、`wait_for`（等某个选择器可见）、`wait_url`（等 URL 匹配正则）。选择器是 Playwright 选择器（CSS、`text=...`、`role=...`）。
+- 每个动作之后以及等待期间，都会用 `fail` 匹配页面文字：密码错误或出现人机验证时立即中止（退出码 4），已经输入过秘密就不再重试。
+- 所有动作成功后才把会话保存到 `~/.local/state/autoflow/browser/<state>.json`（权限 0600；里面有 cookie，要当密码对待）。`check.browser` 带着它打开 `goto`，页面稳定停在 `expect_url` 上和 / 或显示出 `expect_selector` 时通过（会等网络空闲、结果保持一秒，所以加载后才跳去登录页的单页应用也能识别）。`state` 可以用模板，例如 `web-{{.params.host}}`，每个目标保留一份会话。
+- `headed: true` 会打开可见窗口，用于调试或手动完成某一步。秘密不会出现在日志和报错里。
+- Google、GitHub 这类公共登录会主动拦截自动化浏览器，autoflow 也不会伪装自己；这些场景请用 token（见 [examples/github.yaml](examples/github.yaml)、[examples/google-cloud.yaml](examples/google-cloud.yaml)）。完整示例见 [examples/web-login.yaml](examples/web-login.yaml)。
 
 ### ssh ProxyCommand（autoflow proxy）
 

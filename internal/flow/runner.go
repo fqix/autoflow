@@ -42,6 +42,9 @@ type Runner struct {
 	ProxyOut       io.Writer
 	OnProxyConnect func()
 
+	// StateDir holds browser sessions (<StateDir>/browser/<name>.json); default ~/.local/state/autoflow.
+	StateDir string
+
 	// ensureMu runs each ensure target (flow + params) at most once at a time. In parallel batches,
 	// when many targets ensure the same login flow, only the first runs it; the rest wait and then skip on its check.
 	ensureMu *keyedMutex
@@ -364,6 +367,8 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		return r.runCmd(ctx, argv, s.Timeout.D())
 	case "interact":
 		return r.interact(ctx, s, data, depth)
+	case "browser":
+		return r.browserStep(ctx, s, data, depth)
 	case "ensure":
 		params := map[string]string{}
 		for k, v := range s.Ensure.Params {
@@ -592,6 +597,10 @@ func (r *Runner) check(ctx context.Context, f *config.Flow, data tmpl.Data) (boo
 // checkRaw is check plus the raw output, used to parse the expiry.
 func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (bool, string, []byte, error) {
 	c := f.Check
+	if c.Browser != nil {
+		ok, why, err := r.browserCheck(ctx, c, data)
+		return ok, why, nil, err
+	}
 	argv, err := r.argv(c.Run, data)
 	if err != nil {
 		return false, "", nil, fmt.Errorf("check: %w", err)

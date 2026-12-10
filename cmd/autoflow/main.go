@@ -64,6 +64,8 @@ Usage:
   autoflow proxy <flow> [-p k=v ...] [-v]
                                         run as an ssh ProxyCommand: answers the jump host's prompts,
                                         then passes the stream through (flow's last step has proxy: true)
+  autoflow browser install [--with-deps] | status
+                                        download / check the Chromium used by browser steps (web logins)
   autoflow otp add|list|code|rm|import-cotp
                                         manage OTP accounts in the OS secret store (replaces cotp)
   autoflow version
@@ -135,6 +137,7 @@ type opts struct {
 	period      int
 	cotpMaster  string
 	verbose     bool
+	withDeps    bool
 	args        []string
 }
 
@@ -166,6 +169,7 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs.IntVar(&o.period, "period", 0, "otp add: period in seconds for a bare seed")
 	fs.StringVar(&o.cotpMaster, "cotp-master", secret.DefaultCotpMasterService, "otp import-cotp: secret store service holding the cotp master password")
 	fs.BoolVar(&o.verbose, "v", false, "proxy: print progress on stderr as it happens")
+	fs.BoolVar(&o.withDeps, "with-deps", false, "browser install: also install Chromium's system libraries (Linux, needs root)")
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err
@@ -215,6 +219,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return cmdOTP(o, stdout, stderr)
 	case "proxy":
 		return cmdProxy(o, os.Stdin, stdout, stderr)
+	case "browser":
+		return cmdBrowser(o, stdout, stderr)
 	}
 	cfg, err := config.Load(o.config)
 	if err != nil {
@@ -247,14 +253,15 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		r := &flow.Runner{
-			Cfg:     cfg,
-			Secrets: withLedger(secret.NewResolver(cfg.Secrets), o.state),
-			Exec:    secret.ExecRunner,
-			Stdout:  stdout,
-			Stderr:  stderr,
-			DryRun:  o.dryRun,
-			Force:   o.force,
-			Stdin:   os.Stdin,
+			Cfg:      cfg,
+			Secrets:  withLedger(secret.NewResolver(cfg.Secrets), o.state),
+			Exec:     secret.ExecRunner,
+			StateDir: filepath.Dir(o.state),
+			Stdout:   stdout,
+			Stderr:   stderr,
+			DryRun:   o.dryRun,
+			Force:    o.force,
+			Stdin:    os.Stdin,
 		}
 		if o.targets != "" {
 			return cmdBatch(ctx, r, cfg, cmd == "check", o, stdout, stderr)
@@ -514,7 +521,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 		Load:       func() (*config.Config, error) { return loadLinted(o.config) },
 		NewRunner: func(cfg *config.Config, w io.Writer) *flow.Runner {
 			res.Secrets = cfg.Secrets
-			return &flow.Runner{Cfg: cfg, Secrets: res, Exec: secret.ExecRunner, Stdout: w, Stderr: w}
+			return &flow.Runner{Cfg: cfg, Secrets: res, Exec: secret.ExecRunner, Stdout: w, Stderr: w, StateDir: filepath.Dir(o.state)}
 		},
 		Log: stderr,
 	}

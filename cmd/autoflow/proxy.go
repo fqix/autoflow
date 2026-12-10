@@ -93,6 +93,7 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 		Cfg:            cfg,
 		Secrets:        withLedger(secret.NewResolver(cfg.Secrets), o.state),
 		Exec:           secret.ExecRunner,
+		StateDir:       stateDir,
 		Stdout:         logw,
 		Stderr:         logw,
 		DryRun:         o.dryRun,

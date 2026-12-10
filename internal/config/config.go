@@ -157,6 +157,17 @@ type Check struct {
 	// ExpiresIn parses the remaining lifetime: capture group 1 is a Go duration such as 11h41m0s.
 	// When both are set, Expires wins.
 	ExpiresIn string `yaml:"expires_in"`
+	// Browser checks a saved browser session instead of running a command (see BrowserCheck).
+	Browser *BrowserCheck `yaml:"browser"`
+}
+
+// BrowserCheck opens Goto with the saved session State and passes when the page ends up on
+// a URL matching ExpectURL and / or shows ExpectSelector. A missing session fails the check.
+type BrowserCheck struct {
+	State          string `yaml:"state"`
+	Goto           string `yaml:"goto"`
+	ExpectURL      string `yaml:"expect_url"`
+	ExpectSelector string `yaml:"expect_selector"`
 }
 
 // HasExpiry reports whether the check can provide an expiry time.
@@ -217,6 +228,7 @@ type Step struct {
 	Run         Command   `yaml:"run"`
 	Interact    *Interact `yaml:"interact"`
 	Ensure      *Ensure   `yaml:"ensure"`
+	Browser     *Browser  `yaml:"browser"`
 	Register    string    `yaml:"register"`
 	When        string    `yaml:"when"`
 	Retry       *Retry    `yaml:"retry"`
@@ -238,6 +250,9 @@ func (s Step) Kind() string {
 	}
 	if s.Ensure != nil {
 		kinds = append(kinds, "ensure")
+	}
+	if s.Browser != nil {
+		kinds = append(kinds, "browser")
 	}
 	if len(kinds) != 1 {
 		return ""
@@ -264,6 +279,60 @@ type Interact struct {
 
 // EchoEnabled reports whether output is forwarded.
 func (i *Interact) EchoEnabled() bool { return i.Echo == nil || *i.Echo }
+
+// Browser drives a web login in a headless Chromium (Playwright). The session (cookies and
+// local storage) is loaded from State before the actions and saved there after they succeed,
+// so a check.browser on the same State can tell whether logging in again is needed.
+// Intended for web systems you control; it does not try to get past bot detection.
+type Browser struct {
+	State   string          `yaml:"state"`
+	Headed  bool            `yaml:"headed"` // show the window (debugging, or finishing a challenge by hand)
+	Actions []BrowserAction `yaml:"actions"`
+	// Fail aborts as soon as the page text matches one of these regexps (wrong password,
+	// CAPTCHA, new-device verification ...), so nothing is retried against the account.
+	Fail []string `yaml:"fail"`
+}
+
+// BrowserAction is one step on the page; exactly one field is set. Selectors are Playwright
+// selectors (CSS, text=..., role=...). Waits poll the page and stop early on a Fail match.
+type BrowserAction struct {
+	Goto    string        `yaml:"goto"`
+	Fill    *BrowserFill  `yaml:"fill"`
+	Click   string        `yaml:"click"`
+	Press   *BrowserPress `yaml:"press"`
+	WaitFor string        `yaml:"wait_for"` // a selector that must become visible
+	WaitURL string        `yaml:"wait_url"` // a regexp the page URL must match
+}
+
+// Kind returns the action kind, or "" when none or more than one is set.
+func (a BrowserAction) Kind() string {
+	var kinds []string
+	for k, set := range map[string]bool{"goto": a.Goto != "", "fill": a.Fill != nil, "click": a.Click != "",
+		"press": a.Press != nil, "wait_for": a.WaitFor != "", "wait_url": a.WaitURL != ""} {
+		if set {
+			kinds = append(kinds, k)
+		}
+	}
+	if len(kinds) != 1 {
+		return ""
+	}
+	return kinds[0]
+}
+
+// BrowserFill types a value into an input: exactly one of Text (literal), Send (secret name)
+// or SendReg (register name), as in interact answers.
+type BrowserFill struct {
+	Selector string `yaml:"selector"`
+	Text     string `yaml:"text"`
+	Send     string `yaml:"send"`
+	SendReg  string `yaml:"send_reg"`
+}
+
+// BrowserPress presses a key (e.g. Enter) in the element.
+type BrowserPress struct {
+	Selector string `yaml:"selector"`
+	Key      string `yaml:"key"`
+}
 
 // Answer is one prompt / reply rule. Exactly one of Send (secret name), Text (literal) or SendReg (register name).
 type Answer struct {

@@ -40,6 +40,7 @@ With Go 1.27+ you can also run `go install github.com/fqix/autoflow/cmd/autoflow
 | `otp add --qr clipboard` | built in | `wl-paste` (Wayland) or `xclip` (X11), plus `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`, `gnome-screenshot`, `spectacle` or ImageMagick `import`, plus `zbarimg` |
 | background keep (`autoflow service`) | launchd LaunchAgent | systemd user unit |
+| `browser` steps (web logins) | `autoflow browser install` (Playwright driver + Chromium) | same, plus `--with-deps` for Chromium's system libraries |
 
 On Linux, `secret-tool` needs a running Secret Service and an unlocked collection, which a desktop session provides. On a headless server, start one yourself (for example `gnome-keyring-daemon --unlock` inside `dbus-run-session`).
 
@@ -132,6 +133,7 @@ Templates use Go `text/template`; referencing a missing key is an error. Functio
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
 | `autoflow secrets check [name...]` | verify secret sources, printing only source and length |
 | `autoflow proxy <flow> [-p k=v] [-v]` | run as an ssh ProxyCommand, see below |
+| `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
 | `autoflow keep` / `status` / `service` | session keepalive, see below |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
@@ -181,6 +183,35 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 - It requires an interactive terminal: a non-terminal stdin is an error. Flows with handoff (directly or through ensure) cannot run in batch or under keep, and one run may contain at most one handoff.
 - Without `success` patterns, handoff waits until every answer has been used. If a prompt may not appear at all (for example ssh reusing an existing ControlMaster connection, so no OTP is asked), either force a fresh connection (`-o ControlMaster=no -o ControlPath=none`) or add a `success` pattern such as the shell prompt; otherwise the run waits until the timeout.
 - Once handed off, the program's exit status is not treated as a failure: the session was yours (ssh, for instance, returns the status of the last remote command).
+
+### Browser logins (browser step)
+
+For web systems you run yourself (an internal Grafana, a JumpServer web console, an SSO page with a TOTP step), a `browser` step drives a headless Chromium through [Playwright](https://playwright.dev) with the same secrets as `interact`, and a `check.browser` reuses the saved session so logging in only happens when it is gone. Install the browser once with `autoflow browser install` (Playwright driver + Chromium and its headless shell, about 800 MB in the user cache directory; `--with-deps` adds Chromium's system libraries on Linux); `autoflow browser status` tells whether it starts.
+
+```yaml
+flows:
+  grafana-web:
+    check:
+      browser: {state: grafana, goto: "https://grafana.example.com/", expect_url: '^https://grafana\.example\.com/(?:$|d/)'}
+    steps:
+      - browser:
+          state: grafana
+          actions:
+            - goto: https://grafana.example.com/login
+            - fill: {selector: 'input[name=user]', text: alice}
+            - fill: {selector: 'input[name=password]', send: grafana_pw}
+            - click: 'button[type=submit]'
+            - fill: {selector: 'input[autocomplete=one-time-code]', send: grafana_otp}
+            - press: {selector: 'input[autocomplete=one-time-code]', key: Enter}
+            - wait_url: '^https://grafana\.example\.com/(?:$|d/)'
+          fail: ['Invalid username or password', '(?i)captcha']
+```
+
+- Actions: `goto`, `fill` (`text` / `send` / `send_reg`, like interact answers), `click`, `press`, `wait_for` (a selector becomes visible), `wait_url` (the URL matches a regexp). Selectors are Playwright selectors (CSS, `text=...`, `role=...`).
+- After every action, and while waiting, the page text is matched against `fail`: a wrong password or a challenge stops the run at once (exit 4) and nothing is retried once a secret was typed.
+- The session is saved to `~/.local/state/autoflow/browser/<state>.json` (mode 0600; it holds cookies, so treat it like a password) only after all actions succeed. `check.browser` opens `goto` with it and passes when the page settles on `expect_url` and / or shows `expect_selector` (it waits for the network to go quiet and for the result to hold a second, so single-page apps that route to their login page after loading are caught). `state` may use templates, e.g. `web-{{.params.host}}`, to keep one session per target.
+- `headed: true` opens a visible window, for debugging or to finish a step by hand. Secrets never appear in logs or errors.
+- Public logins such as Google or GitHub block automated browsers on purpose, and autoflow does not try to hide itself; use tokens there (see [examples/github.yaml](examples/github.yaml), [examples/google-cloud.yaml](examples/google-cloud.yaml)). Full example: [examples/web-login.yaml](examples/web-login.yaml).
 
 ### ssh ProxyCommand (autoflow proxy)
 
