@@ -195,7 +195,7 @@ steps:
 ```
 
 - Format: `key=value` per line, or `key<<DELIM` ... `DELIM` for multi-line values; a later line for the same key wins. Keys start with a letter or `_`.
-- `{{.steps.<id>.outcome}}` is `success`, `failure` or `skipped` (empty when the step never ran), and `.rc` its exit status, so `when` and `on_fail` can branch on any earlier step. Outputs written before a failure are kept.
+- `{{.steps.<id>.outcome}}` is `success`, `failure`, `cancelled` (stopped because another step failed, or by Ctrl-C) or `skipped` (empty when the step never ran), and `.rc` its exit status, so `when` and `on_fail` can branch on any earlier step. Outputs written before a failure are kept.
 - A declared output the step did not write fails the step; an undeclared one is ignored with a 🟡 line.
 - `sensitive_outputs: [key]` keeps a value out of templates, logs and batch results; send it to a prompt with `send_reg: <id>.<key>`. `$AUTOFLOW_OUTPUT` is a pipe (`/dev/fd/3`), not a file, so no value touches the disk, and it is wiped when the flow ends.
 - Lint checks every `{{.steps...}}` reference: the id exists, the step runs earlier (in a graph: is needed, directly or not), and the key is declared. Up to 1 MiB per step; `--dry-run` shows placeholders such as `‹resolve.digest›`. Example: [examples/outputs.yaml](examples/outputs.yaml).

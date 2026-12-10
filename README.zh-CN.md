@@ -195,7 +195,7 @@ steps:
 ```
 
 - 格式：每行 `key=value`；多行值用 `key<<分隔符` ... `分隔符`。同一个键以最后一行为准。键以字母或 `_` 开头。
-- `{{.steps.<id>.outcome}}` 是 `success`、`failure` 或 `skipped`（步骤没执行时为空），`.rc` 是退出码，`when` 和 `on_fail` 可以据此对任意前面的步骤做分支。失败前已经写出的输出会保留。
+- `{{.steps.<id>.outcome}}` 是 `success`、`failure`、`cancelled`（因其他步骤失败或 Ctrl-C 被中止）或 `skipped`（步骤没执行时为空），`.rc` 是退出码，`when` 和 `on_fail` 可以据此对任意前面的步骤做分支。失败前已经写出的输出会保留。
 - 声明了却没写出的输出会让该步骤失败；没声明的输出被忽略，记一行 🟡。
 - `sensitive_outputs: [键]` 的值不进模板、日志和批量结果，只能用 `send_reg: <id>.<键>` 发送给提示。`$AUTOFLOW_OUTPUT` 是管道（`/dev/fd/3`）而不是文件，值不会落盘，flow 结束时清零。
 - lint 会检查每个 `{{.steps...}}` 引用：id 存在、该步骤在前面执行（依赖图里要直接或间接 needs 它）、键已声明。每步最多 1 MiB；`--dry-run` 用 `‹resolve.digest›` 这样的占位值显示。示例见 [examples/outputs.yaml](examples/outputs.yaml)。

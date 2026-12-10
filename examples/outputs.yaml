@@ -1,7 +1,7 @@
 # Named outputs between steps, the GitHub Actions way: a run / interact step with an id
 # appends "key=value" lines (or "key<<EOF" ... "EOF" for multi-line values) to $AUTOFLOW_OUTPUT
 # and declares the keys under outputs; later steps read {{.steps.<id>.outputs.<key>}}, and
-# {{.steps.<id>.outcome}} (success / failure / skipped) and .rc. Keys under sensitive_outputs
+# {{.steps.<id>.outcome}} (success / failure / cancelled / skipped) and .rc. Keys under sensitive_outputs
 # never reach templates or logs: they are sent to a prompt with send_reg: <id>.<key>.
 # $AUTOFLOW_OUTPUT is a pipe, not a file, so nothing is written to disk.
 #

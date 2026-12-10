@@ -68,6 +68,7 @@ flows:
       - {id: after, needs: [slow], run: "touch $DIR/after"}
     on_fail:
       - run: "echo {{quote .fail.step}} > $DIR/onfail"
+      - run: "echo {{.steps.slow.outcome}} {{.steps.bad.outcome}} [{{.steps.after.outcome}}] > $DIR/outcomes"
 `)
 	t0 := time.Now()
 	err := r.Run(context.Background(), "g", nil)
@@ -83,6 +84,9 @@ flows:
 	}
 	if b, _ := os.ReadFile(filepath.Join(e.dir, "onfail")); !strings.HasPrefix(string(b), "bad") {
 		t.Fatalf("on_fail should name the failed step: %q\n%s", b, e.stderr.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(e.dir, "outcomes")); strings.TrimSpace(string(b)) != "cancelled failure []" {
+		t.Fatalf("outcomes: %q", b)
 	}
 	log := e.stderr.String()
 	if !strings.Contains(log, "[slow] 🛑") || !strings.Contains(log, "not run after the failure: after") {

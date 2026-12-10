@@ -24,8 +24,8 @@ type dagResult struct {
 	secret map[string][]byte // sensitive registers the step added
 	err    error             // nil also for skipped steps and ignored failures
 	label  string
-	// outcome is the step's GitHub-style outcome (success / failure / skipped); empty when
-	// it never got to run.
+	// outcome is the step's GitHub-style outcome (success / failure / cancelled / skipped);
+	// empty when it never got to run.
 	outcome string
 }
 
@@ -312,6 +312,7 @@ func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data,
 	case ctx.Err() != nil: // cancelled (another step failed, or the run was interrupted)
 		rr.logf(depth, "🛑 %s  %s (cancelled)", label, dur)
 		res.err = err
+		res.outcome = "cancelled"
 	case s.IgnoreError && !errors.Is(err, ErrUsage):
 		rr.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
 	default:

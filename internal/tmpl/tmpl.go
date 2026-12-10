@@ -37,7 +37,7 @@ type Reg struct {
 }
 
 // StepResult is what {{.steps.<id>...}} exposes, like GitHub Actions' steps context:
-// outputs (ordinary named outputs), outcome (success / failure / skipped) and rc.
+// outputs (ordinary named outputs), outcome (success / failure / cancelled / skipped) and rc.
 type StepResult struct {
 	Outputs map[string]string
 	Outcome string

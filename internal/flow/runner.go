@@ -267,6 +267,8 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			switch {
 			case r.DryRun:
 				recordStep(data, s, dryRunOutputs(s), "success")
+			case err != nil && ctx.Err() != nil: // interrupted (Ctrl-C)
+				recordStep(data, s, reg, "cancelled")
 			case err != nil:
 				recordStep(data, s, reg, "failure")
 			default:
