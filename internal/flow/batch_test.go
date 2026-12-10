@@ -84,7 +84,7 @@ func TestBatchParallelEnsureOnceAndOutput(t *testing.T) {
 	}
 	var sum bytes.Buffer
 	PrintSummary(&sum, res)
-	if !strings.Contains(sum.String(), "| a | ✅ ok | 0 |") || !strings.Contains(sum.String(), "4 target(s)") {
+	if !strings.Contains(strings.Join(strings.Fields(sum.String()), " "), "| a | ✅ ok | 0 |") || !strings.Contains(sum.String(), "4 target(s)") {
 		t.Fatalf("summary table:\n%s", sum.String())
 	}
 }

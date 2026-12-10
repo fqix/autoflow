@@ -29,10 +29,10 @@ check "add from a QR image" sh -c 'autoflow otp add demo --qr q.png >out 2>&1; s
 check "adding again needs --force" sh -c '! autoflow otp add demo --qr q.png 2>&1 | grep -q saved'
 check "--force replaces" sh -c 'autoflow otp add demo --qr q.png --force | grep -q "saved demo"'
 check "bare seed from a pipe" sh -c "printf %s $S | autoflow otp add raw --issuer X --account y | grep -q 'saved raw'"
-check "list shows parameters only" sh -c "autoflow otp list > l; sed 's/^/    /' l; grep -q '| demo | Demo | alice | SHA1 | 8 | 30s |' l && grep -q '| raw | X | y |' l && ! grep -q $S l"
+check "list shows parameters only" sh -c "autoflow otp list > l; sed 's/^/    /' l; tr -s ' ' < l > l1; grep -q '| demo | Demo | alice | SHA1 | 8 | 30s |' l1 && grep -q '| raw | X | y |' l1 && ! grep -q $S l"
 check "list --json" sh -c '[ "$(autoflow otp list --json | grep -c "\"name\"")" = 2 ]'
 check "code has 8 digits" sh -c 'c=$(autoflow otp code demo 2>/dev/null); [ ${#c} = 8 ]'
-check "--force with changed parameters" sh -c "printf %s $S | autoflow otp add demo --force --issuer Other --account z --digits 6 >/dev/null && autoflow otp list | grep -q '| demo | Other | z | SHA1 | 6 |'"
+check "--force with changed parameters" sh -c "printf %s $S | autoflow otp add demo --force --issuer Other --account z --digits 6 >/dev/null && autoflow otp list | tr -s ' ' | grep -q '| demo | Other | z | SHA1 | 6 |'"
 check "one item left after the change" sh -c '[ "$(secret-tool search --all service autoflow-otp account demo 2>&1 >/dev/null | grep -c "^attribute.account = demo")" = 1 ]'
 check "--keychain is refused on Linux" sh -c '! autoflow otp list --keychain /x 2>/dev/null'
 check "rm needs --yes" sh -c '! autoflow otp rm raw 2>/dev/null'

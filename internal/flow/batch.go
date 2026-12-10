@@ -253,7 +253,7 @@ var statusIcon = map[string]string{
 	StatusSatisfied: "✅", StatusUnsatisfied: "🟡",
 }
 
-// PrintSummary prints the summary as a Markdown table, readable in terminals and chats.
+// PrintSummary prints the summary as an aligned Markdown table, readable in terminals and chats.
 func PrintSummary(w io.Writer, b *BatchResult) {
 	mode := "run"
 	if b.CheckOnly {
@@ -267,7 +267,7 @@ func PrintSummary(w io.Writer, b *BatchResult) {
 	}
 	fmt.Fprintf(w, "\n📊 batch %s %s: %d target(s), %s, total %s\n\n", mode, b.Flow, b.Total,
 		strings.Join(parts, ", "), (time.Duration(b.DurationMS) * time.Millisecond).Round(100*time.Millisecond))
-	fmt.Fprintf(w, "| Target | Result | Exit | Time | Note |\n|---|---|---|---|---|\n")
+	rows := make([][]string, 0, len(b.Results))
 	for _, t := range b.Results {
 		note := t.Error
 		if note == "" {
@@ -281,9 +281,10 @@ func PrintSummary(w io.Writer, b *BatchResult) {
 		if t.Status != StatusNotRun {
 			dur = (time.Duration(t.DurationMS) * time.Millisecond).Round(100 * time.Millisecond).String()
 		}
-		fmt.Fprintf(w, "| %s | %s %s | %s | %s | %s |\n", t.Target, statusIcon[t.Status], t.Status, code, dur,
-			strings.ReplaceAll(truncate(note, 100), "|", `\|`))
+		rows = append(rows, []string{t.Target, statusIcon[t.Status] + " " + t.Status, code, dur,
+			strings.ReplaceAll(truncate(note, 100), "|", `\|`)})
 	}
+	term.WriteTable(w, []string{"Target", "Result", "Exit", "Time", "Note"}, rows)
 }
 
 func firstLineErr(err error) string {

@@ -39,6 +39,9 @@ func writeConfig(t *testing.T, body string) string {
 	return p
 }
 
+// squash collapses runs of whitespace, so table rows can be matched whatever the column padding.
+func squash(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 func run(args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
 	code := realMain(args, &out, &errb)
@@ -195,7 +198,7 @@ func TestCLIBatch(t *testing.T) {
 	if res.Total != 3 || res.Results[2].Target != "c" || !strings.Contains(res.Results[2].Output, "out-c") {
 		t.Fatalf("res=%+v", res)
 	}
-	if code, out, _ := run("run", "bad", "--targets", "dev", "-c", cfg); code != exitFailed || !strings.Contains(out, "| b | ❌ failed") {
+	if code, out, _ := run("run", "bad", "--targets", "dev", "-c", cfg); code != exitFailed || !strings.Contains(squash(out), "| b | ❌ failed") {
 		t.Fatalf("a failed target should exit 1 and be marked in the summary table: %d\n%s", code, out)
 	}
 	for _, args := range [][]string{
@@ -234,7 +237,7 @@ keep: [{flow: sess}]
 		t.Fatalf("without state: %d %s", code, errs)
 	}
 	code, out, errs := run("keep", "--once", "-c", cfg, "--state", state)
-	if code != exitOK || !strings.Contains(out, "| sess | ✅ renewed |") || !strings.Contains(out, "autoflow keep is not running") {
+	if code != exitOK || !strings.Contains(squash(out), "| sess | ✅ renewed |") || !strings.Contains(out, "autoflow keep is not running") {
 		t.Fatalf("keep --once: %d\nstdout:%s\nstderr:%s", code, out, errs)
 	}
 	if code, out, _ := run("status", "--state", state, "--json"); code != exitOK || !strings.Contains(out, `"running": false`) {
@@ -376,8 +379,15 @@ func TestCLIOTPLifecycle(t *testing.T) {
 		t.Fatalf("bare seed: %d %s", code, errs)
 	}
 	code, out, _ = run("otp", "list", "--keychain", kc)
-	if code != exitOK || !strings.Contains(out, "| teleport | Teleport | alice | SHA1 | 6 | 30s |") || !strings.Contains(out, "| vpn | VPN | - | SHA1 | 8 | 30s |") && !strings.Contains(out, "| vpn | VPN |  | SHA1 | 8 | 30s |") {
+	if sq := squash(out); code != exitOK || !strings.Contains(sq, "| teleport | Teleport | alice | SHA1 | 6 | 30s |") || !strings.Contains(sq, "| vpn | VPN | - | SHA1 | 8 | 30s |") && !strings.Contains(sq, "| vpn | VPN | | SHA1 | 8 | 30s |") {
 		t.Fatalf("list:\n%s", out)
+	}
+	// Columns line up: every line of the table is equally wide.
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	for _, l := range lines {
+		if len(l) != len(lines[0]) {
+			t.Fatalf("list is not aligned:\n%s", out)
+		}
 	}
 	code, out, errs = run("otp", "code", "vpn", "--keychain", kc)
 	if code != exitOK || len(strings.TrimSpace(out)) != 8 || !strings.Contains(errs, "s left)") {

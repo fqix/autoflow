@@ -22,6 +22,7 @@ import (
 	"github.com/fqix/autoflow/internal/flow"
 	"github.com/fqix/autoflow/internal/keep"
 	"github.com/fqix/autoflow/internal/secret"
+	"github.com/fqix/autoflow/internal/term"
 )
 
 // version is injected at build time with -ldflags "-X main.version=...".
@@ -618,7 +619,7 @@ func cmdStatus(o *opts, stdout, stderr io.Writer) int {
 	}
 	icons := map[string]string{keep.StatusOK: "✅", keep.StatusRenewed: "✅", keep.StatusWaiting: "⏳",
 		keep.StatusFailed: "🔁", keep.StatusDisabled: "🛑", keep.StatusUnknown: "❓"}
-	fmt.Fprintf(stdout, "\n| Entry | Status | Expires | Left | Last renewal | Next check | Note |\n|---|---|---|---|---|---|---|\n")
+	rows := make([][]string, 0, len(st.Entries))
 	for _, e := range st.Entries {
 		exp, left := "-", "-"
 		if !e.Expires.IsZero() {
@@ -636,9 +637,10 @@ func cmdStatus(o *opts, stdout, stderr io.Writer) int {
 		if e.LastError != "" && e.Status != keep.StatusDisabled && e.LastError != e.Reason {
 			note += "; last error: " + e.LastError
 		}
-		fmt.Fprintf(stdout, "| %s | %s %s | %s | %s | %s | %s | %s |\n", e.ID, icons[e.Status], e.Status, exp, left, renew, next,
-			strings.ReplaceAll(note, "|", `\|`))
+		rows = append(rows, []string{e.ID, icons[e.Status] + " " + e.Status, exp, left, renew, next, strings.ReplaceAll(note, "|", `\|`)})
 	}
+	fmt.Fprintln(stdout)
+	term.WriteTable(stdout, []string{"Entry", "Status", "Expires", "Left", "Last renewal", "Next check", "Note"}, rows)
 	for _, e := range st.Entries {
 		if e.Status == keep.StatusDisabled {
 			fmt.Fprintln(stdout, "\n🛑 Some entries are disabled: fix the cause, then run autoflow keep --reset (a running keep resets on its next pass)")

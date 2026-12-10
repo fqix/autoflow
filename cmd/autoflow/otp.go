@@ -76,10 +76,11 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "⏩ no OTP accounts yet (autoflow otp add <name>)")
 			return exitOK
 		}
-		fmt.Fprintf(stdout, "| Name | Issuer | Account | Algorithm | Digits | Period |\n|---|---|---|---|---|---|\n")
+		rows := make([][]string, 0, len(list))
 		for _, m := range list {
-			fmt.Fprintf(stdout, "| %s | %s | %s | %s | %d | %ds |\n", m.Name, m.Issuer, m.Account, m.Algorithm, m.Digits, m.Period)
+			rows = append(rows, []string{m.Name, m.Issuer, m.Account, m.Algorithm, fmt.Sprint(m.Digits), fmt.Sprintf("%ds", m.Period)})
 		}
+		term.WriteTable(stdout, []string{"Name", "Issuer", "Account", "Algorithm", "Digits", "Period"}, rows)
 		return exitOK
 	case "code":
 		if len(args) != 1 {
