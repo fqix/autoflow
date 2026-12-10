@@ -18,8 +18,12 @@ import (
 
 const defaultBrowserTimeout = 2 * time.Minute
 
-// sessionPath renders a browser state name (it may use templates) and returns its file.
+// sessionPath renders a browser state name (it may use templates) and returns its file; an
+// empty name means no saved session.
 func (r *Runner) sessionPath(state string, data tmpl.Data) (string, error) {
+	if state == "" {
+		return "", nil
+	}
 	name, err := tmpl.Render(state, data)
 	if err != nil {
 		return "", fmt.Errorf("browser state: %w", err)
@@ -130,7 +134,11 @@ func (r *Runner) browserStep(ctx context.Context, s config.Step, data tmpl.Data,
 		if b.Headed {
 			mode = "headed"
 		}
-		r.logf(depth+1, "dry-run: [browser, %s] session %s", mode, statePath)
+		session := "no saved session"
+		if statePath != "" {
+			session = "session " + statePath
+		}
+		r.logf(depth+1, "dry-run: [browser, %s] %s", mode, session)
 		for _, p := range plan {
 			r.logf(depth+1, "  %s", p)
 		}

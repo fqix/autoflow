@@ -322,6 +322,7 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		delay = s.Retry.Delay.D()
 	}
 	var lastErr error
+	var lastReg *tmpl.Reg
 	for a := 1; a <= attempts; a++ {
 		if a > 1 {
 			r.logf(depth+1, "🔁 attempt %d/%d (after %v); last failure: %v", a, attempts, delay, lastErr)
@@ -335,7 +336,7 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		if err == nil {
 			return reg, nil
 		}
-		lastErr = err
+		lastErr, lastReg = err, reg
 		// Never retry usage errors, lockout protection, fail-pattern hits, or runs that already sent a secret:
 		// retrying a failed authentication only burns OTPs and risks locking the account.
 		var ns noRetry
@@ -347,7 +348,9 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 			return reg, err
 		}
 	}
-	return nil, lastErr
+	// Return the last attempt's result too: with ignore_error, register still records its rc
+	// and output for later when: conditions.
+	return lastReg, lastErr
 }
 
 func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack []string, self string, depth int) (*tmpl.Reg, error) {

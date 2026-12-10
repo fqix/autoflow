@@ -1,0 +1,159 @@
+# OAuth 2.0 tokens from an identity provider you run (Keycloak here; Dex, Authentik and others
+# expose the same endpoints): the device authorization grant for a user, and the client
+# credentials grant for a service. Tokens are written to
+#   ${XDG_CACHE_HOME:-~/.cache}/autoflow/oauth/<name>.json   (mode 0600)
+# with an expires_at field, so a check knows how long they last and keep can renew them early:
+#   curl -H "Authorization: Bearer $(jq -r .access_token ~/.cache/autoflow/oauth/device.json)" ...
+#
+# Needs curl and jq; the device flow also needs `autoflow browser install`. Selectors match
+# Keycloak's login, one-time-code and consent pages; adjust them for another IdP.
+version: 1
+
+vars:
+  idp: https://sso.example.com/realms/corp      # issuer URL (Keycloak: <base>/realms/<realm>)
+  device_client: cli                            # public client with the device grant enabled
+  service_client: svc                           # confidential client with service accounts
+
+secrets:
+  sso_pw:     {keychain: {service: sso, account: alice}}
+  sso_otp:    {otp: {name: sso}}                # autoflow otp add sso --qr <image>
+  svc_secret: {keychain: {service: sso-client-secret, account: svc}}
+
+flows:
+  oauth-device:
+    desc: user token via the device authorization grant; refreshes silently, approves in a headless browser when it must
+    # Valid when the saved token has more than a minute left; expires_in lets keep renew early.
+    check:
+      run:
+        - sh
+        - -c
+        - |
+          f="${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth/device.json"
+          [ -s "$f" ] || { echo "no token"; exit 1; }
+          left=$(( $(jq -r '.expires_at // 0' "$f") - $(date +%s) ))
+          [ "$left" -gt 60 ] || { echo "token expired"; exit 1; }
+          echo "expires_in=${left}s"
+      expires_in: 'expires_in=(\d+s)'
+    steps:
+      - name: refresh with the refresh token
+        register: refresh
+        ignore_error: true                      # no refresh token, or it expired: do the device flow
+        run:
+          - sh
+          - -c
+          - |
+            d="${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth"; f="$d/device.json"
+            rt=$(jq -r '.refresh_token // empty' "$f" 2>/dev/null)
+            [ -n "$rt" ] || { echo "no refresh token"; exit 1; }
+            # Tokens go to curl on stdin (--data-urlencode name@-), never in argv.
+            resp=$(printf '%s' "$rt" | curl -fsS -d grant_type=refresh_token -d client_id="$2" \
+              --data-urlencode refresh_token@- "$1/protocol/openid-connect/token") || exit 1
+            # Merge over the old file: IdPs that do not rotate refresh tokens omit refresh_token here.
+            umask 077; tmp=$(mktemp "$d/.device.XXXXXX")
+            printf '%s' "$resp" | jq -s '.[0] + .[1] + {expires_at: ((now | floor) + .[1].expires_in)}' "$f" - > "$tmp" &&
+              mv "$tmp" "$f" && echo "refreshed"
+          - sh
+          - "{{.vars.idp}}"
+          - "{{.vars.device_client}}"
+
+      - name: start the device authorization
+        when: '{{ne .reg.refresh.rc 0}}'
+        register: device
+        run:
+          - sh
+          - -c
+          - |
+            d="${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth"; umask 077; mkdir -p "$d"
+            curl -fsS -d client_id="$2" -d scope=openid "$1/protocol/openid-connect/auth/device" > "$d/device.pending" &&
+              jq -r .verification_uri_complete "$d/device.pending"
+          - sh
+          - "{{.vars.idp}}"
+          - "{{.vars.device_client}}"
+
+      - name: approve the device in the browser
+        when: '{{ne .reg.refresh.rc 0}}'
+        timeout: 2m
+        browser:
+          # no state: always a fresh browser, so the login page is always shown
+          actions:
+            - goto: "{{.reg.device.out}}"
+            - fill: {selector: '#username', text: alice}
+            - fill: {selector: '#password', send: sso_pw}
+            - click: '#kc-login'
+            - fill: {selector: '#otp', send: sso_otp}
+            - click: '#kc-login'
+            - wait_for: '#kc-oauth'               # "Do you grant these access privileges?"
+            - click: '#kc-login'                  # Yes
+            - wait_for: 'text=/device login successful/i'
+          fail: ['Invalid username or password', '(?i)invalid authenticator code', '(?i)expired code', '(?i)invalid code']
+
+      - name: fetch the token
+        when: '{{ne .reg.refresh.rc 0}}'
+        timeout: 2m
+        run:
+          - sh
+          - -c
+          - |
+            d="${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth"; p="$d/device.pending"
+            dc=$(jq -r .device_code "$p"); interval=$(jq -r '.interval // 5' "$p")
+            umask 077
+            while :; do
+              resp=$(printf '%s' "$dc" | curl -sS -d grant_type=urn:ietf:params:oauth:grant-type:device_code \
+                -d client_id="$2" --data-urlencode device_code@- "$1/protocol/openid-connect/token")
+              case $(printf '%s' "$resp" | jq -r '.error // "ok"') in
+              ok) break ;;
+              authorization_pending) sleep "$interval" ;;
+              slow_down) interval=$((interval + 5)); sleep "$interval" ;;
+              *) printf '%s\n' "$resp" | jq -r '"token error: \(.error) \(.error_description // "")"'; rm -f "$p"; exit 1 ;;
+              esac
+            done
+            tmp=$(mktemp "$d/.device.XXXXXX")
+            printf '%s' "$resp" | jq '. + {expires_at: ((now | floor) + .expires_in)}' > "$tmp" &&
+              mv "$tmp" "$d/device.json" && rm -f "$p" && echo "token saved"
+          - sh
+          - "{{.vars.idp}}"
+          - "{{.vars.device_client}}"
+    # A failed approval leaves the pending device_code behind; remove it.
+    on_fail:
+      - run: [sh, -c, 'rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth/device.pending"']
+
+  oauth-client:
+    desc: service token via the client credentials grant (secret from the secret store, fed on stdin)
+    check:
+      run:
+        - sh
+        - -c
+        - |
+          f="${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth/service.json"
+          [ -s "$f" ] || { echo "no token"; exit 1; }
+          left=$(( $(jq -r '.expires_at // 0' "$f") - $(date +%s) ))
+          [ "$left" -gt 60 ] || { echo "token expired"; exit 1; }
+          echo "expires_in=${left}s"
+      expires_in: 'expires_in=(\d+s)'
+    steps:
+      - name: client credentials grant
+        timeout: 30s
+        interact:
+          # The secret is read with echo off and handed to curl on stdin: never in argv.
+          run:
+            - sh
+            - -c
+            - |
+              stty -echo -icanon; printf 'client secret: '; IFS= read -r s; stty echo icanon; echo
+              d="${XDG_CACHE_HOME:-$HOME/.cache}/autoflow/oauth"; umask 077; mkdir -p "$d"
+              resp=$(printf '%s' "$s" | curl -fsS -d grant_type=client_credentials -d client_id="$2" \
+                --data-urlencode client_secret@- "$1/protocol/openid-connect/token") || exit 1
+              tmp=$(mktemp "$d/.service.XXXXXX")
+              printf '%s' "$resp" | jq '. + {expires_at: ((now | floor) + .expires_in)}' > "$tmp" &&
+                mv "$tmp" "$d/service.json" && echo "token saved"
+            - sh
+            - "{{.vars.idp}}"
+            - "{{.vars.service_client}}"
+          answers:
+            - {expect: 'client secret: $', send: svc_secret}
+          fail: ['curl: \(22\)']
+
+# Renew both in the background, a few minutes before they expire:
+# keep:
+#   - {flow: oauth-client, interval: 5m, renew_before: 2m}
+#   - {flow: oauth-device, interval: 5m, renew_before: 2m}

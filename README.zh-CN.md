@@ -94,7 +94,7 @@ flows:
         when: '{{contains .reg.x.out "y"}}'   # 渲染结果为空、false、0、no 时跳过
         retry: {times: 2, delay: 5s}
         timeout: 30s
-        ignore_error: false
+        ignore_error: false              # true：失败后继续；register 仍会记录失败的 rc / out
       - run: [vault, read, -field=token, secret/x]
         register: tok
         sensitive: true            # 输出不转发、不进日志、模板里不能引用，只能用 send_reg 发送
@@ -211,7 +211,7 @@ flows:
 - 每个动作之后以及等待期间，都会用 `fail` 匹配页面文字：密码错误或出现人机验证时立即中止（退出码 4），已经输入过秘密就不再重试。
 - 所有动作成功后才把会话保存到 `~/.local/state/autoflow/browser/<state>.json`（权限 0600；里面有 cookie，要当密码对待）。`check.browser` 带着它打开 `goto`，页面稳定停在 `expect_url` 上和 / 或显示出 `expect_selector` 时通过（会等网络空闲、结果保持一秒，所以加载后才跳去登录页的单页应用也能识别）。`state` 可以用模板，例如 `web-{{.params.host}}`，每个目标保留一份会话。
 - `headed: true` 会打开可见窗口，用于调试或手动完成某一步。秘密不会出现在日志和报错里。
-- Google、GitHub 这类公共登录会主动拦截自动化浏览器，autoflow 也不会伪装自己；这些场景请用 token（见 [examples/github.yaml](examples/github.yaml)、[examples/google-cloud.yaml](examples/google-cloud.yaml)）。完整示例见 [examples/web-login.yaml](examples/web-login.yaml)。
+- Google、GitHub 这类公共登录会主动拦截自动化浏览器，autoflow 也不会伪装自己；这些场景请用 token（见 [examples/github.yaml](examples/github.yaml)、[examples/google-cloud.yaml](examples/google-cloud.yaml)）。完整示例见 [examples/web-login.yaml](examples/web-login.yaml)；OAuth 设备授权批准和客户端凭据见 [examples/oauth.yaml](examples/oauth.yaml)。不写 `state` 时每次都用全新的浏览器，也不保存会话。
 
 ### ssh ProxyCommand（autoflow proxy）
 

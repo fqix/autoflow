@@ -94,7 +94,7 @@ flows:
         when: '{{contains .reg.x.out "y"}}'   # skipped when it renders to "", false, 0 or no
         retry: {times: 2, delay: 5s}
         timeout: 30s
-        ignore_error: false
+        ignore_error: false              # true: keep going; register still records rc / out of the failure
       - run: [vault, read, -field=token, secret/x]
         register: tok
         sensitive: true            # never forwarded, logged or usable in templates; only via send_reg
@@ -211,7 +211,7 @@ flows:
 - After every action, and while waiting, the page text is matched against `fail`: a wrong password or a challenge stops the run at once (exit 4) and nothing is retried once a secret was typed.
 - The session is saved to `~/.local/state/autoflow/browser/<state>.json` (mode 0600; it holds cookies, so treat it like a password) only after all actions succeed. `check.browser` opens `goto` with it and passes when the page settles on `expect_url` and / or shows `expect_selector` (it waits for the network to go quiet and for the result to hold a second, so single-page apps that route to their login page after loading are caught). `state` may use templates, e.g. `web-{{.params.host}}`, to keep one session per target.
 - `headed: true` opens a visible window, for debugging or to finish a step by hand. Secrets never appear in logs or errors.
-- Public logins such as Google or GitHub block automated browsers on purpose, and autoflow does not try to hide itself; use tokens there (see [examples/github.yaml](examples/github.yaml), [examples/google-cloud.yaml](examples/google-cloud.yaml)). Full example: [examples/web-login.yaml](examples/web-login.yaml).
+- Public logins such as Google or GitHub block automated browsers on purpose, and autoflow does not try to hide itself; use tokens there (see [examples/github.yaml](examples/github.yaml), [examples/google-cloud.yaml](examples/google-cloud.yaml)). Full examples: [examples/web-login.yaml](examples/web-login.yaml), and [examples/oauth.yaml](examples/oauth.yaml) for OAuth device-grant approval and client credentials. Without `state` a browser step starts from a fresh browser every time and saves nothing.
 
 ### ssh ProxyCommand (autoflow proxy)
 

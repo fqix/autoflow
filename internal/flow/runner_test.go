@@ -514,3 +514,26 @@ flows:
 		t.Fatalf("sensitive value leaked: %v\n%s", err, all)
 	}
 }
+
+// A failed step with ignore_error still registers its rc, so later steps can branch on it.
+func TestIgnoredFailureIsRegistered(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  main:
+    steps:
+      - {run: "echo try; exit 3", register: first, ignore_error: true, retry: {times: 1}}
+      - {run: "echo fallback rc={{.reg.first.rc}} out={{.reg.first.out}} > $DIR/fb", when: '{{ne .reg.first.rc 0}}'}
+      - {run: "touch $DIR/never", when: '{{eq .reg.first.rc 0}}'}
+`)
+	if err := r.Run(context.Background(), "main", nil); err != nil {
+		t.Fatalf("%v\n%s", err, e.stderr.String())
+	}
+	b, err := os.ReadFile(filepath.Join(e.dir, "fb"))
+	if err != nil || strings.TrimSpace(string(b)) != "fallback rc=3 out=try" {
+		t.Fatalf("fallback step: %q %v\n%s", b, err, e.stderr.String())
+	}
+	if e.exists("never") {
+		t.Fatal("the success branch must not run")
+	}
+}

@@ -380,7 +380,9 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			case "browser":
 				b := s.Browser
 				bctx := ctx + ".browser"
-				checkState(bctx+".state", b.State)
+				if b.State != "" { // empty: a fresh browser every time, nothing saved
+					checkState(bctx+".state", b.State)
+				}
 				if len(b.Actions) == 0 {
 					add("%s: %s.actions must not be empty", where, bctx)
 				}

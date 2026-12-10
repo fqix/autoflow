@@ -137,3 +137,19 @@ flows:
 		t.Fatalf("a rendered name with path parts must be refused: %v", err)
 	}
 }
+
+func TestBrowserWithoutState(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  w:
+    steps:
+      - browser: {actions: [{goto: "https://example.invalid/"}]}
+`, func(r *Runner) { r.DryRun = true })
+	if err := r.Run(context.Background(), "w", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.stderr.String(), "dry-run: [browser, headless] no saved session") {
+		t.Fatalf("output:\n%s", e.stderr.String())
+	}
+}

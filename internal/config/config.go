@@ -282,7 +282,8 @@ func (i *Interact) EchoEnabled() bool { return i.Echo == nil || *i.Echo }
 
 // Browser drives a web login in a headless Chromium (Playwright). The session (cookies and
 // local storage) is loaded from State before the actions and saved there after they succeed,
-// so a check.browser on the same State can tell whether logging in again is needed.
+// so a check.browser on the same State can tell whether logging in again is needed. Without
+// State every run starts from a fresh browser and nothing is saved.
 // Intended for web systems you control; it does not try to get past bot detection.
 type Browser struct {
 	State   string          `yaml:"state"`
