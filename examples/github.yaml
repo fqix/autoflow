@@ -1,0 +1,76 @@
+# GitHub from the terminal without typing anything: gh CLI login with a token, git over HTTPS,
+# and unlocking an SSH key for git@github.com.
+#
+# GitHub's web login (password + 2FA in a browser) is not something a terminal tool should
+# drive. For that, keep the 2FA account in autoflow and paste the code when GitHub asks:
+#   autoflow otp add github --qr screen
+#   autoflow otp code github | pbcopy        # macOS; wl-copy / xclip -sel clip on Linux
+version: 1
+
+secrets:
+  # A personal access token (classic: repo, read:org, gist; fine-grained tokens are better
+  # used through GH_TOKEN). Store it with one of:
+  #   security add-generic-password -s github-token -a "$USER" -w     (macOS, prompts)
+  #   secret-tool store --label github-token service github-token     (Linux, prompts)
+  github_token: {keychain: {service: github-token}}
+  ssh_key_pass: {keychain: {service: ssh-key-passphrase}}
+
+flows:
+  gh-login:
+    desc: log gh in with the stored token (replaces the token gh keeps for the host)
+    params:
+      host: {default: github.com, desc: GitHub host (github.com or a GHES host)}
+    check:
+      run: [gh, auth, status, --hostname, "{{.params.host}}"]
+    steps:
+      - name: gh auth login --with-token
+        timeout: 60s
+        interact:
+          # gh reads the token from stdin without printing a prompt, so a small shell asks for
+          # it with echo off and pipes it in: the token never appears in argv or the
+          # environment. -icanon lifts the terminal's line-length limit for long values.
+          run:
+            - sh
+            - -c
+            - |
+              stty -echo -icanon; printf 'token: '; IFS= read -r t; stty echo icanon; echo
+              printf '%s' "$t" | gh auth login --hostname "$1" --git-protocol https --with-token
+            - sh
+            - "{{.params.host}}"
+          answers:
+            - {expect: 'token: $', send: github_token}
+          fail: ['HTTP 401', 'error validating token', 'missing required scope']
+
+  git-push-https:
+    desc: git push over HTTPS where no credential helper is set up (servers, containers)
+    params:
+      dir: {required: true, desc: path of the git checkout}
+    steps:
+      - name: git push
+        timeout: 5m
+        interact:
+          # credential.helper= drops any configured helper (osxkeychain, Git Credential
+          # Manager), so git asks on the terminal and autoflow answers. The branch needs an
+          # upstream (git push -u origin <branch> once); otherwise git stops before asking.
+          run: [git, -c, credential.helper=, -C, "{{.params.dir}}", push]
+          answers:
+            - {expect: "Username for 'https://[^']+': $", text: YOUR_GITHUB_USER}   # change this
+            - {expect: "Password for 'https://[^']+': $", send: github_token}
+          fail: ['Invalid username or (password|token)', 'Authentication failed', 'Permission to .* denied']
+
+  ssh-key-unlock:
+    desc: add a passphrase-protected SSH key to ssh-agent (for git@github.com on Linux; macOS can use the keychain)
+    # Needs a running agent (SSH_AUTH_SOCK); start one with: eval "$(ssh-agent -s)"
+    params:
+      key: {default: id_ed25519, desc: key file name under ~/.ssh}
+    # Satisfied when the agent already holds the key (matched by its fingerprint).
+    check:
+      run: [sh, -c, 'fp=$(ssh-keygen -lf "$HOME/.ssh/$1.pub" | cut -d" " -f2) && ssh-add -l | grep -qF "$fp"', sh, "{{.params.key}}"]
+    steps:
+      - name: ssh-add
+        timeout: 30s
+        interact:
+          run: [sh, -c, 'exec ssh-add "$HOME/.ssh/$1"', sh, "{{.params.key}}"]
+          answers:
+            - {expect: 'Enter passphrase for [^:]+: $', send: ssh_key_pass}
+          fail: ['Bad passphrase', 'Could not open a connection to your authentication agent']

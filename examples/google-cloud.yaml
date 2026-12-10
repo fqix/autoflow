@@ -1,0 +1,46 @@
+# Google Cloud from the terminal.
+#
+# A Google *user* login always goes through a browser (OAuth with Google's own 2FA); `gcloud auth
+# login --no-browser` only moves that browser step to another machine. autoflow does not drive
+# it. It can help in two ways:
+#   - keep the Google 2FA account in autoflow and paste the code when the browser asks:
+#       autoflow otp add google --qr screen
+#       autoflow otp code google | pbcopy     # macOS; wl-copy / xclip -sel clip on Linux
+#   - log gcloud in non-interactively as a service account (below), the way Google documents
+#     for unattended use, without leaving the key in a file.
+version: 1
+
+secrets:
+  # The service account's JSON key as a single line. Linux, from stdin:
+  #   jq -c . key.json | secret-tool store --label gcp-sa-key service gcp-sa-key && rm key.json
+  gcp_sa_key: {keychain: {service: gcp-sa-key}}
+  # On macOS `security` only takes the value in argv or a short prompt, so prefer a command source
+  # that decrypts the key on demand, for example:
+  #   gcp_sa_key: {command: "age -d -i ~/.config/age/key.txt ~/.config/gcp-sa.json.age | jq -c ."}
+  #   gcp_sa_key: {command: "op read op://Private/gcp-sa/key.json | jq -c ."}
+
+flows:
+  gcloud-sa:
+    desc: log gcloud in as a service account from a key kept in the secret store (it becomes the active account)
+    # Switch back to your own login afterwards with: gcloud config set account <you@example.com>
+    params:
+      account: {required: true, desc: "service account email (…@<project>.iam.gserviceaccount.com)"}
+    # Activation alone does not validate the key; fetching a token does.
+    check:
+      run: [gcloud, auth, print-access-token, "{{.params.account}}", --quiet]
+    steps:
+      - name: gcloud auth login --cred-file=/dev/stdin
+        timeout: 60s
+        interact:
+          # gcloud reads the key from stdin, so it never lands on disk. A key is ~2.3 KB, more
+          # than a terminal accepts per line in canonical mode (1024 bytes on macOS), hence
+          # -icanon while reading it.
+          run:
+            - sh
+            - -c
+            - |
+              stty -echo -icanon; printf 'key: '; IFS= read -r k; stty echo icanon; echo
+              printf '%s' "$k" | gcloud auth login --cred-file=/dev/stdin --quiet
+          answers:
+            - {expect: 'key: $', send: gcp_sa_key}
+          fail: ['ERROR: \(gcloud']
