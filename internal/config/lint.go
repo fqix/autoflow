@@ -11,9 +11,12 @@ import (
 	"github.com/fqix/autoflow/internal/tmpl"
 )
 
-var nameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+var (
+	nameRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	regOutRe = regexp.MustCompile(`\.reg\.([A-Za-z][A-Za-z0-9_]*)\.out\b`)
+)
 
-// Lint 检查配置中的引用、正则、模板和约束，返回全部问题（为空表示通过）。
+// Lint checks references, regexps, templates and constraints and returns every problem (empty means OK).
 func Lint(c *Config) []error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
@@ -36,6 +39,13 @@ func Lint(c *Config) []error {
 	for i, k := range c.Keep {
 		lintKeep(c, i, k, seenKeep, add)
 	}
+	for _, name := range c.FlowNames() {
+		// After a handoff the terminal stays with the user until the process exits;
+		// a second handoff in the same run would compete for the same stdin.
+		if n := c.HandoffCount(name); n > 1 {
+			add("flow %s: 含有 %d 个 handoff step（包括经 ensure 引入的）；一次运行最多只能交还一次终端", name, n)
+		}
+	}
 	if cyc := findEnsureCycle(c); cyc != "" {
 		add("ensure 存在循环依赖: %s", cyc)
 	}
@@ -52,6 +62,9 @@ func lintKeep(c *Config, i int, k KeepEntry, seen map[string]bool, add func(stri
 	where += "(" + k.ID() + ")"
 	if f.Check == nil {
 		add("%s: flow %s 没有 check，无法判断会话是否有效", where, k.Flow)
+	}
+	if c.UsesHandoff(k.Flow) {
+		add("%s: flow %s（或它 ensure 的 flow）含有 handoff，后台续期不能交还终端", where, k.Flow)
 	}
 	for pk, pv := range k.Params {
 		p, ok := f.Params[pk]
@@ -178,9 +191,21 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			add("%s: param %q 同时设置了 required 和 default", where, pname)
 		}
 	}
+	// Outputs of sensitive registers must never appear in templates (they would end up in argv or logs).
+	sensitive := map[string]bool{}
+	for _, st := range append(append([]Step{}, f.Steps...), f.OnFail...) {
+		if st.Sensitive && st.Register != "" {
+			sensitive[st.Register] = true
+		}
+	}
 	checkTmpl := func(ctx, s string) {
 		if err := tmpl.Check(s); err != nil {
 			add("%s: %s 模板错误: %w", where, ctx, err)
+		}
+		for _, m := range regOutRe.FindAllStringSubmatch(s, -1) {
+			if sensitive[m[1]] {
+				add("%s: %s 引用了敏感 register %q 的输出；敏感值只能用 interact 的 send_reg 发送", where, ctx, m[1])
+			}
 		}
 	}
 	checkCmd := func(ctx string, cmd Command) {
@@ -227,79 +252,99 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 		}
 	}
 	registered := map[string]bool{}
-	for i, s := range f.Steps {
-		ctx := fmt.Sprintf("steps[%d]", i)
-		if s.Name != "" {
-			ctx += "(" + s.Name + ")"
-		}
-		checkTmpl(ctx+".when", s.When)
-		if s.Retry != nil && s.Retry.Times < 0 {
-			add("%s: %s.retry.times 不能为负", where, ctx)
-		}
-		if s.Register != "" {
-			if !nameRe.MatchString(s.Register) {
-				add("%s: %s.register 名字只能以字母开头，包含字母、数字、_ -", where, ctx)
+	lintSteps := func(kind string, steps []Step) {
+		for i, s := range steps {
+			ctx := fmt.Sprintf("%s[%d]", kind, i)
+			if s.Name != "" {
+				ctx += "(" + s.Name + ")"
 			}
-			registered[s.Register] = true
-		}
-		switch s.Kind() {
-		case "":
-			add("%s: %s 必须且只能指定 run / interact / ensure 之一", where, ctx)
-		case "run":
-			checkCmd(ctx+".run", s.Run)
-		case "interact":
-			in := s.Interact
-			checkCmd(ctx+".interact.run", in.Run)
-			if len(in.Answers) == 0 {
-				add("%s: %s.interact.answers 不能为空", where, ctx)
+			checkTmpl(ctx+".when", s.When)
+			if s.Retry != nil && s.Retry.Times < 0 {
+				add("%s: %s.retry.times 不能为负", where, ctx)
 			}
-			for j, a := range in.Answers {
-				actx := fmt.Sprintf("%s.interact.answers[%d]", ctx, j)
-				if a.Expect == "" {
-					add("%s: %s.expect 不能为空", where, actx)
+			if s.Sensitive && (s.Kind() != "run" || s.Register == "") {
+				add("%s: %s.sensitive 只能用于带 register 的 run step", where, ctx)
+			}
+			if s.Register != "" {
+				if !nameRe.MatchString(s.Register) {
+					add("%s: %s.register 名字只能以字母开头，包含字母、数字、_ -", where, ctx)
 				}
-				checkRe(actx+".expect", a.Expect)
-				switch {
-				case a.Send != "" && a.Text != "":
-					add("%s: %s 的 send 和 text 只能二选一", where, actx)
-				case a.Send == "" && a.Text == "":
-					add("%s: %s 必须指定 send（secret 名）或 text（字面量）", where, actx)
-				case a.Send != "":
-					if _, ok := c.Secrets[a.Send]; !ok {
-						add("%s: %s.send 引用了不存在的 secret %q", where, actx, a.Send)
+				registered[s.Register] = true
+			}
+			switch s.Kind() {
+			case "":
+				add("%s: %s 必须且只能指定 run / interact / ensure 之一", where, ctx)
+			case "run":
+				checkCmd(ctx+".run", s.Run)
+			case "interact":
+				in := s.Interact
+				checkCmd(ctx+".interact.run", in.Run)
+				if in.Handoff && !in.EchoEnabled() {
+					add("%s: %s.interact.handoff 需要 echo 开启（交还终端后要能看到输出）", where, ctx)
+				}
+				if len(in.Answers) == 0 {
+					add("%s: %s.interact.answers 不能为空", where, ctx)
+				}
+				for j, a := range in.Answers {
+					actx := fmt.Sprintf("%s.interact.answers[%d]", ctx, j)
+					if a.Expect == "" {
+						add("%s: %s.expect 不能为空", where, actx)
+					}
+					checkRe(actx+".expect", a.Expect)
+					n := 0
+					for _, v := range []string{a.Send, a.Text, a.SendReg} {
+						if v != "" {
+							n++
+						}
+					}
+					switch {
+					case n > 1:
+						add("%s: %s 的 send、text、send_reg 只能三选一", where, actx)
+					case n == 0:
+						add("%s: %s 必须指定 send（secret 名）、text（字面量）或 send_reg（register 名）", where, actx)
+					case a.Send != "":
+						if _, ok := c.Secrets[a.Send]; !ok {
+							add("%s: %s.send 引用了不存在的 secret %q", where, actx, a.Send)
+						}
+					case a.SendReg != "":
+						if !registered[a.SendReg] {
+							add("%s: %s.send_reg 引用的 register %q 不存在，或定义在当前 step 之后", where, actx, a.SendReg)
+						}
+					}
+					if a.Max < 0 {
+						add("%s: %s.max 不能为负", where, actx)
 					}
 				}
-				if a.Max < 0 {
-					add("%s: %s.max 不能为负", where, actx)
+				for j, re := range in.Success {
+					checkRe(fmt.Sprintf("%s.interact.success[%d]", ctx, j), re)
 				}
-			}
-			for j, re := range in.Success {
-				checkRe(fmt.Sprintf("%s.interact.success[%d]", ctx, j), re)
-			}
-			for j, re := range in.Fail {
-				checkRe(fmt.Sprintf("%s.interact.fail[%d]", ctx, j), re)
-			}
-		case "ensure":
-			e := s.Ensure
-			target, ok := c.Flows[e.Flow]
-			if !ok {
-				add("%s: %s.ensure 引用了不存在的 flow %q", where, ctx, e.Flow)
-				break
-			}
-			if target.Check == nil {
-				add("%s: %s.ensure 的目标 flow %q 没有 check，无法判断是否已满足", where, ctx, e.Flow)
-			}
-			for k, v := range e.Params {
-				if _, ok := target.Params[k]; !ok {
-					add("%s: %s.ensure 传了 flow %q 未声明的 param %q", where, ctx, e.Flow, k)
+				for j, re := range in.Fail {
+					checkRe(fmt.Sprintf("%s.interact.fail[%d]", ctx, j), re)
 				}
-				checkTmpl(ctx+".ensure.params."+k, v)
+			case "ensure":
+				e := s.Ensure
+				target, ok := c.Flows[e.Flow]
+				if !ok {
+					add("%s: %s.ensure 引用了不存在的 flow %q", where, ctx, e.Flow)
+					break
+				}
+				if target.Check == nil {
+					add("%s: %s.ensure 的目标 flow %q 没有 check，无法判断是否已满足", where, ctx, e.Flow)
+				}
+				for k, v := range e.Params {
+					if _, ok := target.Params[k]; !ok {
+						add("%s: %s.ensure 传了 flow %q 未声明的 param %q", where, ctx, e.Flow, k)
+					}
+					checkTmpl(ctx+".ensure.params."+k, v)
+				}
 			}
 		}
 	}
+	lintSteps("steps", f.Steps)
+	lintSteps("on_fail", f.OnFail)
 }
 
-// findEnsureCycle 用 DFS 找 ensure 依赖环，返回形如 a -> b -> a 的描述。
+// findEnsureCycle finds an ensure cycle with DFS and describes it as a -> b -> a.
 func findEnsureCycle(c *Config) string {
 	const (
 		white = iota
@@ -313,7 +358,7 @@ func findEnsureCycle(c *Config) string {
 		color[n] = gray
 		stack = append(stack, n)
 		if f := c.Flows[n]; f != nil {
-			for _, s := range f.Steps {
+			for _, s := range append(append([]Step{}, f.Steps...), f.OnFail...) {
 				if s.Ensure == nil {
 					continue
 				}

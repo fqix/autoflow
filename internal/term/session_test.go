@@ -13,9 +13,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 )
 
-// 测试二进制在 AUTOFLOW_FAKE 非空时扮演交互程序（模拟 tsh 等），见 fakeMain。
+// With AUTOFLOW_FAKE set, the test binary acts as an interactive program (like tsh); see fakeMain.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv("AUTOFLOW_FAKE"); mode != "" {
 		os.Exit(fakeMain(mode))
@@ -60,12 +62,23 @@ func fakeMain(mode string) int {
 		time.Sleep(30 * time.Second)
 		return 0
 	case "bg":
-		// 模拟 ssh -f：认证后派生一个继续持有 pty 的后台进程，自己立即退出。
+		// Like ssh -f: after auth, start a background process that keeps the pty, then exit.
 		ask("[OTP Code]: ")
 		c := exec.Command("sleep", "5")
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		_ = c.Start()
 		return 0
+	case "handoff":
+		ask("[OTP Code]: ")
+		fmt.Println("Welcome")
+		line := ask("$ ")
+		fmt.Printf("you typed: %s\n", line)
+		return 0
+	case "handoff-exit3":
+		ask("[OTP Code]: ")
+		fmt.Println("Welcome")
+		ask("$ ")
+		return 3
 	case "exit3":
 		fmt.Println("bye")
 		return 3
@@ -127,7 +140,7 @@ func TestRunLoginAndRedaction(t *testing.T) {
 		t.Fatalf("answered=%v", res.Answered)
 	}
 	got := out.String()
-	// pty 默认回显输入，回显里的秘密必须被屏蔽。
+	// The pty echoes input by default; secrets in the echo must be masked.
 	for _, s := range []string{fakePassword, fakeOTP} {
 		if strings.Contains(got, s) || strings.Contains(res.Tail, s) || strings.Contains(strings.Join(logs, "\n"), s) {
 			t.Fatalf("秘密 %q 泄露到输出/日志", s)
@@ -255,5 +268,151 @@ func TestANSIStripperAcrossWrites(t *testing.T) {
 	}
 	if got, want := out.String(), "Enter password:\r\nok\n"; got != want {
 		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestHandoffPassesInputAndRestoresTerminal(t *testing.T) {
+	userPty, userTTY, err := pty.Open() // stands in for the user's terminal
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = userPty.Close(); _ = userTTY.Close() }()
+	before, err := getTermios(userTTY.Fd())
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, env := fakeArgv(t, "handoff")
+	var out safeBuf
+	type result struct {
+		res Result
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := Run(context.Background(), Options{
+			Argv: argv, Env: env, Handoff: true, Stdin: userTTY, Out: &out,
+			Timeout: time.Second, // must stop applying after handoff
+			Answers: []Answer{{Re: regexp.MustCompile(`\[OTP Code\]:`), Label: "otp", Max: 1, Secret: true, Value: val(fakeOTP)}},
+		})
+		done <- result{res, err}
+	}()
+	waitFor(t, &out, "Welcome")
+	time.Sleep(1500 * time.Millisecond) // longer than Timeout: proves the timeout is off after handoff
+	if _, err := userPty.Write([]byte("hello\r")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Run: %v\n%s", r.err, out.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("handoff 后程序没有结束:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "you typed: hello") {
+		t.Fatalf("用户输入应透传给程序:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), fakeOTP) {
+		t.Fatal("handoff 后仍应屏蔽已发送的秘密")
+	}
+	after, err := getTermios(userTTY.Fd())
+	if err != nil || after.Lflag != before.Lflag || after.Iflag != before.Iflag {
+		t.Fatalf("退出后终端模式应恢复: before=%#x after=%#x err=%v", before.Lflag, after.Lflag, err)
+	}
+}
+
+func TestHandoffRequiresTTY(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	argv, env := fakeArgv(t, "handoff")
+	_, err = Run(context.Background(), Options{Argv: argv, Env: env, Handoff: true, Stdin: f,
+		Answers: []Answer{{Re: regexp.MustCompile(`x`), Label: "x", Value: val("x")}}})
+	if !errors.Is(err, ErrNoTTY) {
+		t.Fatalf("want ErrNoTTY, got %v", err)
+	}
+}
+
+func waitFor(t *testing.T, b *safeBuf, s string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(b.String(), s) {
+		if time.Now().After(deadline) {
+			t.Fatalf("等待 %q 超时:\n%s", s, b.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRedactorHoldsOnlyPossibleSecretPrefix(t *testing.T) {
+	var out bytes.Buffer
+	r := &redactor{w: &out}
+	r.add([]byte("424242"))
+	r.Write([]byte("Welcome\r\n$ "))
+	if out.String() != "Welcome\r\n$ " {
+		t.Fatalf("与秘密无关的输出应立即写出: %q", out.String())
+	}
+	r.Write([]byte("code 42"))
+	if out.String() != "Welcome\r\n$ code " {
+		t.Fatalf("可能是秘密开头的尾部应暂存: %q", out.String())
+	}
+	r.Write([]byte("4242 end"))
+	r.flush()
+	if got := out.String(); got != "Welcome\r\n$ code "+Mask+" end" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestInheritSizeIgnoresZero(t *testing.T) {
+	src, srcTTY, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src.Close(); _ = srcTTY.Close() }()
+	dst, dstTTY, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dst.Close(); _ = dstTTY.Close() }()
+	_ = pty.Setsize(dst, &pty.Winsize{Rows: 40, Cols: 160})
+	_ = pty.Setsize(src, &pty.Winsize{Rows: 0, Cols: 0})
+	inheritSize(srcTTY, dst)
+	if ws, _ := pty.GetsizeFull(dstTTY); ws.Rows != 40 || ws.Cols != 160 {
+		t.Fatalf("0x0 不应覆盖原尺寸: %+v", ws)
+	}
+	_ = pty.Setsize(src, &pty.Winsize{Rows: 50, Cols: 200})
+	inheritSize(srcTTY, dst)
+	if ws, _ := pty.GetsizeFull(dstTTY); ws.Rows != 50 || ws.Cols != 200 {
+		t.Fatalf("有效尺寸应同步: %+v", ws)
+	}
+}
+
+func TestHandoffNonZeroExitIsNotAFailure(t *testing.T) {
+	userPty, userTTY, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = userPty.Close(); _ = userTTY.Close() }()
+	argv, env := fakeArgv(t, "handoff-exit3")
+	var out safeBuf
+	done := make(chan error, 1)
+	var res Result
+	go func() {
+		var err error
+		res, err = Run(context.Background(), Options{Argv: argv, Env: env, Handoff: true, Stdin: userTTY, Out: &out, Timeout: 10 * time.Second,
+			Answers: []Answer{{Re: regexp.MustCompile(`\[OTP Code\]:`), Label: "otp", Max: 1, Secret: true, Value: val(fakeOTP)}}})
+		done <- err
+	}()
+	waitFor(t, &out, "Welcome")
+	_, _ = userPty.Write([]byte("bye\r"))
+	select {
+	case err := <-done:
+		if err != nil || res.ExitCode != 3 {
+			t.Fatalf("handoff 后的非 0 退出码不应算失败: err=%v exit=%d", err, res.ExitCode)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("没有结束")
 	}
 }

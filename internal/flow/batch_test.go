@@ -49,13 +49,13 @@ func TestBatchParallelEnsureOnceAndOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// login 只能执行一次：4 个目标同时 ensure，其余等第一个完成后 check 通过跳过。
+	// login must run once: 4 targets ensure it concurrently; the rest wait and skip on the check.
 	count, _ := os.ReadFile(filepath.Join(e.dir, "count"))
 	if n := strings.Count(string(count), "x"); n != 1 {
 		t.Fatalf("ensure 目标被执行了 %d 次，应为 1\n%s", n, e.stderr.String())
 	}
-	// 并行：每个目标睡 0.4s 后数一下已经开始的目标数；串行时最多只能看到「自己 + 之前的」，
-	// 第一个目标看到 1；并发时第一个结束的目标也能看到多个。
+	// Parallelism: each target sleeps 0.4s and then counts the started targets. Run serially, the
+	// first target would see 1; run concurrently, it sees several.
 	maxSeen := 0
 	for _, h := range []string{"a", "b", "c", "d"} {
 		b, _ := os.ReadFile(filepath.Join(e.dir, "seen-"+h))

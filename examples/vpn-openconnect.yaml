@@ -1,0 +1,32 @@
+# VPN login with openconnect: sudo password + VPN password + TOTP computed by autoflow.
+# sudo -p sets a distinct prompt so the two password prompts cannot be confused.
+version: 1
+
+secrets:
+  vpn_sudo_pw: {keychain: {service: sudo-local}}
+  vpn_pw:      {keychain: {service: corp-vpn}}
+  vpn_seed:    {keychain: {service: corp-vpn-totp-seed}}   # base32 seed from the VPN's QR code
+  vpn_otp:     {totp: {seed: vpn_seed}}
+
+flows:
+  vpn:
+    desc: connect the corporate VPN (openconnect, password + TOTP)
+    check: {run: "ping -c 1 -t 2 intranet.example.com"}    # reachable means connected
+    steps:
+      - interact:
+          run: [sudo, -p, "SUDO-PASSWORD:", openconnect, --background, --user=alice, vpn.example.com]
+          answers:
+            - {expect: 'SUDO-PASSWORD:', send: vpn_sudo_pw}
+            - {expect: '(?i)^password:\s*$|\nPassword:\s*$', send: vpn_pw}
+            - {expect: '(?i)(verification code|otp|token).*:\s*$', send: vpn_otp}
+          success: ['Continuing in background']
+          fail: ['(?i)login failed|authentication failed|incorrect']
+        timeout: 2m
+
+  vpn-down:
+    desc: disconnect the VPN
+    check: {run: "! pgrep -x openconnect"}                 # nothing running means already down
+    steps:
+      - interact:
+          run: [sudo, -p, "SUDO-PASSWORD:", pkill, -x, openconnect]
+          answers: [{expect: 'SUDO-PASSWORD:', send: vpn_sudo_pw}]

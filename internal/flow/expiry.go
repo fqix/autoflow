@@ -10,7 +10,7 @@ import (
 	"github.com/fqix/autoflow/internal/config"
 )
 
-// expiryLayouts 是 check.expires 未指定 expires_layout 时依次尝试的时间格式。
+// expiryLayouts are tried in order when check.expires has no expires_layout.
 var expiryLayouts = []string{
 	time.RFC3339,
 	"2006-01-02 15:04:05 -0700 MST", // tsh status: 2026-12-11 00:25:06 +0800 CST
@@ -22,8 +22,8 @@ var expiryLayouts = []string{
 	time.ANSIC,
 }
 
-// parseExpiry 从 check 输出中解析到期时间。ok=false 表示 check 没有配置到期解析；
-// 配置了但没解析出来时返回错误。没有时区的时间按本地时区处理。
+// parseExpiry extracts the expiry from check output. ok=false means no expiry parsing is configured;
+// an error means it is configured but nothing could be parsed. Times without a zone are local.
 func parseExpiry(c *config.Check, out []byte, now time.Time) (time.Time, bool, error) {
 	if !c.HasExpiry() {
 		return time.Time{}, false, nil

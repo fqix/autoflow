@@ -1,0 +1,51 @@
+# Database shells: the password prompt is answered from the keychain, then the terminal is
+# handed back so you can work in psql / mysql as usual.
+version: 1
+
+secrets:
+  pg_pw:    {keychain: {service: pg-staging, account: app}}
+  mysql_pw: {keychain: {service: mysql-staging, account: app}}
+
+inventory:
+  pg-hosts: [pg-staging-1.example.com, pg-staging-2.example.com]
+
+flows:
+  psql:
+    desc: psql shell on a staging database
+    params:
+      host: {allow_from: pg-hosts, default: pg-staging-1.example.com}
+      db:   {default: app}
+    steps:
+      - interact:
+          run: [psql, -h, "{{.params.host}}", -U, app, -d, "{{.params.db}}", -W]
+          answers: [{expect: 'Password( for user \S+)?:\s*$', send: pg_pw}]
+          success: ['=>\s*$|=#\s*$']                     # the psql prompt
+          fail: ['password authentication failed']
+          handoff: true
+        timeout: 30s
+
+  mysql:
+    desc: mysql shell on the staging database
+    steps:
+      - interact:
+          run: [mysql, -h, mysql-staging.example.com, -u, app, -p]
+          answers: [{expect: 'Enter password:', send: mysql_pw}]
+          success: ['mysql>\s*$']
+          fail: ['Access denied']
+          handoff: true
+        timeout: 30s
+
+  # Non-interactive query across both hosts in parallel (no handoff, so batch works):
+  #   autoflow run pg-row-count --targets pg-hosts --json
+  pg-row-count:
+    desc: count rows of a table on each staging host
+    params:
+      host:  {allow_from: pg-hosts}
+      table: {allow: [users, orders], default: users}
+    steps:
+      - interact:
+          run: [psql, -h, "{{.params.host}}", -U, app, -d, app, -W, -tA, -c, "select count(*) from {{.params.table}}"]
+          answers: [{expect: 'Password( for user \S+)?:\s*$', send: pg_pw}]
+          fail: ['password authentication failed', 'ERROR:']
+        register: rows
+        timeout: 30s

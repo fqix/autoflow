@@ -161,7 +161,7 @@ func TestRenewWhenInvalid(t *testing.T) {
 func TestMinRenewGap(t *testing.T) {
 	h := newHarness(t, "keep: [{flow: sess, renew_before: 30m, interval: 5m, min_renew_gap: 10m}]\n")
 	h.setExp(10 * time.Minute)
-	// 续期后到期时间有延长、但仍在续期窗口内（例如服务端只签发短证书）：不能每一轮都重新登录。
+	// The expiry moves but stays inside the renewal window (e.g. short-lived certs): do not log in on every pass.
 	t.Setenv("NEWEXP", h.now.Add(20*time.Minute).Format(time.RFC3339))
 	k := h.keeper()
 	mustInit(t, k, false)
@@ -354,7 +354,7 @@ func TestPassAllIgnoresSchedule(t *testing.T) {
 	k := h.keeper()
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
-	h.setExp(10 * time.Minute) // 会话被外部改成快到期，但还没到计划检查时间
+	h.setExp(10 * time.Minute) // the session nears expiry externally, before the scheduled check
 	t.Setenv("NEWEXP", h.now.Add(12*time.Hour).Format(time.RFC3339))
 	k.Pass(context.Background(), false)
 	if h.count("renews") != 0 {
@@ -370,7 +370,7 @@ func TestRenewThatDoesNotExtendExpiryIsAFailure(t *testing.T) {
 	h := newHarness(t, "keep: [{flow: sess, renew_before: 13h, interval: 5m, min_renew_gap: 10m, max_failures: 2}]\n")
 	exp := h.now.Add(11 * time.Hour)
 	h.setExp(11 * time.Hour)
-	t.Setenv("NEWEXP", exp.Format(time.RFC3339)) // 重新登录后到期时间不变
+	t.Setenv("NEWEXP", exp.Format(time.RFC3339)) // the expiry is unchanged after logging in again
 	k := h.keeper()
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
@@ -426,7 +426,7 @@ func TestExpiresClearedWhenInvalid(t *testing.T) {
 	k := h.keeper()
 	mustInit(t, k, false)
 	k.Pass(context.Background(), false)
-	k.entries["sess"].LastRenew = h.now // 让下一轮处于 min_renew_gap 内，只检查不续期
+	k.entries["sess"].LastRenew = h.now // keep the next pass within min_renew_gap: check only, no renewal
 	if err := os.Remove(filepath.Join(h.dir, "exp")); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestResetMarkerWhileRunning(t *testing.T) {
 	if st := h.state(k, "bad"); st.Status != StatusDisabled {
 		t.Fatalf("应已停用: %+v", st)
 	}
-	if err := os.WriteFile(filepath.Join(h.dir, "never"), nil, 0o600); err != nil { // 修好问题
+	if err := os.WriteFile(filepath.Join(h.dir, "never"), nil, 0o600); err != nil { // fix the problem
 		t.Fatal(err)
 	}
 	if err := RequestReset(k.StatePath); err != nil {

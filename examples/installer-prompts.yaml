@@ -1,0 +1,23 @@
+# Answer the yes/no and license questions of an interactive installer.
+# text answers are literals; max > 1 allows the same question several times.
+version: 1
+
+flows:
+  install-tool:
+    desc: run an interactive installer unattended
+    params:
+      version: {default: "1.4.2"}
+    check: {run: "tool --version | grep -F {{quote .params.version}}"}
+    steps:
+      - run: [curl, -fsSLo, /tmp/install-tool.sh, "https://example.com/tool/{{.params.version}}/install.sh"]
+      - interact:
+          run: [sh, /tmp/install-tool.sh]
+          answers:
+            - {expect: '(?i)accept the license.*\[y/N\]', text: "y"}
+            - {expect: '(?i)install to .*\? \[Y/n\]', text: "Y"}
+            - {expect: '(?i)continue\? \[y/N\]', text: "y", max: 3}
+          success: ['(?i)installation complete']
+          fail: ['(?i)error|aborted']
+        timeout: 10m
+    on_fail:
+      - run: [rm, -f, /tmp/install-tool.sh]

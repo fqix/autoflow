@@ -2,9 +2,9 @@ package term
 
 import "io"
 
-// ansiStripper 去掉转发输出里的终端控制序列（CSI、OSC 等），
-// 例如 tsh 启动时发出的终端查询 ESC]11;? 和 ESC[6n，避免在日志里显示成乱码。
-// 状态跨 Write 保留，序列被拆在两次 Write 之间也能正确处理。
+// ansiStripper removes terminal control sequences (CSI, OSC, ...) from forwarded output,
+// such as the ESC]11;? and ESC[6n queries tsh sends at startup, so logs stay readable.
+// State is kept across writes, so sequences split between writes are handled.
 type ansiStripper struct {
 	w     io.Writer
 	state int
@@ -12,10 +12,10 @@ type ansiStripper struct {
 
 const (
 	stNormal = iota
-	stEsc    // 读到 ESC
-	stCSI    // ESC [ ... 直到 0x40–0x7E
-	stOSC    // ESC ] ... 直到 BEL 或 ESC \
-	stOSCEsc // OSC 中读到 ESC
+	stEsc    // saw ESC
+	stCSI    // ESC [ ... until 0x40–0x7E
+	stOSC    // ESC ] ... until BEL or ESC \
+	stOSCEsc // saw ESC inside OSC
 )
 
 func (a *ansiStripper) Write(p []byte) (int, error) {
@@ -27,7 +27,7 @@ func (a *ansiStripper) Write(p []byte) (int, error) {
 				a.state = stEsc
 				continue
 			}
-			// 保留换行、回车、制表符，丢弃其他 C0 控制字符（如 BEL）。
+			// Keep LF, CR and TAB; drop other C0 controls (such as BEL).
 			if c < 0x20 && c != '\n' && c != '\r' && c != '\t' {
 				continue
 			}
@@ -39,7 +39,7 @@ func (a *ansiStripper) Write(p []byte) (int, error) {
 			case ']', 'P', '_', '^':
 				a.state = stOSC
 			default:
-				a.state = stNormal // 两字节序列，如 ESC =
+				a.state = stNormal // two-byte sequence such as ESC =
 			}
 		case stCSI:
 			if c >= 0x40 && c <= 0x7e {

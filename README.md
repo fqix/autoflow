@@ -1,172 +1,202 @@
 # autoflow
 
-配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行，或者常驻后台保持登录会话。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
+English | [简体中文](README.zh-CN.md)
 
-- **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送
-- **多步编排**：`run` / `interact` / `ensure` 三种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`
-- **幂等**：flow 可声明 `check`，已满足就跳过；执行完再检查一次，确认真的达成
-- **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，可用 launchd 开机常驻
-- **批量**：`--targets` 按 inventory 分组或列表并发执行同一个 flow，输出带目标前缀，最后给汇总表或 `--json`；多个目标同时 `ensure` 同一个登录 flow 时只会登录一次
-- **安全默认值**：秘密不进 argv / 环境变量 / 模板 / 日志；同一提示默认只答 1 次，防止反复输错锁号；`ssh_direct` guard 拒绝经过跳板的目标
+Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
 
-## 安装
+- **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`)
+- **Multi-step flows**: `run` / `interact` / `ensure` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`; `on_fail` cleanup when something fails
+- **Idempotent**: a flow can declare a `check`; it is skipped when the check already passes and re-checked after running
+- **Batch**: `--targets` runs one flow over an inventory group or a list in parallel, with per-target prefixed output and a summary table or `--json`; when many targets `ensure` the same login flow, it logs in only once
+- **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying; launchd can start it at login
+- **Safe defaults**: secrets never appear in argv, env vars, templates or logs; each prompt is answered at most once by default so a wrong credential cannot lock the account; the `ssh_direct` guard refuses targets reached through a jump host
+
+## Install
 
 ```bash
 go install github.com/fqix/autoflow/cmd/autoflow@latest
 ```
 
-或者 clone 后在仓库目录执行 `go install ./cmd/autoflow`。需要 Go 1.27+。用到钥匙串来源时只支持 macOS（调用 `security`）；其他来源和 pty 引擎在 Linux 上同样可用。
+Or clone the repo and run `go install ./cmd/autoflow`. Requires Go 1.27+ on macOS or Linux. The keychain source and launchd support are macOS only (they call `security` and `launchctl`).
 
-## 快速开始
+## Quick start
 
 ```bash
 mkdir -p ~/.config/autoflow
-cp examples/autoflow.example.yaml ~/.config/autoflow/10-mfa.yaml   # 按本机环境修改
-autoflow lint                       # 校验配置
-autoflow secrets check              # 逐个验证秘密来源可用（只显示长度）
-autoflow run teleport --dry-run     # 看执行计划：会跑 guard 和 check，不取秘密、不执行 step
-autoflow run teleport               # 执行；已登录时直接跳过
+cp examples/autoflow.example.yaml ~/.config/autoflow/10-mfa.yaml   # adapt to your setup
+autoflow lint                       # validate the config
+autoflow secrets check              # check every secret source (prints lengths only)
+autoflow run teleport --dry-run     # show the plan: runs guards and checks, fetches no secret, runs no step
+autoflow run teleport               # run it; skipped when already logged in
 ```
 
-配置路径默认是 `$AUTOFLOW_CONFIG`，否则 `~/.config/autoflow`。路径可以是单个文件，也可以是目录：目录下所有 `*.yaml` / `*.yml` 按文件名顺序合并，同名的 var / secret / flow 会报错。
+More examples (VPN, database shells, network devices, Kubernetes batches, deploy with rollback, one-time tokens, installers) are in [examples/](examples/README.md).
 
-## 配置参考
+The config path is `$AUTOFLOW_CONFIG`, else `~/.config/autoflow`. It may be a single file or a directory: all `*.yaml` / `*.yml` files in it are merged in file-name order, and duplicate var / secret / flow / inventory names are errors.
+
+## Configuration reference
 
 ```yaml
 version: 1
-vars:                         # 模板里用 {{.vars.名字}}
+vars:                         # use as {{.vars.name}} in templates
   proxy: tp.example.com:443
 
-secrets:                      # 每个 secret 只能有一种来源
-  pw:   {keychain: {service: teleport, account: alice}}   # account 可省略
-  otp:  {cotp: {issuer: Teleport, label: alice}}         # 主密码默认取钥匙串 cotp-master，可用 master: <secret> 覆盖
+secrets:                      # exactly one source per secret
+  pw:   {keychain: {service: teleport, account: alice}}   # account is optional
+  otp:  {cotp: {issuer: Teleport, label: alice}}         # master password from keychain service cotp-master unless master: <secret>
   seed: {env: VPN_SEED}
-  vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # 内置 RFC 6238
-  tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
+  vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # built-in RFC 6238
+  tok:  {command: "gopass show -o x"}                    # stdout, trailing newline removed
 
-inventory:                    # 批量目标分组（ssh 别名、kube context 等）
+inventory:                    # batch target groups (ssh aliases, kube contexts, ...)
   dev: [host-a, host-b]
 
 flows:
   name:
-    desc: 说明
-    params:                   # -p key=value 传入，模板里用 {{.params.key}}
-      host: {desc: 目标, allow: [a, b], allow_from: dev, default: a}   # allow ∪ inventory[allow_from]；也可 required: true
+    desc: description
+    params:                   # pass with -p key=value, use as {{.params.key}}
+      host: {desc: target, allow: [a, b], allow_from: dev, default: a}   # allow ∪ inventory[allow_from]; or required: true
     guards:
-      - ssh_direct: "{{.params.host}}"                    # ssh -G 检查，拒绝 ProxyJump / ProxyCommand
-    check: {run: "cmd", ok: '正则', not_ok: '正则', timeout: 30s,
-            expires: 'Valid until:\s+(.+?) \[',   # 可选：第 1 组是到期时间，供 keep 提前续期
-            expires_in: 'valid for (\S+?)\]'}      # 可选：第 1 组是剩余时长（Go 时长格式）
+      - ssh_direct: "{{.params.host}}"                    # ssh -G check: refuse ProxyJump / ProxyCommand
+    check: {run: "cmd", ok: 'regexp', not_ok: 'regexp', timeout: 30s,
+            expires: 'Valid until:\s+(.+?) \[',   # optional: group 1 is the expiry time, used by keep
+            expires_in: 'valid for (\S+?)\]'}      # optional: group 1 is the remaining lifetime (Go duration)
     steps:
-      - name: 可选的显示名
-        run: "shell 命令"          # 字符串经 /bin/sh -c；数组直接 exec（推荐，免转义）
-        register: out              # 之后可用 {{.reg.out.out}} / {{.reg.out.rc}}
-        when: '{{contains .reg.x.out "y"}}'   # 渲染结果为空、false、0、no 时跳过
+      - name: optional display name
+        run: "shell command"       # a string runs via /bin/sh -c; a list is exec'd directly (recommended)
+        register: out              # later: {{.reg.out.out}} / {{.reg.out.rc}}
+        when: '{{contains .reg.x.out "y"}}'   # skipped when it renders to "", false, 0 or no
         retry: {times: 2, delay: 5s}
         timeout: 30s
         ignore_error: false
+      - run: [vault, read, -field=token, secret/x]
+        register: tok
+        sensitive: true            # never forwarded, logged or usable in templates; only via send_reg
       - interact:
           run: [prog, arg]
-          answers:
-            - {expect: '正则', send: secret名, max: 1}    # send 与 text 二选一
+          answers:                 # exactly one of send (secret) / text (literal) / send_reg (register)
+            - {expect: 'regexp', send: secret-name, max: 1}
+            - {expect: 'Token:', send_reg: tok}
             - {expect: 'Continue\?', text: "y"}
-          success: ['正则']        # 配置了就必须出现，否则失败
-          fail: ['正则']           # 出现即中止，且不重试
-          echo: true               # 是否转发输出（已屏蔽秘密、去掉终端控制序列）
-      - ensure: other-flow         # 或 {flow: other, params: {k: v}}；目标必须有 check
+          success: ['regexp']      # when set, must appear or the step fails
+          fail: ['regexp']         # aborts immediately and is never retried
+          echo: true               # forward output (secrets masked, control sequences stripped)
+          handoff: false           # true: hand the terminal to you after login
+      - ensure: other-flow         # or {flow: other, params: {k: v}}; the target needs a check
+    on_fail:                       # runs when a step fails (or the check still fails afterwards)
+      - run: 'echo {{quote .fail.step}} failed: {{quote .fail.error}} >> ~/autoflow-failures.log'   # quote keeps it shell-safe
 
-keep:                         # 会话保持条目，只有列在这里的才会被 autoflow keep 自动续期
+keep:                         # sessions kept alive by autoflow keep; only listed entries are touched
   - flow: name
     params: {host: host-a}
-    renew_before: 30m         # check 能解析到期时间时，剩余少于它就提前续期（默认 30m）
-    interval: 5m              # 最长检查间隔（默认 5m，最小 30s）
-    min_renew_gap: 10m        # 两次续期最短间隔（默认 10m）
-    max_failures: 3           # 连续失败几次后停用（默认 3）
+    renew_before: 30m         # with a parsable expiry, renew once less than this remains (default 30m)
+    interval: 5m              # longest gap between checks (default 5m, minimum 30s)
+    min_renew_gap: 10m        # shortest gap between renewals (default 10m)
+    max_failures: 3           # consecutive failures before the entry is disabled (default 3)
 ```
 
-模板是 Go `text/template`，引用不存在的 key 会报错。可用函数：`env`、`contains`、`hasPrefix`、`hasSuffix`、`trim`、`lower`、`upper`，以及 `quote`（生成 shell 单引号字面量，在字符串形式的命令里拼接参数时使用）。
+Templates use Go `text/template`; referencing a missing key is an error. Functions: `env`, `contains`, `hasPrefix`, `hasSuffix`, `trim`, `lower`, `upper`, and `quote` (a shell single-quoted literal, for string-form commands).
 
-## 命令与退出码
+## Commands and exit codes
 
-| 命令 | 说明 |
+| Command | Description |
 |---|---|
-| `autoflow list` | 列出 flow 和参数 |
-| `autoflow lint` | 校验引用、正则、模板、参数约束、ensure 循环 |
-| `autoflow check <flow> [-p k=v]` | 只执行 check：满足退出 0，不满足退出 1 |
-| `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | 执行；`--force` 忽略顶层 check |
-| `autoflow secrets check [name...]` | 验证秘密来源，只显示来源和长度 |
+| `autoflow list` | list flows, parameters and inventory groups |
+| `autoflow lint` | validate references, regexps, templates, parameter constraints and ensure cycles |
+| `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise |
+| `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
+| `autoflow secrets check [name...]` | verify secret sources, printing only source and length |
+| `autoflow keep` / `status` / `launchd` | session keepalive, see below |
 
-退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
+Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
 
-### 批量执行
+## Advanced flows
+
+### Cleanup (on_fail)
+
+- `on_fail` runs, in order, when a step fails (after its retries) or when the check still fails after the steps.
+- Templates can use `{{.fail.step}}` (the failed step) and `{{.fail.error}}` (first line of the error), plus earlier `.reg` values.
+- Each cleanup step is independent: a failure is logged as 🟡 and the next one still runs; the flow returns the original error.
+- Cleanup also runs after Ctrl-C (with its own 2-minute timeout). Dry-run only shows the on_fail plan.
+
+### Sensitive output (sensitive + send_reg)
+
+- Add `sensitive: true` to a `run` with `register`: stdout is kept in memory only, stderr is discarded, and nothing is forwarded, logged or put into batch results.
+- Referencing `{{.reg.name.out}}` in a template is rejected by lint; the value can only be sent to a prompt with an interact `send_reg`, and it is masked as `******` in output too. It is wiped when the flow ends.
+- Useful for "fetch a one-time token with a command, then feed it to an interactive login".
+
+### Handing the terminal back (handoff)
+
+- With `handoff: true` on an interact step, once a `success` pattern matches (or, without `success` patterns, once every answer has been used), the terminal is handed to you, e.g. you land in the remote shell right after the OTP is answered.
+- After handoff the terminal is in raw mode and keystrokes pass straight through; the window size follows your terminal (invalid sizes such as 0×0 are ignored); answers, `fail` patterns and the timeout no longer apply; output still masks sent secrets but keeps control sequences, so full-screen programs work.
+- It requires an interactive terminal: a non-terminal stdin is an error. Flows with handoff (directly or through ensure) cannot run in batch or under keep, and one run may contain at most one handoff.
+- Without `success` patterns, handoff waits until every answer has been used. If a prompt may not appear at all (for example ssh reusing an existing ControlMaster connection, so no OTP is asked), either force a fresh connection (`-o ControlMaster=no -o ControlPath=none`) or add a `success` pattern such as the shell prompt; otherwise the run waits until the timeout.
+- Once handed off, the program's exit status is not treated as a failure: the session was yours (ssh, for instance, returns the status of the last remote command).
+
+## Batch runs
 
 ```bash
-autoflow run node-gpus --targets dev                 # 展开 inventory 分组 dev
+autoflow run node-gpus --targets dev                 # expand inventory group dev
 autoflow run node-gpus --targets dev,host-c --parallel 8 --fail-fast
-autoflow check jms --targets dev --json              # 批量 check，结果 JSON 输出到 stdout
+autoflow check jms --targets dev --json              # batch check, JSON on stdout
 ```
 
-| 选项 | 说明 |
+| Option | Description |
 |---|---|
-| `--targets` | 逗号分隔；每项是 inventory 分组名（展开为成员）或单个目标值，去重保序 |
-| `--target-param` | 目标代入哪个参数；flow 只有一个参数、或只有一个参数声明了 `allow_from` 时可省略 |
-| `--parallel` | 并发数，默认 4 |
-| `--fail-fast` | 出现失败后不再启动新目标（已在执行的继续），未启动的标记为 `not_run` |
-| `--json` | 汇总以 JSON 输出；命令输出只进 `results[].output`（末尾 64 KB），不再转发 |
+| `--targets` | comma-separated; each item is an inventory group (expanded) or a single target; duplicates dropped, order kept |
+| `--target-param` | which parameter receives the target; optional when the flow has one parameter, or one with `allow_from` |
+| `--parallel` | concurrency, default 4 |
+| `--fail-fast` | start no new targets after a failure (running ones finish); unstarted ones become `not_run` |
+| `--json` | print the summary as JSON; command output goes only to `results[].output` (last 64 KB) |
 
-- 所有目标的参数在启动前统一校验，有一个不合法就退出 2，任何目标都不会执行。
-- 过程日志和命令输出按整行加 `[目标] ` 前缀，多个目标交错时也能分辨。
-- 目标状态：`ok`、`skipped`（check 已满足）、`planned`（dry-run）、`failed`、`not_run`；批量 check 为 `satisfied` / `unsatisfied`。
-- 批量退出码：全部成功（或已满足、已计划）为 0，否则为 1；每个目标自己的退出码在汇总表和 JSON 的 `exit_code` 里。
-- 多个目标 `ensure` 同一个 flow（参数也相同）时串行执行：第一个真正执行，其余等它完成后 check 通过即跳过，不会并发登录、重复消耗 OTP。
+- All targets are validated before anything starts; one invalid target exits 2 and nothing runs.
+- Logs and command output are prefixed with `[target] ` line by line, so interleaved output stays readable.
+- Target statuses: `ok`, `skipped` (check passed), `planned` (dry-run), `failed`, `not_run`; batch checks report `satisfied` / `unsatisfied`.
+- Batch exit code: 0 when every target succeeded (or was satisfied / planned), else 1; each target's own exit code is in the summary table and in `exit_code` in JSON.
+- Targets that `ensure` the same flow with the same params are serialized: the first runs it, the others wait and skip on its check, so there are no parallel logins and no wasted OTPs.
 
-## 会话保持
+## Session keepalive
 
 ```bash
-autoflow keep --once            # 立即检查一轮（忽略计划时间），打印状态后退出
-autoflow keep                   # 常驻：按计划检查，最长睡眠 1 分钟（笔记本唤醒后会尽快重新检查）
-autoflow status [--json]        # 是否在运行、每个条目的到期时间 / 上次续期 / 下次检查
-autoflow keep --reset           # 处理完停用原因后清除停用状态和失败计数；keep 常驻运行时改为通知它在下一轮重置
+autoflow keep --once            # check every entry now (ignoring the schedule), print status, exit
+autoflow keep                   # daemon: checks on schedule, sleeps at most a minute (fast recovery after laptop wake-up)
+autoflow status [--json]        # whether keep runs, and each entry's expiry / last renewal / next check
+autoflow keep --reset           # clear disabled states and failure counts; asks a running keep to do it on its next pass
 ```
 
-- 每轮重新加载配置：改了配置不用重启；新配置 lint 不过时继续用旧配置，并在日志里提示。
-- 何时续期：会话无效时正常执行 flow；仍有效但剩余时间少于 `renew_before` 时强制执行（因为 check 会通过）。
-- 下次检查时间取 `interval` 和「到期时间 - renew_before」中较早的一个，最短 30 秒。
-- 防锁号：
-  - 提示重复（退出码 3）、命中 `fail`（4）、配置错误（2）**立即停用**，不再重试。
-  - 其他失败按 1m、2m、4m…… 退避（上限为 `interval`），连续 `max_failures` 次后停用。
-  - 两次续期间隔至少 `min_renew_gap`。
-  - 续期成功、但到期时间没有延长（`renew_before` 大于服务端允许的最长有效期时会这样），按失败处理，避免每隔 `min_renew_gap` 就登录一次。
-- 退出信号（Ctrl-C、`launchctl bootout`、注销）打断的检查或续期不计入失败。
-- 常驻模式下配置有问题（lint 不过、没有 keep 条目）时不退出，每分钟重试，改好配置后自动恢复；已有实例在运行时正常退出，避免被 launchd 反复拉起。
-- 单实例：状态文件旁的 `.lock` 用 flock 保证只有一个 keep 在运行；状态文件以 0600 原子写入，默认在 `~/.local/state/autoflow/keep.json`。
-- 只有 `keep` 里显式列出的条目才会被后台自动处理。这意味着第二因素由这台机器自动完成，请确认可以接受。
+- The config is reloaded every pass: no restart needed; a config that fails lint is ignored (with a log line) and the previous one stays in use.
+- When to renew: an invalid session runs the flow normally; a valid one with less than `renew_before` left is forced (its check would pass).
+- The next check is the earlier of `interval` and "expiry - renew_before", but at least 30 seconds away.
+- Lockout protection:
+  - repeated prompts (exit 3), `fail` matches (4) and config errors (2) **disable the entry immediately**, with no retry;
+  - other failures back off 1m, 2m, 4m, ... (capped at `interval`) and disable the entry after `max_failures` in a row; the count resets once the session is healthy;
+  - renewals are at least `min_renew_gap` apart;
+  - a "successful" renewal that does not extend the expiry counts as a failure, so keep never logs in every `min_renew_gap`.
+- ❗ Some systems do not really log in again while the session is still valid. Teleport, for example: with a valid profile, `tsh login` skips authentication, prints the current status and the expiry stays the same. Do not rely on `renew_before` for such systems; set only `interval` (e.g. 5m) so keep logs in again after the session expires and the check fails, with at most about `interval` of downtime.
+- Checks or renewals interrupted by a shutdown signal (Ctrl-C, `launchctl bootout`, logout) are not counted as failures.
+- In daemon mode a bad config (fails lint, no keep entries) is not fatal: keep retries every minute and recovers once it is fixed; if another instance is already running it exits cleanly so launchd does not relaunch it in a loop.
+- Single instance: a `.lock` next to the state file (flock) ensures one keep at a time; the state file is written atomically with mode 0600, by default at `~/.local/state/autoflow/keep.json`.
+- Only entries explicitly listed under `keep` are handled in the background. That means this machine completes the second factor on its own; make sure that is acceptable.
 
-### launchd（macOS 登录后自动启动）
+### launchd (start at login on macOS)
 
 ```bash
-autoflow launchd print          # 只打印 plist
-autoflow launchd install        # 写入 ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist，并打印加载命令
+autoflow launchd print          # print the plist only
+autoflow launchd install        # write ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist and print the load command
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist
-autoflow launchd uninstall      # 打印 launchctl bootout 命令并删除 plist
+autoflow launchd uninstall      # print the launchctl bootout command and remove the plist
 ```
 
-`install` 只写文件，不调用 `launchctl`。plist 里写入了当前的 `PATH`（launchd 默认 PATH 里没有 tsh、cotp 等），以及配置和状态文件的绝对路径。异常退出时 60 秒后自动拉起。日志在 `~/Library/Logs/autoflow/keep.log`。
+`install` only writes the file; it never calls `launchctl`. The plist records your current `PATH` (launchd's default PATH lacks tsh, cotp, ...) and absolute paths for the config and state file. After an abnormal exit launchd restarts keep 60 seconds later. Logs go to `~/Library/Logs/autoflow/keep.log`.
 
-## 安全模型
+## Security model
 
-- 秘密只在应答的那一刻才去取，通过 pty 写给子进程；不出现在命令行参数、环境变量、模板数据里。
-- 发送过的值会从转发输出、错误信息里的输出尾部中替换为 `******`（包括终端回显，以及被拆在两次读取之间的情况）。
-- `max` 默认 1；命中 `fail` 或超过 `max` 时立即中止，而且**不重试**：重试只会多消耗 OTP，增加锁号风险。
-- OTP 防重放：同一个 cotp / totp secret 串行取值，并且不会发出与上一次相同的验证码（会等到下一个周期，最多 40 秒）。批量并发登录同一账号时，服务端不会因为重复使用验证码而拒绝。只在单个 autoflow 进程内有效，多个进程同时登录同一账号时仍可能冲突。
-- `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板；批量目标不能以 `-` 开头、不能包含空白，防止被当成命令行选项。
-- 秘密和 TOTP 种子仍然保存在这台机器上（钥匙串 / cotp），第二因素的强度取决于这台机器本身的安全。
-
-## 路线图
-
-- ~~M2 批量~~：已完成
-- ~~M3 会话保持~~：已完成
-- M4 编排补全：`on_fail` 回滚、`handoff`（应答完交还终端）、`register` 敏感标记
+- Secrets are fetched only when a prompt matches and are written to the child through the pty; they never appear in argv, env vars or template data.
+- Sent values are replaced with `******` in forwarded output and in output tails shown in errors (including terminal echo and values split across reads).
+- `max` defaults to 1; a `fail` match or exceeding `max` aborts immediately and is **never retried**, and neither is a failed interactive step that already sent a secret: retrying only burns OTPs and risks a lockout.
+- OTP replay protection: each cotp / totp secret is resolved serially and never yields the previous code again (it waits for the next period, at most 40 seconds). This works within one autoflow process; separate processes logging into the same account at the same time can still collide.
+- `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts; batch targets may not start with `-` or contain whitespace, so they cannot be parsed as options.
+- Secrets and TOTP seeds still live on this machine (keychain / cotp), so the strength of the second factor depends on the security of the machine itself.
 
 ## License
 

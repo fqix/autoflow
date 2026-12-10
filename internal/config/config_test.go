@@ -120,7 +120,8 @@ func TestLintFindsProblems(t *testing.T) {
 		"empty steps":    {"flows: {a: {desc: x}}", "steps 不能为空"},
 		"two kinds":      {"flows: {a: {steps: [{run: x, ensure: b}]}, b: {check: {run: x}, steps: [{run: y}]}}", "只能指定 run / interact / ensure 之一"},
 		"unknown secret": {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: nope}]}}]}}", "不存在的 secret"},
-		"send and text":  {"secrets: {s: {env: S}}\nflows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: s, text: y}]}}]}}", "只能二选一"},
+		"send three":     {"secrets: {s: {env: S}}\nflows: {a: {steps: [{run: z, register: r}, {interact: {run: x, answers: [{expect: p, send: s, send_reg: r}]}}]}}", "只能三选一"},
+		"send and text":  {"secrets: {s: {env: S}}\nflows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: s, text: y}]}}]}}", "只能三选一"},
 		"bad regex":      {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: '(', text: y}]}}]}}", "正则无效"},
 		"bad template":   {"flows: {a: {steps: [{run: 'echo {{.vars.x'}]}}", "模板错误"},
 		"ensure missing": {"flows: {a: {steps: [{ensure: nope}]}}", "不存在的 flow"},
@@ -145,6 +146,15 @@ func TestLintFindsProblems(t *testing.T) {
 		"keep allow":     {"flows: {a: {params: {h: {allow: [y]}}, check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, params: {h: x}}]", "不在允许列表"},
 		"expires group":  {"flows: {a: {check: {run: x, expires: 'until \\S+'}, steps: [{run: z}]}}", "捕获组"},
 		"layout alone":   {"flows: {a: {check: {run: x, expires_layout: '2006'}, steps: [{run: z}]}}", "expires_layout"},
+		"sens no reg":    {"flows: {a: {steps: [{run: x, sensitive: true}]}}", "sensitive 只能用于带 register 的 run"},
+		"sens interact":  {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, text: y}]}, register: r, sensitive: true}]}}", "sensitive 只能用于带 register 的 run"},
+		"sens template":  {"flows: {a: {steps: [{run: x, register: tok, sensitive: true}, {run: 'echo {{.reg.tok.out}}'}]}}", "敏感 register"},
+		"sens on_fail":   {"flows: {a: {steps: [{run: x, register: tok, sensitive: true}], on_fail: [{run: 'echo {{.reg.tok.out}}'}]}}", "敏感 register"},
+		"send_reg later": {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send_reg: tok}]}}, {run: y, register: tok}]}}", "定义在当前 step 之后"},
+		"handoff echo":   {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true, echo: false}}]}}", "需要 echo"},
+		"keep handoff":   {"flows: {a: {check: {run: x}, steps: [{ensure: b}]}, b: {check: {run: x}, steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}}\nkeep: [{flow: a}]", "含有 handoff"},
+		"two handoffs":   {"flows: {a: {check: {run: x}, steps: [{ensure: b}, {interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}, b: {check: {run: x}, steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}}", "最多只能交还一次"},
+		"on_fail ensure": {"flows: {a: {check: {run: x}, steps: [{run: x}], on_fail: [{ensure: a}]}}", "循环依赖"},
 		"from default":   {"inventory: {g: [x]}\nflows: {a: {params: {h: {allow_from: g, default: y}}, steps: [{run: z}]}}", "不在 allow / allow_from"},
 	}
 	for name, c := range cases {
@@ -175,5 +185,24 @@ func TestAllowedUnion(t *testing.T) {
 	}
 	if got := strings.Join(c.Allowed(c.Flows["a"].Params["h"]), ","); got != "a,b,c" {
 		t.Fatalf("Allowed = %s", got)
+	}
+}
+
+// The shipped examples must stay valid, each file alone and the directory as a whole.
+func TestExamplesLint(t *testing.T) {
+	dir := filepath.Join("..", "..", "examples")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil || len(files) < 5 {
+		t.Fatalf("examples: %v %v", files, err)
+	}
+	for _, p := range append(files, dir) {
+		c, err := Load(p)
+		if err != nil {
+			t.Errorf("%s: %v", p, err)
+			continue
+		}
+		if errs := Lint(c); len(errs) > 0 {
+			t.Errorf("%s: %v", p, errs)
+		}
 	}
 }

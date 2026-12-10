@@ -9,30 +9,30 @@ import (
 	"strings"
 )
 
-// Label 是 launchd 任务名。
+// Label is the launchd job label.
 const Label = "io.github.fqix.autoflow.keep"
 
-// LaunchdSpec 是生成 plist 所需的参数，路径都应是绝对路径。
+// LaunchdSpec holds what the plist needs; all paths must be absolute.
 type LaunchdSpec struct {
-	Executable string // autoflow 可执行文件
-	Config     string // 配置文件或目录
-	State      string // 状态文件
+	Executable string // autoflow executable
+	Config     string // config file or directory
+	State      string // state file
 	LogFile    string // stdout / stderr
-	PathEnv    string // launchd 默认 PATH 很短，需要带上 tsh、ssh、cotp 等所在目录
+	PathEnv    string // launchd's default PATH is minimal; include the directories of tsh, ssh, cotp, ...
 	Home       string
 }
 
-// DefaultPlistPath 返回 ~/Library/LaunchAgents/<Label>.plist。
+// DefaultPlistPath returns ~/Library/LaunchAgents/<Label>.plist.
 func DefaultPlistPath(home string) string {
 	return filepath.Join(home, "Library", "LaunchAgents", Label+".plist")
 }
 
-// DefaultLogPath 返回 ~/Library/Logs/autoflow/keep.log。
+// DefaultLogPath returns ~/Library/Logs/autoflow/keep.log.
 func DefaultLogPath(home string) string {
 	return filepath.Join(home, "Library", "Logs", "autoflow", "keep.log")
 }
 
-// Plist 生成用户级 LaunchAgent 配置：登录后启动，异常退出时自动拉起（间隔至少 60 秒）。
+// Plist renders a per-user LaunchAgent: started at login and restarted after abnormal exits (at least 60s apart).
 func Plist(s LaunchdSpec) (string, error) {
 	for name, v := range map[string]string{"Executable": s.Executable, "Config": s.Config, "State": s.State, "LogFile": s.LogFile, "Home": s.Home} {
 		if !filepath.IsAbs(v) {
@@ -85,8 +85,8 @@ func Plist(s LaunchdSpec) (string, error) {
 `, Label, argXML.String(), esc(s.PathEnv), esc(s.Home), esc(s.LogFile), esc(s.LogFile)), nil
 }
 
-// InstallPlist 写入 plist 文件（已存在且内容不同则要求 force），并创建日志目录。
-// 只写文件，不调用 launchctl：加载与卸载由用户确认后执行。
+// InstallPlist writes the plist (an existing, different file needs force).
+// It only writes the file and never calls launchctl: loading and unloading are left to the user.
 func InstallPlist(path, content string, force bool) (changed bool, err error) {
 	if old, err := os.ReadFile(path); err == nil {
 		if string(old) == content {

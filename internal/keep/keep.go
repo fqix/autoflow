@@ -1,10 +1,10 @@
-// Package keep 实现会话保持：按 keep 条目定期执行 check，失效或临近到期时自动续期。
+// Package keep keeps sessions alive: it runs each keep entry's check on a schedule and renews it when invalid or close to expiry.
 //
-// 安全约束：
-//   - 只处理配置里显式列出的 keep 条目；
-//   - 凭据类失败（提示重复、命中 fail 规则）和配置错误立即停用条目，不再重试，防止锁号；
-//   - 其他失败指数退避，连续 MaxFailures 次后停用；两次续期至少间隔 MinRenewGap；
-//   - 同一时间只允许一个 keep 进程（flock）。
+// Safety rules:
+//   - only entries explicitly listed under keep are handled;
+//   - credential failures (repeated prompt, fail pattern) and config errors disable the entry at once, with no retry, to avoid lockouts;
+//   - other failures back off exponentially and disable the entry after MaxFailures in a row; renewals are at least MinRenewGap apart;
+//   - only one keep process runs at a time (flock).
 package keep
 
 import (
@@ -26,17 +26,17 @@ import (
 	"github.com/fqix/autoflow/internal/flow"
 )
 
-// 条目状态。
+// Entry statuses.
 const (
-	StatusOK       = "ok"       // 会话有效
-	StatusRenewed  = "renewed"  // 本轮已续期
-	StatusWaiting  = "waiting"  // 需要续期，但距上次续期不足 min_renew_gap
-	StatusFailed   = "failed"   // 本轮续期失败，退避后重试
-	StatusDisabled = "disabled" // 已停用，需要人工处理后 --reset
-	StatusUnknown  = "unknown"  // 还没检查过
+	StatusOK       = "ok"       // session valid
+	StatusRenewed  = "renewed"  // renewed in this pass
+	StatusWaiting  = "waiting"  // renewal due, but within min_renew_gap of the last one
+	StatusFailed   = "failed"   // renewal failed; retry after backoff
+	StatusDisabled = "disabled" // disabled; needs a human, then --reset
+	StatusUnknown  = "unknown"  // not checked yet
 )
 
-// EntryState 是单个 keep 条目的持久化状态。
+// EntryState is the persisted state of one keep entry.
 type EntryState struct {
 	ID             string            `json:"id"`
 	Flow           string            `json:"flow"`
@@ -52,7 +52,7 @@ type EntryState struct {
 	DisabledReason string            `json:"disabled_reason,omitempty"`
 }
 
-// File 是状态文件的内容。
+// File is the content of the state file.
 type File struct {
 	PID     int          `json:"pid"`
 	Config  string       `json:"config"`
@@ -61,12 +61,12 @@ type File struct {
 	Entries []EntryState `json:"entries"`
 }
 
-// Keeper 执行会话保持。字段可替换，便于测试。
+// Keeper keeps sessions alive. Fields are replaceable for tests.
 type Keeper struct {
 	ConfigPath string
 	StatePath  string
-	Load       func() (*config.Config, error)               // 每轮重新加载（含 lint）
-	NewRunner  func(*config.Config, io.Writer) *flow.Runner // 输出写到给定 writer
+	Load       func() (*config.Config, error)               // reloaded every pass (with lint)
+	NewRunner  func(*config.Config, io.Writer) *flow.Runner // output goes to the given writer
 	Now        func() time.Time
 	Sleep      func(context.Context, time.Duration) error
 	Log        io.Writer
@@ -81,7 +81,7 @@ const (
 	maxBackoff = 30 * time.Minute
 )
 
-// DefaultStatePath 返回默认状态文件路径：$XDG_STATE_HOME/autoflow/keep.json，否则 ~/.local/state/autoflow/keep.json。
+// DefaultStatePath returns $XDG_STATE_HOME/autoflow/keep.json, else ~/.local/state/autoflow/keep.json.
 func DefaultStatePath() string {
 	base := os.Getenv("XDG_STATE_HOME")
 	if base == "" {
@@ -108,7 +108,7 @@ func (k *Keeper) logf(format string, a ...any) {
 	fmt.Fprintf(k.Log, "%s %s\n", k.now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, a...))
 }
 
-// Lock 获取单实例锁，返回释放函数。已有 keep 进程在运行时返回错误。
+// Lock takes the single-instance lock and returns its release function; it fails if another keep is running.
 func Lock(statePath string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 		return nil, fmt.Errorf("创建状态目录: %w", err)
@@ -124,7 +124,7 @@ func Lock(statePath string) (func(), error) {
 		}
 		return nil, fmt.Errorf("加锁: %w", err)
 	}
-	var once sync.Once // 释放函数可以重复调用
+	var once sync.Once // release may be called more than once
 	return func() {
 		once.Do(func() {
 			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
@@ -133,7 +133,7 @@ func Lock(statePath string) (func(), error) {
 	}, nil
 }
 
-// Running 判断是否有 keep 进程持有锁（不会长期持有锁）。
+// Running reports whether a keep process holds the lock (without holding it itself).
 func Running(statePath string) bool {
 	f, err := os.OpenFile(statePath+".lock", os.O_RDWR, 0o600)
 	if err != nil {
@@ -147,7 +147,7 @@ func Running(statePath string) bool {
 	return false
 }
 
-// ReadState 读取状态文件；不存在时返回 os.ErrNotExist。
+// ReadState reads the state file; it returns os.ErrNotExist when there is none.
 func ReadState(path string) (*File, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -160,7 +160,7 @@ func ReadState(path string) (*File, error) {
 	return &f, nil
 }
 
-// Init 加载配置和已有状态。reset 为 true 时清除所有条目的停用和失败计数。
+// Init loads the config and previous state. With reset, disabled flags and failure counts are cleared.
 func (k *Keeper) Init(reset bool) error {
 	cfg, err := k.Load()
 	if err != nil {
@@ -187,7 +187,7 @@ func (k *Keeper) Init(reset bool) error {
 	return nil
 }
 
-// sync 让状态条目与配置一致：新增的补上，删掉的移除。
+// sync aligns state with the config: new entries are added, removed ones dropped.
 func (k *Keeper) sync() {
 	want := map[string]config.KeepEntry{}
 	for _, e := range k.cfg.Keep {
@@ -205,7 +205,7 @@ func (k *Keeper) sync() {
 	}
 }
 
-// reload 每轮重新加载配置；失败时继续用旧配置。
+// reload reloads the config every pass, keeping the old one on failure.
 func (k *Keeper) reload() {
 	cfg, err := k.Load()
 	if err != nil {
@@ -216,10 +216,10 @@ func (k *Keeper) reload() {
 	k.sync()
 }
 
-// ResetMarker 是请求运行中的 keep 重置停用状态的标记文件。
+// ResetMarker is the file that asks a running keep to clear disabled states.
 func ResetMarker(statePath string) string { return statePath + ".reset" }
 
-// RequestReset 写入重置标记，运行中的 keep 会在下一轮（1 分钟内）处理。
+// RequestReset writes the reset marker; a running keep handles it on its next pass (within a minute).
 func RequestReset(statePath string) error {
 	return os.WriteFile(ResetMarker(statePath), []byte("reset\n"), 0o600)
 }
@@ -231,7 +231,7 @@ func (k *Keeper) resetAll() {
 	}
 }
 
-// Pass 处理到期的条目（all 为 true 时忽略计划时间，处理全部未停用条目），返回下一次需要检查的时间。
+// Pass handles due entries (with all, every enabled entry regardless of schedule) and returns the next check time.
 func (k *Keeper) Pass(ctx context.Context, all bool) time.Time {
 	k.reload()
 	if err := os.Remove(ResetMarker(k.StatePath)); err == nil {
@@ -268,7 +268,7 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 	st.LastCheck = now
 	state, err := r.Inspect(ctx, e.Flow, e.Params)
 	if ctx.Err() != nil {
-		return // 正在退出：check 被中断，结果不可信，不改状态
+		return // shutting down: the check was interrupted and cannot be trusted; leave state alone
 	}
 	if err != nil {
 		k.disable(st, "check 出错："+err.Error())
@@ -287,10 +287,10 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 	if state.HasExpires {
 		st.Expires = state.Expires
 	} else {
-		st.Expires = time.Time{} // 会话无效或无法解析时，不再显示旧的到期时间
+		st.Expires = time.Time{} // do not keep showing an old expiry for an invalid or unparsable session
 	}
 	if !need {
-		st.Failures, st.LastError = 0, "" // max_failures 统计的是「连续」失败
+		st.Failures, st.LastError = 0, "" // max_failures counts consecutive failures
 		st.Status, st.Reason = StatusOK, state.Reason
 		st.NextCheck = k.nextAfterOK(e, state, now)
 		return
@@ -303,11 +303,11 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 	}
 
 	k.logf("🔁 [%s] 续期：%s", e.ID(), why)
-	r.Force = state.OK // 会话仍有效但临近到期：check 会通过，必须强制执行
+	r.Force = state.OK // still valid but near expiry: the check would pass, so force the run
 	_, err = r.RunOutcome(ctx, e.Flow, e.Params)
 	now = k.now()
 	if ctx.Err() != nil {
-		// 正在退出时续期被打断：不计入失败，下次启动立即重新检查。
+		// Renewal interrupted by shutdown: not a failure; check again right after the next start.
 		st.NextCheck = time.Time{}
 		k.logf("⏩ [%s] 续期被退出信号中断，不计入失败", e.ID())
 		return
@@ -333,8 +333,8 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 	if err == nil && after.HasExpires {
 		st.Expires = after.Expires
 	}
-	// 续期成功但到期时间没有延长（例如服务端证书有效期上限小于 renew_before）：
-	// 继续按计划续期只会每隔 min_renew_gap 登录一次、白白消耗 OTP，按失败处理。
+	// The renewal "succeeded" but the expiry did not move (e.g. tsh login is a no-op while the profile is still valid):
+	// renewing on schedule would only log in every min_renew_gap and burn OTPs, so treat it as a failure.
 	if state.OK && state.HasExpires && err == nil && after.HasExpires && !after.Expires.After(state.Expires) {
 		st.Failures++
 		st.LastError = fmt.Sprintf("续期后到期时间没有延长（仍为 %s），renew_before %s 可能大于服务端允许的最长有效期",
@@ -358,7 +358,7 @@ func (k *Keeper) handle(ctx context.Context, e config.KeepEntry, st *EntryState)
 	}
 }
 
-// nextAfterOK 计算会话有效时的下一次检查时间：不晚于 interval，也不晚于「到期 - renew_before」。
+// nextAfterOK computes the next check for a valid session: no later than interval, nor than expiry - renew_before.
 func (k *Keeper) nextAfterOK(e config.KeepEntry, s flow.State, now time.Time) time.Time {
 	wait := e.Interval.D()
 	if s.HasExpires {
@@ -403,7 +403,7 @@ func (k *Keeper) save() error {
 	return os.Rename(tmp.Name(), k.StatePath)
 }
 
-// Loop 持续运行直到 ctx 取消。
+// Loop runs until ctx is cancelled.
 func (k *Keeper) Loop(ctx context.Context) error {
 	k.logf("▶ autoflow keep 启动：%d 个条目，状态文件 %s", len(k.cfg.Keep), k.StatePath)
 	for {
@@ -412,11 +412,11 @@ func (k *Keeper) Loop(ctx context.Context) error {
 			k.logf("🛑 收到退出信号")
 			return nil
 		}
-		wait := time.Minute // 全部停用时也定期醒来，以便读取修改后的配置
+		wait := time.Minute // wake up periodically even when all entries are disabled, to pick up config edits
 		if !next.IsZero() {
 			wait = max(next.Sub(k.now()), time.Second)
 		}
-		// 睡眠最长 1 分钟：笔记本休眠唤醒后能尽快重新检查。
+		// Sleep at most a minute so checks resume soon after a laptop wakes up.
 		wait = min(wait, time.Minute)
 		sleep := k.Sleep
 		if sleep == nil {
@@ -452,7 +452,7 @@ func firstLine(s string) string {
 	return s
 }
 
-// lineLog 把续期过程的输出按行加时间戳和条目前缀写进日志。
+// lineLog writes renewal output to the log line by line, with a timestamp and the entry prefix.
 type lineLog struct {
 	mu     sync.Mutex
 	k      *Keeper

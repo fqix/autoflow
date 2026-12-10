@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// TOTP 按 RFC 6238 计算验证码。seed 是 base32 编码的种子（允许小写、空格和缺省填充）。
-// period 默认 30 秒，digits 默认 6 位，algorithm 默认 sha1。
+// TOTP computes a code per RFC 6238. seed is base32 (lower case, spaces and missing padding are fine).
+// period defaults to 30s, digits to 6 and algorithm to sha1.
 func TOTP(seed []byte, now time.Time, period, digits int, algorithm string) ([]byte, error) {
 	if period <= 0 {
 		period = 30
@@ -44,7 +44,7 @@ func TOTP(seed []byte, now time.Time, period, digits int, algorithm string) ([]b
 	return hotp(key, uint64(now.Unix())/uint64(period), digits, h), nil
 }
 
-// decodeSeed 规整并解码 base32 种子。
+// decodeSeed normalizes and decodes a base32 seed.
 func decodeSeed(seed []byte) ([]byte, error) {
 	clean := make([]byte, 0, len(seed)+8)
 	for _, c := range seed {
@@ -73,7 +73,7 @@ func decodeSeed(seed []byte) ([]byte, error) {
 	return key[:n], nil
 }
 
-// hotp 按 RFC 4226 计算，返回定长十进制数字。
+// hotp computes RFC 4226 HOTP and returns a fixed-width decimal code.
 func hotp(key []byte, counter uint64, digits int, h func() hash.Hash) []byte {
 	var msg [8]byte
 	binary.BigEndian.PutUint64(msg[:], counter)

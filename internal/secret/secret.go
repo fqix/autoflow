@@ -1,6 +1,6 @@
-// Package secret 按配置从 keychain / cotp / TOTP / 命令 / 环境变量取秘密。
+// Package secret fetches secrets from the keychain, cotp, TOTP, a command or an env var.
 //
-// 取到的值以 []byte 返回，调用方用完后调用 Wipe 清零；任何错误信息都不包含秘密的值。
+// Values are returned as []byte; callers Wipe them after use. Error messages never contain secret values.
 package secret
 
 import (
@@ -18,13 +18,13 @@ import (
 	"github.com/fqix/autoflow/internal/config"
 )
 
-// DefaultCotpMasterService 是 cotp.master 未配置时使用的钥匙串 service。
+// DefaultCotpMasterService is the keychain service used when cotp.master is not set.
 const DefaultCotpMasterService = "cotp-master"
 
-// Runner 执行外部命令，stdin 可为 nil，返回 stdout。
+// Runner runs an external command (stdin may be nil) and returns its stdout.
 type Runner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
 
-// Resolver 解析 secret。字段可替换，便于测试。并发安全。
+// Resolver resolves secrets. Fields are replaceable for tests. Safe for concurrent use.
 type Resolver struct {
 	Secrets map[string]config.Secret
 	Run     Runner
@@ -32,14 +32,14 @@ type Resolver struct {
 	Getenv  func(string) string
 	Sleep   func(context.Context, time.Duration) error
 
-	// OTP 防重放：同一个 OTP secret 串行取值，且不返回与上一次相同的验证码。
-	// 批量并发登录同一账号时，服务端（如 Teleport）会拒绝重复使用的验证码。
+	// OTP replay protection: each OTP secret is resolved serially and never returns the previous code again.
+	// Servers such as Teleport reject a reused code when parallel batch logins share one account.
 	otpMu   sync.Mutex
 	otpLock map[string]*sync.Mutex
-	lastOTP map[string][32]byte // 只存哈希，不存验证码本身
+	lastOTP map[string][32]byte // hashes only, never the codes
 }
 
-// NewResolver 使用真实的命令执行、时钟和环境变量。
+// NewResolver uses the real command runner, clock and environment.
 func NewResolver(secrets map[string]config.Secret) *Resolver {
 	return &Resolver{Secrets: secrets, Run: ExecRunner, Now: time.Now, Getenv: os.Getenv, Sleep: sleepCtx}
 }
@@ -60,10 +60,10 @@ const (
 	otpMaxWait      = 40 * time.Second
 )
 
-// maxDepth 限制 secret 之间的引用深度（lint 已禁止自引用，这里兜底）。
+// maxDepth bounds secret-to-secret references (lint already rejects self references; this is a backstop).
 const maxDepth = 4
 
-// Resolve 取名为 name 的秘密。OTP 类（cotp / totp）会等到出现一个本进程没发过的新验证码。
+// Resolve returns the secret called name. OTP sources (cotp / totp) wait for a code this process has not sent yet.
 func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 	s, ok := r.Secrets[name]
 	if !ok || (s.Source() != "cotp" && s.Source() != "totp") {
@@ -204,7 +204,7 @@ func (r *Resolver) keychain(ctx context.Context, service, account string) ([]byt
 	return trimEOL(out), nil
 }
 
-// ExecRunner 是真实的命令执行实现。错误里只带 stderr 的前 200 字节，不带 stdout。
+// ExecRunner is the real command runner. Errors carry at most 200 bytes of stderr and never stdout.
 func ExecRunner(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != nil {
@@ -227,7 +227,7 @@ func ExecRunner(ctx context.Context, stdin []byte, name string, args ...string) 
 	return stdout.Bytes(), nil
 }
 
-// Wipe 尽力清零内存中的秘密。
+// Wipe zeroes a secret in memory (best effort).
 func Wipe(b []byte) {
 	for i := range b {
 		b[i] = 0

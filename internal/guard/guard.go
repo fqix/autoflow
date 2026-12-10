@@ -1,4 +1,4 @@
-// Package guard 实现 flow 执行前的安全检查。
+// Package guard implements safety checks that run before a flow.
 package guard
 
 import (
@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// Runner 执行外部命令并返回 stdout。
+// Runner runs an external command and returns its stdout.
 type Runner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
 
-// SSHDirect 要求 ssh 目标直连：经过 ProxyJump / ProxyCommand 的连接一律拒绝，
-// 防止自动应答把凭据交给配置之外的中间主机。返回解析出的 host:port 供日志展示。
+// SSHDirect requires a direct ssh connection: targets using ProxyJump / ProxyCommand are refused,
+// so auto-answers never hand credentials to an unexpected intermediate host. It returns host:port for logging.
 func SSHDirect(ctx context.Context, run Runner, target string) (string, error) {
 	if target == "" {
 		return "", fmt.Errorf("ssh_direct: 目标为空")

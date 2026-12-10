@@ -5,13 +5,13 @@ import (
 	"io"
 )
 
-// Mask 是秘密在输出中的替换文本。
+// Mask replaces secrets in output.
 const Mask = "******"
 
-// redactor 把已发送的秘密从输出中替换为 Mask。
+// redactor replaces secrets that were sent with Mask.
 //
-// 秘密可能被拆在两次 Write 之间，因此末尾保留至多「最长秘密长度 - 1」个字节暂不输出，
-// 等下一次 Write 或 flush 时再判断。
+// A secret may be split across writes, so a tail that could be the start of a secret is held
+// back until the next Write or flush; anything else is written immediately.
 type redactor struct {
 	w       io.Writer
 	secrets [][]byte
@@ -25,17 +25,22 @@ func (r *redactor) add(s []byte) {
 	r.secrets = append(r.secrets, s)
 }
 
-func (r *redactor) maxLen() int {
-	m := 0
+// partialTail returns the length of the longest suffix of pending that is a proper
+// prefix of some secret.
+func (r *redactor) partialTail() int {
+	best := 0
 	for _, s := range r.secrets {
-		if len(s) > m {
-			m = len(s)
+		for k := min(len(s)-1, len(r.pending)); k > best; k-- {
+			if bytes.Equal(r.pending[len(r.pending)-k:], s[:k]) {
+				best = k
+				break
+			}
 		}
 	}
-	return m
+	return best
 }
 
-// redact 返回替换后的副本。
+// redact returns a masked copy.
 func (r *redactor) redact(p []byte) []byte {
 	out := append([]byte(nil), p...)
 	for _, s := range r.secrets {
@@ -46,15 +51,14 @@ func (r *redactor) redact(p []byte) []byte {
 
 func (r *redactor) Write(p []byte) {
 	r.pending = append(r.pending, p...)
-	hold := r.maxLen() - 1
-	if hold < 0 {
-		hold = 0
-	}
+	// Hold back only a tail that could be the beginning of a secret, so ordinary
+	// output (e.g. a shell prompt after handoff) is shown immediately.
+	hold := r.partialTail()
 	cut := len(r.pending) - hold
 	if cut <= 0 {
 		return
 	}
-	// 切点不能落在一个完整秘密的中间：落在中间就把切点前移到该秘密的起点。
+	// Never cut inside a complete secret: move the cut back to where that secret starts.
 	for _, s := range r.secrets {
 		start := 0
 		for {
@@ -81,7 +85,7 @@ func (r *redactor) flush() {
 	}
 }
 
-// wipe 清零保存的秘密，会话结束时调用。
+// wipe zeroes stored secrets; called when the session ends.
 func (r *redactor) wipe() {
 	for _, s := range r.secrets {
 		wipe(s)

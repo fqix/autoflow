@@ -1,0 +1,29 @@
+# A change with automatic rollback: apply a manifest, wait for the rollout, and undo it
+# if anything fails. on_fail always runs after a failure, even after Ctrl-C.
+# This modifies a cluster: run it only when you mean to deploy.
+version: 1
+
+flows:
+  deploy-web:
+    desc: deploy web to staging, roll back on failure
+    params:
+      ctx:      {allow: [staging-cluster], default: staging-cluster}
+      manifest: {required: true}                       # -p manifest=deploy/web.yaml
+    steps:
+      - name: remember the current revision
+        run: [kubectl, --context, "{{.params.ctx}}", -n, web, get, deploy/web, -o, "jsonpath={.metadata.annotations.deployment\\.kubernetes\\.io/revision}"]
+        register: before
+      - name: apply
+        run: [kubectl, --context, "{{.params.ctx}}", -n, web, apply, -f, "{{.params.manifest}}"]
+      - name: wait for rollout
+        run: [kubectl, --context, "{{.params.ctx}}", -n, web, rollout, status, deploy/web, --timeout=5m]
+        timeout: 6m
+      - name: smoke test
+        run: "curl -fsS --max-time 10 https://web.staging.example.com/healthz"
+        retry: {times: 3, delay: 10s}
+    on_fail:
+      - name: roll back to the remembered revision
+        run: [kubectl, --context, "{{.params.ctx}}", -n, web, rollout, undo, deploy/web, "--to-revision={{.reg.before.out}}"]
+        when: '{{.reg.before.out}}'
+      - name: record the failure
+        run: 'echo "$(date) deploy-web failed at" {{quote .fail.step}}: {{quote .fail.error}} >> ~/deploy-failures.log'

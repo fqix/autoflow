@@ -1,4 +1,4 @@
-// Package term 在伪终端（pty）中运行交互式命令，按正则匹配提示并自动应答。
+// Package term runs interactive commands in a pseudo-terminal and answers prompts matched by regexp.
 package term
 
 import (
@@ -9,51 +9,60 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"regexp"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
 )
 
-// Answer 是一条应答规则。Value 在匹配到提示时才调用，保证 OTP 是最新的。
+// Answer is one reply rule. Value is called only when the prompt appears, so OTPs are fresh.
 type Answer struct {
 	Re     *regexp.Regexp
-	Label  string // 日志里显示的名字，例如 secret 名，不含值
+	Label  string // name shown in logs, e.g. the secret name, never the value
 	Max    int
-	Secret bool // 为 true 时，发送的值会从输出中屏蔽
+	Secret bool // mask the sent value in output
 	Value  func(ctx context.Context) ([]byte, error)
 }
 
-// Options 是一次交互会话的参数。
+// Options configures one interactive session.
 type Options struct {
 	Argv    []string
-	Env     []string // 为空时继承当前环境
+	Env     []string // inherit the current environment when empty
 	Answers []Answer
 	Success []*regexp.Regexp
 	Fail    []*regexp.Regexp
 	Timeout time.Duration
-	Out     io.Writer                     // 转发输出（屏蔽秘密后），nil 表示不转发
-	Log     func(format string, a ...any) // 过程日志，nil 表示不记录
-	// Drain 是进程退出后继续读取剩余输出的最长时间。
+	Out     io.Writer                     // forwarded output with secrets masked; nil means none
+	Log     func(format string, a ...any) // progress log; nil means none
+	// Drain is how long to keep reading output after the process exits.
 	Drain time.Duration
+	// Handoff hands the terminal to the user once login is done: when a Success pattern
+	// matches, or (without Success patterns) once every answer has been used at least once.
+	// After that, Stdin is copied to the program in raw mode, answers / fail patterns /
+	// timeout stop applying, and output is forwarded without stripping control sequences.
+	Handoff bool
+	Stdin   *os.File
 }
 
-// Result 是会话结果。
+// Result is the outcome of a session.
 type Result struct {
 	ExitCode    int
 	SuccessSeen bool
-	Answered    []int  // 每条 answer 被应答的次数
-	Tail        string // 屏蔽秘密后的输出末尾，供报错展示
+	Answered    []int  // how many times each answer was used
+	Tail        string // tail of the output with secrets masked, for error messages
 }
 
-// 会话失败的原因，可用 errors.Is 判断。
+// Session failure reasons, for use with errors.Is.
 var (
 	ErrRepeated   = errors.New("同一提示出现次数超过上限，已中止（防止反复输错导致锁号）")
 	ErrFail       = errors.New("输出命中 fail 规则，已中止")
 	ErrTimeout    = errors.New("超时，已中止")
 	ErrNoSuccess  = errors.New("进程已退出，但输出中没有出现 success 规则")
 	ErrExitStatus = errors.New("进程以非 0 状态退出")
+	ErrNoTTY      = errors.New("handoff 需要在交互式终端里运行（stdin 不是终端）")
 )
 
 const (
@@ -63,7 +72,7 @@ const (
 	tailMax        = 4 << 10
 )
 
-// Run 执行一次交互会话。
+// Run runs one interactive session.
 func Run(ctx context.Context, o Options) (Result, error) {
 	res := Result{Answered: make([]int, len(o.Answers)), ExitCode: -1}
 	if len(o.Argv) == 0 {
@@ -83,9 +92,20 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if out == nil {
 		out = io.Discard
 	}
-	// 输出链：屏蔽秘密 → 去掉终端控制序列 → 记录是否处于行首 → o.Out
+	// Output chain: mask secrets → strip control sequences → track line starts → o.Out
 	lines := &lineTracker{w: out}
-	red := &redactor{w: &ansiStripper{w: lines}}
+	sink := &switchWriter{w: &ansiStripper{w: lines}}
+	red := &redactor{w: sink}
+	handedOff, wantHandoff := false, false
+	var restoreTerm func()
+	defer func() {
+		if restoreTerm != nil {
+			restoreTerm()
+		}
+	}()
+	if o.Handoff && (o.Stdin == nil || !isTerminal(o.Stdin)) {
+		return res, ErrNoTTY
+	}
 	var tail bytes.Buffer
 	defer func() {
 		red.flush()
@@ -115,7 +135,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			if n > 0 {
 				select {
 				case chunks <- append([]byte(nil), buf[:n]...):
-				case <-done: // Run 已返回，不再有人接收
+				case <-done: // Run has returned; nobody is receiving
 					return
 				}
 			}
@@ -128,14 +148,14 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	go func() { waitCh <- cmd.Wait() }()
 
 	kill := func() {
-		// pty.Start 会让子进程成为新会话的首进程，杀掉整个进程组。
+		// pty.Start makes the child a session leader, so kill the whole process group.
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 	}
 	abort := func(e error) (Result, error) {
 		kill()
-		res.ExitCode = exitCode(cmd, <-waitCh) // 等待进程被回收
+		res.ExitCode = exitCode(cmd, <-waitCh) // wait for the process to be reaped
 		res.Tail = tailString(&tail, red)
 		return res, e
 	}
@@ -143,11 +163,50 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	var window []byte
 	timer := time.NewTimer(o.Timeout)
 	defer timer.Stop()
+	timeoutC := timer.C
 
-	// handle 处理一段输出，返回非 nil 表示需要中止。
+	// startHandoff switches to interactive passthrough.
+	startHandoff := func() error {
+		red.flush()
+		if !lines.atLineStart() {
+			_, _ = lines.Write([]byte("\n"))
+		}
+		logf("已登录，交还终端（handoff）；程序退出后结束")
+		restore, err := makeRaw(o.Stdin)
+		if err != nil {
+			return fmt.Errorf("切换终端 raw 模式: %w", err)
+		}
+		restoreTerm = restore
+		inheritSize(o.Stdin, ptmx)
+		winch := make(chan os.Signal, 1)
+		signal.Notify(winch, syscall.SIGWINCH)
+		go func() {
+			defer signal.Stop(winch)
+			for {
+				select {
+				case <-winch:
+					inheritSize(o.Stdin, ptmx)
+				case <-done:
+					return
+				}
+			}
+		}()
+		// The copy goroutine ends on the next read after the program exits.
+		go func() { _, _ = io.Copy(ptmx, o.Stdin) }()
+		timer.Stop()
+		timeoutC = nil
+		sink.set(lines) // interactive programs need their control sequences
+		handedOff = true
+		return nil
+	}
+
+	// handle processes one chunk of output; a non-nil error aborts the session.
 	handle := func(chunk []byte) error {
 		red.Write(chunk)
 		appendTail(&tail, chunk)
+		if handedOff {
+			return nil // the user is in control: no more matching
+		}
 		window = append(window, chunk...)
 		if len(window) > windowMax {
 			window = window[len(window)-windowMax:]
@@ -162,7 +221,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				res.SuccessSeen = true
 			}
 		}
-		// 一段输出里可能连续出现多个提示，逐个处理直到没有匹配。
+		// A chunk may contain several prompts; answer them one by one until nothing matches.
 		for {
 			idx, loc := -1, []int(nil)
 			for i, a := range o.Answers {
@@ -171,6 +230,16 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				}
 			}
 			if idx < 0 {
+				if o.Handoff && !wantHandoff {
+					if len(o.Success) > 0 {
+						wantHandoff = res.SuccessSeen
+					} else {
+						wantHandoff = len(o.Answers) > 0
+						for _, n := range res.Answered {
+							wantHandoff = wantHandoff && n > 0
+						}
+					}
+				}
 				return nil
 			}
 			a := o.Answers[idx]
@@ -189,8 +258,8 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			if a.Secret {
 				red.add(v)
 			}
-			// 提示已出现、秘密尚未发送，此时可以安全地输出暂存的尾部；
-			// 再补一个换行，避免日志接在提示文字后面。
+			// The prompt is here and the secret not sent yet, so the held-back tail can be flushed safely;
+			// add a newline so the log line does not run into the prompt.
 			red.flush()
 			if o.Out != nil && !lines.atLineStart() {
 				_, _ = lines.Write([]byte("\n"))
@@ -213,18 +282,23 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		select {
 		case <-ctx.Done():
 			return abort(ctx.Err())
-		case <-timer.C:
+		case <-timeoutC:
 			return abort(fmt.Errorf("%w（%s）", ErrTimeout, o.Timeout))
 		case chunk, ok := <-chunks:
 			if !ok {
-				chunks = nil // 读端结束，等待进程退出
+				chunks = nil // reader finished; wait for the process to exit
 				continue
 			}
 			if err := handle(chunk); err != nil {
 				return abort(err)
 			}
+			if wantHandoff && !handedOff {
+				if err := startHandoff(); err != nil {
+					return abort(err)
+				}
+			}
 		case werr := <-waitCh:
-			// 进程已退出：后台化的子进程（如 ssh -f）可能仍持有 pty，最多再读 Drain 时长。
+			// The process exited; a backgrounded child (e.g. ssh -f) may still hold the pty, so read for at most Drain.
 			drain := time.NewTimer(o.Drain)
 		drainLoop:
 			for chunks != nil {
@@ -245,6 +319,11 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			drain.Stop()
 			res.ExitCode = exitCode(cmd, werr)
 			res.Tail = tailString(&tail, red)
+			if handedOff {
+				// The user drove the session; its exit status (e.g. ssh returning the last
+				// remote command's status) is not a failure of the automation.
+				return res, nil
+			}
 			if res.ExitCode != 0 {
 				return res, fmt.Errorf("%w（exit %d）", ErrExitStatus, res.ExitCode)
 			}
@@ -289,7 +368,7 @@ func wipe(b []byte) {
 	}
 }
 
-// lineTracker 记录最后输出的字节，用于判断是否处于行首。
+// lineTracker remembers the last byte written, to tell whether output is at a line start.
 type lineTracker struct {
 	w     io.Writer
 	last  byte
@@ -304,3 +383,33 @@ func (l *lineTracker) Write(p []byte) (int, error) {
 }
 
 func (l *lineTracker) atLineStart() bool { return !l.wrote || l.last == '\n' }
+
+// switchWriter forwards to a writer that can be replaced at runtime (used to stop
+// stripping control sequences after handoff).
+type switchWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *switchWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func (s *switchWriter) set(w io.Writer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.w = w
+}
+
+// inheritSize copies the user's terminal size to the program, but only when it is
+// valid: some terminals (e.g. script(1) fed from a pipe, some CI runners) report 0x0,
+// and passing that on makes servers such as JumpServer drop the session.
+func inheritSize(from, to *os.File) {
+	ws, err := pty.GetsizeFull(from)
+	if err != nil || ws.Rows == 0 || ws.Cols == 0 {
+		return
+	}
+	_ = pty.Setsize(to, ws)
+}

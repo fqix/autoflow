@@ -1,4 +1,4 @@
-// Package flow 执行配置中的 flow：参数校验、guard、幂等 check、按序执行 step。
+// Package flow runs configured flows: parameter validation, guards, idempotent checks and ordered steps.
 package flow
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -23,29 +24,30 @@ import (
 	"github.com/fqix/autoflow/internal/tmpl"
 )
 
-// Runner 执行 flow。
+// Runner runs flows.
 type Runner struct {
 	Cfg     *config.Config
 	Secrets *secret.Resolver
-	Exec    guard.Runner     // guard 用的命令执行器
-	Stdout  io.Writer        // 命令输出
-	Stderr  io.Writer        // 进度与日志
-	DryRun  bool             // 只展示计划：会执行 guard 和 check（只读），不取秘密、不执行 step
-	Force   bool             // 顶层 flow 忽略 check，直接执行
-	Now     func() time.Time // 解析 expires_in 用的时钟，nil 时为 time.Now
+	Exec    guard.Runner     // command runner used by guards
+	Stdout  io.Writer        // command output
+	Stderr  io.Writer        // progress and logs
+	DryRun  bool             // plan only: runs guards and checks (read-only), never fetches secrets or runs steps
+	Force   bool             // run the top-level flow even when its check passes
+	Now     func() time.Time // clock for expires_in; nil means time.Now
+	Stdin   *os.File         // terminal handed to the user on handoff; nil disables handoff
 
-	// ensureMu 让同一个 ensure 目标（flow + 参数）同一时刻只执行一次。批量并发时，
-	// 多个目标同时 ensure 同一个登录 flow，只有第一个真正执行，其余等它完成后 check 通过即跳过。
+	// ensureMu runs each ensure target (flow + params) at most once at a time. In parallel batches,
+	// when many targets ensure the same login flow, only the first runs it; the rest wait and then skip on its check.
 	ensureMu *keyedMutex
 }
 
-// Outcome 是一次 flow 执行的结果。
+// Outcome is the result of one flow run.
 type Outcome struct {
-	Skipped bool   // check 一开始就已满足，没有执行任何 step
-	Reason  string // check 的判断依据
+	Skipped bool   // the check already passed; no step ran
+	Reason  string // what the check decided on
 }
 
-// ErrUsage 表示参数或配置使用错误。
+// ErrUsage marks invalid parameters or configuration.
 var ErrUsage = errors.New("用法错误")
 
 const (
@@ -54,13 +56,13 @@ const (
 	waitDelay           = 2 * time.Second
 )
 
-// Run 执行名为 name 的 flow。
+// Run runs the flow called name.
 func (r *Runner) Run(ctx context.Context, name string, params map[string]string) error {
 	_, err := r.RunOutcome(ctx, name, params)
 	return err
 }
 
-// RunOutcome 执行 flow 并返回是否因 check 已满足而跳过。可在同一个 Runner 上并发调用。
+// RunOutcome runs a flow and reports whether it was skipped because its check passed. Safe to call concurrently on one Runner.
 func (r *Runner) RunOutcome(ctx context.Context, name string, params map[string]string) (Outcome, error) {
 	r.locks()
 	return r.run(ctx, name, params, nil, r.Force)
@@ -68,7 +70,7 @@ func (r *Runner) RunOutcome(ctx context.Context, name string, params map[string]
 
 var ensureInit sync.Mutex
 
-// locks 返回（必要时创建）ensure 互斥表，并发安全。
+// locks returns the ensure lock table, creating it if needed; safe for concurrent use.
 func (r *Runner) locks() *keyedMutex {
 	ensureInit.Lock()
 	defer ensureInit.Unlock()
@@ -78,25 +80,25 @@ func (r *Runner) locks() *keyedMutex {
 	return r.ensureMu
 }
 
-// fork 复制一个使用不同输出的 Runner，共享配置、秘密解析器和 ensure 互斥。
-// 调用方必须在并发 fork 之前初始化 ensureMu（见 Batch），否则各副本会拿到不同的锁。
+// fork copies the Runner with different outputs, sharing config, secret resolver and ensure locks.
+// Callers must initialize ensureMu before forking concurrently (see Batch), or copies get different locks.
 func (r *Runner) fork(stdout, stderr io.Writer) *Runner {
 	c := *r
 	c.Stdout, c.Stderr = stdout, stderr
 	return &c
 }
 
-// State 是 check 观察到的会话状态。
+// State is the session state observed by a check.
 type State struct {
 	OK         bool      `json:"ok"`
 	Reason     string    `json:"reason"`
 	Expires    time.Time `json:"expires,omitzero"`
 	HasExpires bool      `json:"has_expires"`
-	// ExpiryErr 是配置了到期解析、但没解析出来的原因（check 本身仍可能 OK）。
+	// ExpiryErr explains why a configured expiry could not be parsed (the check itself may still be OK).
 	ExpiryErr string `json:"expiry_error,omitempty"`
 }
 
-// Inspect 执行 flow 的 check，并按 check.expires / expires_in 解析到期时间。
+// Inspect runs the flow's check and parses the expiry using check.expires / expires_in.
 func (r *Runner) Inspect(ctx context.Context, name string, params map[string]string) (State, error) {
 	f, ok := r.Cfg.Flows[name]
 	if !ok {
@@ -129,7 +131,7 @@ func (r *Runner) Inspect(ctx context.Context, name string, params map[string]str
 	return st, nil
 }
 
-// Check 只执行 flow 的 check，返回是否已满足。
+// Check runs only the flow's check and reports whether it passes.
 func (r *Runner) Check(ctx context.Context, name string, params map[string]string) (bool, string, error) {
 	f, ok := r.Cfg.Flows[name]
 	if !ok {
@@ -169,6 +171,12 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 		return Outcome{}, err
 	}
 	data := r.data(params, map[string]tmpl.Reg{})
+	data.Secret = map[string][]byte{}
+	defer func() {
+		for _, v := range data.Secret {
+			secret.Wipe(v)
+		}
+	}()
 	title := name
 	if len(params) > 0 {
 		title += " " + formatParams(params)
@@ -199,6 +207,13 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 		r.logf(depth, "⏳ 未满足（%s），开始执行", why)
 	}
 
+	if r.DryRun && len(f.OnFail) > 0 {
+		names := make([]string, len(f.OnFail))
+		for i, s := range f.OnFail {
+			names[i] = stepName(s, data)
+		}
+		r.logf(depth, "📝 失败时会执行 on_fail：%s", strings.Join(names, "；"))
+	}
 	total := len(f.Steps)
 	for i, s := range f.Steps {
 		label := fmt.Sprintf("%d/%d › %s", i+1, total, stepName(s, data))
@@ -209,7 +224,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 					r.logf(depth, "❓ %s（when 依赖运行时结果，dry-run 无法判断）", label)
 					continue
 				}
-				return Outcome{}, fmt.Errorf("%s: when: %w", label, err)
+				return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
 			}
 			if !tmpl.Truthy(w) {
 				r.logf(depth, "⏩ %s（when 为假）", label)
@@ -225,7 +240,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 				r.logf(depth, "🟡 %s  %s（失败已忽略：%v）", label, dur, err)
 			} else {
 				r.logf(depth, "❌ %s  %s", label, dur)
-				return Outcome{}, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}
+				return r.failed(ctx, f, data, label, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}, stack, depth)
 			}
 		} else {
 			r.logf(depth, "✅ %s  %s", label, dur)
@@ -241,7 +256,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			return Outcome{}, err
 		}
 		if !okNow {
-			return Outcome{}, fmt.Errorf("flow %s 执行完毕，但 check 仍未满足（%s）", name, why)
+			return r.failed(ctx, f, data, "check", fmt.Errorf("flow %s 执行完毕，但 check 仍未满足（%s）", name, why), stack, depth)
 		}
 		r.logf(depth, "✅ check 通过（%s）", why)
 		return Outcome{Reason: why}, nil
@@ -249,7 +264,49 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	return Outcome{}, nil
 }
 
-// step 执行一步（含重试），返回登记结果。
+// onFailTimeout bounds the whole on_fail run; cleanup still runs after the original ctx is cancelled (Ctrl-C).
+const onFailTimeout = 2 * time.Minute
+
+// failed runs on_fail after a flow failure and returns the original error unchanged. Failures inside on_fail are only logged.
+func (r *Runner) failed(ctx context.Context, f *config.Flow, data tmpl.Data, label string, cause error, stack []string, depth int) (Outcome, error) {
+	if len(f.OnFail) == 0 || r.DryRun {
+		return Outcome{}, cause
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), onFailTimeout)
+	defer cancel()
+	data.Fail = map[string]string{"step": label, "error": firstLineErr(cause)}
+	r.logf(depth, "↩ 执行 on_fail（%d 步）", len(f.OnFail))
+	total := len(f.OnFail)
+	for i, s := range f.OnFail {
+		l := fmt.Sprintf("on_fail %d/%d › %s", i+1, total, stepName(s, data))
+		if s.When != "" {
+			w, err := tmpl.Render(s.When, data)
+			if err != nil {
+				r.logf(depth, "🟡 %s（when 渲染失败，跳过：%v）", l, err)
+				continue
+			}
+			if !tmpl.Truthy(w) {
+				r.logf(depth, "⏩ %s（when 为假）", l)
+				continue
+			}
+		}
+		start := time.Now()
+		r.logf(depth, "⏳ %s ...", l)
+		reg, err := r.step(cctx, s, data, stack, f.Name, depth)
+		dur := time.Since(start).Round(100 * time.Millisecond)
+		if err != nil {
+			r.logf(depth, "🟡 %s  %s（清理失败，继续：%v）", l, dur, err)
+		} else {
+			r.logf(depth, "✅ %s  %s", l, dur)
+		}
+		if s.Register != "" && reg != nil {
+			data.Reg[s.Register] = *reg
+		}
+	}
+	return Outcome{}, cause
+}
+
+// step runs one step, with retries, and returns what it registers.
 func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack []string, self string, depth int) (*tmpl.Reg, error) {
 	attempts := 1
 	var delay time.Duration
@@ -272,8 +329,8 @@ func (r *Runner) step(ctx context.Context, s config.Step, data tmpl.Data, stack 
 			return reg, nil
 		}
 		lastErr = err
-		// 用法错误、锁号保护、fail 规则命中、已经发送过秘密都不重试：
-		// 认证失败时重试只会多消耗 OTP，增加锁号风险。
+		// Never retry usage errors, lockout protection, fail-pattern hits, or runs that already sent a secret:
+		// retrying a failed authentication only burns OTPs and risks locking the account.
 		var ns noRetry
 		if errors.Is(err, ErrUsage) || errors.Is(err, term.ErrRepeated) || errors.Is(err, term.ErrFail) ||
 			errors.As(err, &ns) || ctx.Err() != nil {
@@ -297,6 +354,9 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 			r.logf(depth+1, "dry-run: %s", strings.Join(argv, " "))
 			return nil, nil
 		}
+		if s.Sensitive {
+			return r.runSensitive(ctx, argv, s, data, depth)
+		}
 		return r.runCmd(ctx, argv, s.Timeout.D())
 	case "interact":
 		return r.interact(ctx, s, data, depth)
@@ -313,7 +373,7 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		if target == nil || target.Check == nil {
 			return nil, fmt.Errorf("%w: ensure 的目标 flow %q 不存在或没有 check", ErrUsage, s.Ensure.Flow)
 		}
-		// 同一 ensure 目标串行执行：后来者等前一个完成后再 check，通常直接跳过。
+		// The same ensure target runs serially: later callers wait, re-check, and usually skip.
 		unlock := r.locks().lock(s.Ensure.Flow + "\x00" + formatParams(params))
 		defer unlock()
 		_, err := r.run(ctx, s.Ensure.Flow, params, append(append([]string{}, stack...), self), false)
@@ -334,7 +394,51 @@ func (r *Runner) argv(c config.Command, data tmpl.Data) ([]string, error) {
 	return tmpl.RenderAll(c.Argv, data)
 }
 
-// runCmd 执行非交互命令，输出同时转发和捕获。
+// runSensitive runs a command whose output must stay secret: nothing is forwarded or
+// logged, and the trimmed stdout is kept only in data.Secret for send_reg.
+func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step, data tmpl.Data, depth int) (*tmpl.Reg, error) {
+	if t := s.Timeout.D(); t > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t)
+		defer cancel()
+	}
+	cmd := groupCommand(ctx, argv)
+	var out, errOut limitedBuffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	reg := &tmpl.Reg{Sensitive: true}
+	if cmd.ProcessState != nil {
+		reg.Rc = cmd.ProcessState.ExitCode()
+	}
+	raw := out.Bytes()
+	defer secret.Wipe(raw)
+	r.logf(depth+1, "（sensitive：输出已隐藏）")
+	if ctx.Err() == context.DeadlineExceeded {
+		return reg, fmt.Errorf("%w（%s）", term.ErrTimeout, s.Timeout.D())
+	}
+	if err != nil {
+		// Show the first stderr line for diagnosis, with any stdout value masked.
+		hint := errOut.Bytes()
+		if v := bytes.TrimSpace(raw); len(v) > 0 {
+			hint = bytes.ReplaceAll(hint, v, []byte(term.Mask))
+		}
+		if line := firstLine(hint); line != "" {
+			return reg, fmt.Errorf("命令失败（rc=%d）: %w；stderr: %s", reg.Rc, err, line)
+		}
+		return reg, fmt.Errorf("命令失败（rc=%d）: %w", reg.Rc, err)
+	}
+	v := bytes.TrimRight(raw, "\r\n")
+	if len(v) == 0 {
+		return reg, fmt.Errorf("sensitive 命令没有输出")
+	}
+	if old, ok := data.Secret[s.Register]; ok {
+		secret.Wipe(old)
+	}
+	data.Secret[s.Register] = append([]byte(nil), v...)
+	return reg, nil
+}
+
+// runCmd runs a non-interactive command, forwarding and capturing its output.
 func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duration) (*tmpl.Reg, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -367,10 +471,16 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 	}
 	if r.DryRun {
 		r.logf(depth+1, "dry-run: [pty] %s", strings.Join(argv, " "))
+		if in.Handoff {
+			r.logf(depth+1, "  登录完成后交还终端（handoff）")
+		}
 		for _, a := range in.Answers {
 			what := "secret " + a.Send
-			if a.Text != "" {
+			switch {
+			case a.Text != "":
 				what = fmt.Sprintf("文本 %q", a.Text)
+			case a.SendReg != "":
+				what = "register " + a.SendReg
 			}
 			r.logf(depth+1, "  遇到 /%s/ → 发送 %s（最多 %d 次）", a.Expect, what, a.MaxTimes())
 		}
@@ -383,11 +493,24 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 			return nil, fmt.Errorf("%w: expect 正则无效: %w", ErrUsage, err)
 		}
 		ta := term.Answer{Re: re, Max: a.MaxTimes()}
-		if a.Send != "" {
+		switch {
+		case a.Send != "":
 			name := a.Send
 			ta.Label, ta.Secret = "secret "+name, true
 			ta.Value = func(ctx context.Context) ([]byte, error) { return r.Secrets.Resolve(ctx, name) }
-		} else {
+		case a.SendReg != "":
+			name := a.SendReg
+			ta.Label, ta.Secret = "register "+name, true
+			ta.Value = func(context.Context) ([]byte, error) {
+				if v, ok := data.Secret[name]; ok {
+					return append([]byte(nil), v...), nil
+				}
+				if reg, ok := data.Reg[name]; ok && !reg.Sensitive {
+					return []byte(reg.Out), nil
+				}
+				return nil, fmt.Errorf("register %q 尚未产生值（前面的 step 没有执行或失败）", name)
+			}
+		default:
 			text := a.Text
 			ta.Label = fmt.Sprintf("文本 %q", text)
 			ta.Value = func(context.Context) ([]byte, error) { return []byte(text), nil }
@@ -424,6 +547,8 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 		Fail:    fail,
 		Timeout: s.Timeout.D(),
 		Out:     out,
+		Handoff: in.Handoff,
+		Stdin:   r.Stdin,
 		Log:     func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
 	})
 	reg := &tmpl.Reg{Out: strings.TrimRight(res.Tail, "\r\n"), Rc: res.ExitCode}
@@ -441,13 +566,13 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 	return reg, nil
 }
 
-// check 运行 flow 的 check：退出码为 0、命中 ok（若配置）、不命中 not_ok（若配置）才算满足。
+// check runs the flow's check: it passes on exit 0, a match for ok (if set) and no match for not_ok (if set).
 func (r *Runner) check(ctx context.Context, f *config.Flow, data tmpl.Data) (bool, string, error) {
 	ok, why, _, err := r.checkRaw(ctx, f, data)
 	return ok, why, err
 }
 
-// checkRaw 同 check，另外返回 check 的输出，供解析到期时间。
+// checkRaw is check plus the raw output, used to parse the expiry.
 func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (bool, string, []byte, error) {
 	c := f.Check
 	argv, err := r.argv(c.Run, data)
@@ -498,7 +623,7 @@ func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (
 	return true, "check 退出码 0", out, nil
 }
 
-// resolveParams 合并默认值并校验：未声明、缺少必填、不在 allow 列表都报错。
+// resolveParams applies defaults and validates: undeclared, missing required and disallowed values are errors.
 func resolveParams(cfg *config.Config, f *config.Flow, given map[string]string) (map[string]string, error) {
 	out := map[string]string{}
 	for k, v := range given {
@@ -544,7 +669,7 @@ func stepName(s config.Step, data tmpl.Data) string {
 	return "step"
 }
 
-// cmdSummary 取渲染后命令的前两个词作为默认 step 名；渲染失败时用原文。
+// cmdSummary uses the first two words of the rendered command as the default step name, or the raw text if rendering fails.
 func cmdSummary(c config.Command, data tmpl.Data) string {
 	words := c.Argv
 	if c.Shell != "" {
@@ -599,20 +724,20 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// loggedError 标记已经在进度日志里输出过 ❌ 行的错误，批量模式不再重复打印。
+// loggedError marks errors already shown as a ❌ progress line, so batch mode does not print them twice.
 type loggedError struct{ err error }
 
 func (e loggedError) Error() string { return e.err.Error() }
 func (e loggedError) Unwrap() error { return e.err }
 
-// noRetry 标记不应重试的错误（例如已经发送过秘密的交互会话失败）。
+// noRetry marks errors that must not be retried (e.g. an interactive session that already sent a secret).
 type noRetry struct{ err error }
 
 func (n noRetry) Error() string { return n.err.Error() }
 func (n noRetry) Unwrap() error { return n.err }
 
-// groupCommand 让子进程自成进程组：ctx 取消或超时时杀掉整个组（包括 sh 派生的孙进程），
-// 并且最多再等 waitDelay 就让 Wait 返回，不被仍持有输出管道的进程拖住。
+// groupCommand puts the child in its own process group, killed as a whole (including grandchildren of sh) on cancel or timeout,
+// and lets Wait return within waitDelay even if something still holds the output pipes.
 func groupCommand(ctx context.Context, argv []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -626,8 +751,8 @@ func groupCommand(ctx context.Context, argv []string) *exec.Cmd {
 	return cmd
 }
 
-// limitedBuffer 最多保留 maxCapture 字节，防止巨量输出撑爆内存。
-// stdout 和 stderr 由 exec 的两个 goroutine 同时写入，所以要加锁。
+// limitedBuffer keeps at most maxCapture bytes so huge outputs cannot exhaust memory.
+// exec writes stdout and stderr from two goroutines, hence the lock.
 type limitedBuffer struct {
 	mu sync.Mutex
 	bytes.Buffer
@@ -646,7 +771,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// keyedMutex 按 key 互斥。
+// keyedMutex provides one mutex per key.
 type keyedMutex struct {
 	mu sync.Mutex
 	m  map[string]*sync.Mutex

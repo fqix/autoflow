@@ -13,7 +13,7 @@ import (
 	"github.com/fqix/autoflow/internal/config"
 )
 
-// RFC 6238 附录 B 的测试向量（8 位）。
+// Test vectors from RFC 6238 appendix B (8 digits).
 func TestTOTPRFC6238(t *testing.T) {
 	seeds := map[string]string{
 		"sha1":   "12345678901234567890",
@@ -112,7 +112,7 @@ func TestResolveSources(t *testing.T) {
 			t.Errorf("%s = %q, %v; want %q", name, got, err, w)
 		}
 	}
-	// cotp 的主密码必须走 stdin（带换行），不能出现在 argv 里。
+	// The cotp master password must go through stdin (with a newline), never argv.
 	for _, c := range *calls {
 		if c.argv[0] == "cotp" {
 			joined := strings.Join(c.argv, " ")
@@ -180,7 +180,7 @@ func TestOTPNotReusedSequentially(t *testing.T) {
 	if err != nil || string(a) != "111111" || string(b) != "222222" || sleeps != 2 {
 		t.Fatalf("a=%s b=%s err=%v sleeps=%d", a, b, err, sleeps)
 	}
-	// 非 OTP 来源不受影响：相同的值可以重复返回。
+	// Non-OTP sources are unaffected: the same value may be returned again.
 	x, _ := r.Resolve(context.Background(), "pw")
 	y, _ := r.Resolve(context.Background(), "pw")
 	if string(x) != "same" || string(y) != "same" {
@@ -189,7 +189,7 @@ func TestOTPNotReusedSequentially(t *testing.T) {
 }
 
 func TestOTPConcurrentCallersGetDistinctCodes(t *testing.T) {
-	// 内置 TOTP + 假时钟：每次 Sleep 让时间前进 30s，进入下一个周期。
+	// Built-in TOTP with a fake clock: each Sleep advances 30s into the next period.
 	var mu sync.Mutex
 	now := time.Unix(59, 0)
 	seed := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))

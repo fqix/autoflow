@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fake 扮演交互程序：login 校验密码和 OTP；repeat 反复问密码。
+// fake acts as an interactive program: login checks password and OTP; repeat keeps asking for a password.
 func fake(mode string) int {
 	in := bufio.NewReader(os.Stdin)
 	ask := func(p string) string {
@@ -187,7 +187,7 @@ flows:
 
 func TestDryRunHasNoSideEffects(t *testing.T) {
 	e := newEnv(t)
-	t.Setenv("TEST_PW", "") // dry-run 不应取秘密，取了就会失败
+	t.Setenv("TEST_PW", "") // dry-run must not fetch secrets; fetching would fail
 	r := e.runner(`
 secrets:
   pw: {env: TEST_PW}
@@ -250,7 +250,7 @@ func TestInteractLogin(t *testing.T) {
 	if !strings.Contains(all, "Logged in as alice") || !strings.Contains(e.stderr.String(), "check 通过") {
 		t.Fatalf("输出:\n%s", all)
 	}
-	// 第二次运行：check 已满足，直接跳过。
+	// Second run: the check passes, so the flow is skipped.
 	e.stderr.Reset()
 	if err := r.Run(context.Background(), "login", nil); err != nil || !strings.Contains(e.stderr.String(), "已满足，跳过") {
 		t.Fatalf("第二次应跳过: %v\n%s", err, e.stderr.String())
@@ -260,7 +260,7 @@ func TestInteractLogin(t *testing.T) {
 func TestFailPatternNotRetried(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("AUTOFLOW_FAKE", "login")
-	t.Setenv("TEST_OTP", "000000") // 错误的 OTP
+	t.Setenv("TEST_OTP", "000000") // wrong OTP
 	r := e.runner(loginDoc)
 	err := r.Run(context.Background(), "login", nil)
 	if !errors.Is(err, term.ErrFail) {
@@ -354,7 +354,7 @@ func TestNoRetryAfterSecretSent(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("AUTOFLOW_FAKE", "login")
 	t.Setenv("TEST_OTP", "000000")
-	// 没有 fail 规则：错误的 OTP 只会让程序以非 0 退出，仍然不能重试。
+	// No fail pattern: a wrong OTP only makes the program exit non-zero, and it must still not be retried.
 	r := e.runner(strings.Replace(loginDoc, "          fail: ['invalid credentials']\n", "", 1))
 	err := r.Run(context.Background(), "login", nil)
 	if !errors.Is(err, term.ErrExitStatus) {
@@ -362,5 +362,155 @@ func TestNoRetryAfterSecretSent(t *testing.T) {
 	}
 	if strings.Contains(e.stderr.String(), "🔁") || !strings.Contains(e.stderr.String(), "不再重试") {
 		t.Fatalf("已发送秘密后不应重试:\n%s", e.stderr.String())
+	}
+}
+
+const onFailDoc = `
+flows:
+  main:
+    check: {run: "test -f $DIR/never-ok"}
+    steps:
+      - run: "touch $DIR/a"
+      - name: boom
+        run: "exit 3"
+    on_fail:
+      - run: 'printf "%s|%s" {{quote .fail.step}} {{quote .fail.error}} > $DIR/fail'
+      - run: "exit 1"
+      - run: "touch $DIR/cleanup2"
+  ok:
+    steps: [{run: "true"}]
+    on_fail: [{run: "touch $DIR/should-not"}]
+  postcheck:
+    check: {run: "test -f $DIR/never"}
+    steps: [{run: "true"}]
+    on_fail: [{run: "touch $DIR/post-cleanup"}]
+  slow:
+    steps: [{run: "sleep 5"}]
+    on_fail: [{run: "touch $DIR/slow-cleanup"}]
+`
+
+func TestOnFailRunsAndKeepsOriginalError(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(onFailDoc)
+	err := r.Run(context.Background(), "main", nil)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("应返回原错误: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(e.dir, "fail"))
+	if !strings.HasPrefix(string(b), "2/2 › boom|") || !strings.Contains(string(b), "rc=3") {
+		t.Fatalf(".fail.step / .fail.error 不对: %q", b)
+	}
+	if !e.exists("cleanup2") || !strings.Contains(e.stderr.String(), "清理失败，继续") {
+		t.Fatalf("单个清理步骤失败后应继续:\n%s", e.stderr.String())
+	}
+	if err := r.Run(context.Background(), "ok", nil); err != nil || e.exists("should-not") {
+		t.Fatalf("成功时不应执行 on_fail: %v", err)
+	}
+	if err := r.Run(context.Background(), "postcheck", nil); err == nil || !e.exists("post-cleanup") {
+		t.Fatalf("执行后 check 不通过也应执行 on_fail: %v", err)
+	}
+}
+
+func TestOnFailRunsAfterCancel(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(onFailDoc)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	if err := r.Run(ctx, "slow", nil); err == nil {
+		t.Fatal("应失败")
+	}
+	if !e.exists("slow-cleanup") {
+		t.Fatalf("Ctrl-C 之后也要执行清理:\n%s", e.stderr.String())
+	}
+}
+
+func TestOnFailDryRun(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(onFailDoc, func(r *Runner) { r.DryRun = true })
+	_ = r.Run(context.Background(), "main", nil)
+	if !strings.Contains(e.stderr.String(), "失败时会执行 on_fail") || e.exists("a") || e.exists("fail") {
+		t.Fatalf("dry-run 只展示 on_fail 计划:\n%s", e.stderr.String())
+	}
+}
+
+const sensitiveDoc = `
+secrets:
+  otp: {env: TEST_OTP}
+flows:
+  login:
+    steps:
+      - name: fetch token
+        run: "echo TOPSECRET-123; echo noise >&2"
+        register: tok
+        sensitive: true
+      - interact:
+          run: ["$FAKE", "-test.run=^$"]
+          answers:
+            - {expect: 'Password:', send_reg: tok}
+            - {expect: 'OTP:', send: otp}
+          success: ['Logged in as']
+`
+
+func TestSensitiveRegisterSendReg(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("AUTOFLOW_FAKE", "login")
+	t.Setenv("WANT_PW", "TOPSECRET-123")
+	r := e.runner(sensitiveDoc)
+	if err := r.Run(context.Background(), "login", nil); err != nil {
+		t.Fatalf("%v\n%s", err, e.stderr.String())
+	}
+	all := e.stdout.String() + e.stderr.String()
+	if strings.Contains(all, "TOPSECRET-123") || strings.Contains(all, "noise") {
+		t.Fatalf("敏感输出泄露:\n%s", all)
+	}
+	if !strings.Contains(all, "sensitive：输出已隐藏") || !strings.Contains(all, "Logged in as alice") {
+		t.Fatalf("输出:\n%s", all)
+	}
+}
+
+func TestBatchRejectsHandoff(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  shell:
+    params: {host: {}}
+    steps:
+      - interact:
+          run: [ssh, "{{.params.host}}"]
+          answers: [{expect: 'Code', text: x}]
+          handoff: true
+  wrap:
+    params: {host: {}}
+    check: {run: "false"}
+    steps: [{ensure: {flow: shell2}}]
+  shell2:
+    check: {run: "false"}
+    steps:
+      - interact: {run: [x], answers: [{expect: y, text: z}], handoff: true}
+`)
+	for _, f := range []string{"shell", "wrap"} {
+		if _, err := r.Batch(context.Background(), BatchOptions{Flow: f, Param: "host", Targets: []string{"a"}}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "handoff") {
+			t.Errorf("%s: 含 handoff（包括经 ensure）的 flow 应拒绝批量: %v", f, err)
+		}
+	}
+}
+
+func TestSensitiveFailureShowsMaskedStderr(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  main:
+    steps:
+      - run: 'v=$(printf "SECRET%s" VAL); echo "$v"; echo "lookup failed near $v" >&2; exit 2'
+        register: tok
+        sensitive: true
+`)
+	err := r.Run(context.Background(), "main", nil)
+	all := e.stdout.String() + e.stderr.String()
+	if err == nil || !strings.Contains(err.Error(), "stderr: lookup failed near ******") {
+		t.Fatalf("失败时应给出屏蔽后的 stderr 首行: %v", err)
+	}
+	if strings.Contains(err.Error()+all, "SECRETVAL") {
+		t.Fatalf("敏感值泄露: %v\n%s", err, all)
 	}
 }

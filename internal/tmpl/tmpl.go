@@ -1,7 +1,7 @@
-// Package tmpl 渲染配置中的 Go text/template 字符串。
+// Package tmpl renders the Go text/template strings used in the config.
 //
-// 模板数据只有 vars、params、reg（已登记的 step 输出），秘密永远不进入模板，
-// 只能通过 interact 的 answers 发送，避免出现在命令行参数或日志里。
+// Template data is limited to vars, params and reg (registered step results). Secrets never enter
+// templates; they are only sent through interact answers, so they never reach argv or logs.
 package tmpl
 
 import (
@@ -11,21 +11,27 @@ import (
 	"text/template"
 )
 
-// Data 是模板可见的数据。
+// Data is what templates can see.
 type Data struct {
 	Vars   map[string]string
 	Params map[string]string
 	Reg    map[string]Reg
+	// Fail is only set inside on_fail: step (the failed step) and error (first line of the error).
+	Fail map[string]string
+	// Secret holds outputs of sensitive registers, for interact send_reg only; templates cannot see it.
+	Secret map[string][]byte
 }
 
-// Reg 是 register 登记的 step 结果。
+// Reg is a registered step result.
 type Reg struct {
 	Out string
 	Rc  int
+	// When Sensitive is true, Out is empty and referencing .out in a template is an error; the value lives in Data.Secret.
+	Sensitive bool
 }
 
 var funcs = template.FuncMap{
-	// env 读取环境变量，不存在时为空串。
+	// env reads an environment variable ("" when unset).
 	"env":       os.Getenv,
 	"contains":  strings.Contains,
 	"hasPrefix": strings.HasPrefix,
@@ -33,7 +39,7 @@ var funcs = template.FuncMap{
 	"trim":      strings.TrimSpace,
 	"lower":     strings.ToLower,
 	"upper":     strings.ToUpper,
-	// quote 生成 POSIX shell 单引号字面量，字符串形式的命令里拼接参数时使用。
+	// quote produces a POSIX shell single-quoted literal, for building string-form commands.
 	"quote": ShellQuote,
 }
 
@@ -41,7 +47,7 @@ func parse(s string) (*template.Template, error) {
 	return template.New("").Option("missingkey=error").Funcs(funcs).Parse(s)
 }
 
-// Check 只检查模板语法。
+// Check only validates template syntax.
 func Check(s string) error {
 	if !strings.Contains(s, "{{") {
 		return nil
@@ -50,7 +56,7 @@ func Check(s string) error {
 	return err
 }
 
-// Render 渲染模板；不含 {{ 的字符串原样返回。
+// Render renders a template; strings without {{ are returned as is.
 func Render(s string, d Data) (string, error) {
 	if !strings.Contains(s, "{{") {
 		return s, nil
@@ -61,12 +67,17 @@ func Render(s string, d Data) (string, error) {
 	}
 	reg := make(map[string]map[string]any, len(d.Reg))
 	for k, v := range d.Reg {
-		reg[k] = map[string]any{"out": v.Out, "rc": v.Rc}
+		if v.Sensitive {
+			reg[k] = map[string]any{"rc": v.Rc} // no out key: referencing it fails, so sensitive values never reach argv or logs
+		} else {
+			reg[k] = map[string]any{"out": v.Out, "rc": v.Rc}
+		}
 	}
 	data := map[string]any{
 		"vars":   orEmpty(d.Vars),
 		"params": orEmpty(d.Params),
 		"reg":    reg,
+		"fail":   orEmpty(d.Fail),
 	}
 	var b strings.Builder
 	if err := t.Execute(&b, data); err != nil {
@@ -75,7 +86,7 @@ func Render(s string, d Data) (string, error) {
 	return b.String(), nil
 }
 
-// RenderAll 渲染字符串切片。
+// RenderAll renders a slice of strings.
 func RenderAll(in []string, d Data) ([]string, error) {
 	out := make([]string, len(in))
 	for i, s := range in {
@@ -88,7 +99,7 @@ func RenderAll(in []string, d Data) ([]string, error) {
 	return out, nil
 }
 
-// Truthy 判断 when 渲染结果：空串、false、0、no（忽略大小写和首尾空白）为假。
+// Truthy evaluates a rendered when: "", false, 0 and no (case-insensitive, trimmed) are false.
 func Truthy(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "false", "0", "no":
@@ -97,7 +108,7 @@ func Truthy(s string) bool {
 	return true
 }
 
-// ShellQuote 返回 POSIX shell 安全的单引号字面量。
+// ShellQuote returns a POSIX-shell-safe single-quoted literal.
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

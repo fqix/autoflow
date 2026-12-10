@@ -1,0 +1,30 @@
+# Read-only checks across several Kubernetes clusters in parallel.
+#   autoflow run kube-nodes --targets kube-all --parallel 8
+#   autoflow check kube-api --targets kube-all --json
+version: 1
+
+inventory:
+  kube-all: [dev-cluster, staging-cluster, prod-cluster]   # kubeconfig context names
+
+flows:
+  kube-api:
+    desc: is the API server reachable with the current credentials?
+    params:
+      ctx: {allow_from: kube-all}
+    check: {run: [kubectl, --context, "{{.params.ctx}}", version, --request-timeout=10s]}
+    steps:
+      - run: "echo 'API not reachable for {{.params.ctx}}; log in first' >&2; exit 1"
+
+  kube-nodes:
+    desc: node readiness summary per cluster
+    params:
+      ctx: {allow_from: kube-all}
+    steps:
+      - run: [kubectl, --context, "{{.params.ctx}}", get, nodes, --no-headers, --request-timeout=20s]
+        register: nodes
+        timeout: 30s
+      - name: report NotReady nodes
+        run: [kubectl, --context, "{{.params.ctx}}", get, nodes, --no-headers, --request-timeout=20s,
+              -o, "custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=='Ready')].status"]
+        when: '{{contains .reg.nodes.out "NotReady"}}'
+        timeout: 30s

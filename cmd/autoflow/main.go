@@ -1,4 +1,4 @@
-// autoflow 是配置驱动的终端自动化工具：交互式命令自动应答、多步编排、批量执行。
+// autoflow is a config-driven terminal automation tool: auto-answering interactive commands, multi-step flows, batch runs and session keepalive.
 package main
 
 import (
@@ -22,10 +22,10 @@ import (
 	"github.com/fqix/autoflow/internal/secret"
 )
 
-// version 由构建时 -ldflags "-X main.version=..." 注入。
+// version is injected at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-// 退出码，与 flow 包保持一致。
+// Exit codes, shared with the flow package.
 const (
 	exitOK       = flow.ExitOK
 	exitFailed   = flow.ExitFailed
@@ -107,7 +107,7 @@ type opts struct {
 	args        []string
 }
 
-// parse 解析选项，允许选项出现在位置参数之后。
+// parse parses options, allowing them to appear after positional arguments.
 func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	o := &opts{params: paramFlag{}}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -160,7 +160,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitUsage
 	}
-	// 这几个子命令不需要（或自己负责）加载配置。
+	// These subcommands do not need the config, or load it themselves.
 	switch cmd {
 	case "status":
 		return cmdStatus(o, stdout, stderr)
@@ -207,6 +207,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 			Stderr:  stderr,
 			DryRun:  o.dryRun,
 			Force:   o.force,
+			Stdin:   os.Stdin,
 		}
 		if o.targets != "" {
 			return cmdBatch(ctx, r, cfg, cmd == "check", o, stdout, stderr)
@@ -285,8 +286,8 @@ func cmdBatch(ctx context.Context, r *flow.Runner, cfg *config.Config, checkOnly
 	return exitFailed
 }
 
-// targetParam 决定目标代入哪个参数：显式指定优先；否则 flow 只有一个参数时用它，
-// 或者只有一个参数声明了 allow_from 时用它。
+// targetParam picks the parameter that receives each target: an explicit name wins; otherwise the
+// flow's only parameter, or its only parameter with allow_from.
 func targetParam(f *config.Flow, explicit string) (string, error) {
 	if explicit != "" {
 		if _, ok := f.Params[explicit]; !ok {
@@ -314,7 +315,7 @@ func targetParam(f *config.Flow, explicit string) (string, error) {
 	return "", fmt.Errorf("flow %s 有多个参数，请用 --target-param 指定目标代入哪一个", f.Name)
 }
 
-// expandTargets 展开 --targets：分组名展开为成员，其余按字面值，去重保序。
+// expandTargets expands --targets: group names become their members, other items are literal values; duplicates are dropped, order is kept.
 func expandTargets(cfg *config.Config, spec string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
@@ -416,7 +417,7 @@ func cmdSecrets(ctx context.Context, cfg *config.Config, args []string, stdout, 
 	return exitOK
 }
 
-// loadLinted 加载配置并 lint，有问题时返回汇总错误。
+// loadLinted loads and lints the config, returning one combined error on problems.
 func loadLinted(path string) (*config.Config, error) {
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -441,7 +442,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 	if err != nil {
 		if keep.Running(o.state) {
 			if o.reset {
-				// 常驻进程持有锁：写标记，让它在下一轮自己重置。
+				// A running keep holds the lock: leave a marker so it resets itself on its next pass.
 				if err := keep.RequestReset(o.state); err != nil {
 					fmt.Fprintln(stderr, "❌", err)
 					return exitFailed
@@ -450,7 +451,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 				return exitOK
 			}
 			if !o.once {
-				// 常驻模式（如 launchd）下已有实例：正常退出，避免被 KeepAlive 反复拉起。
+				// Another instance is already running (e.g. under launchd): exit cleanly so KeepAlive does not keep relaunching us.
 				fmt.Fprintln(stderr, "⏩", err, "，本进程退出")
 				return exitOK
 			}
@@ -459,7 +460,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 		return exitFailed
 	}
 	defer unlock()
-	res := secret.NewResolver(nil) // 跨轮共享：OTP 防重放的记录不能因重新加载配置而丢失
+	res := secret.NewResolver(nil) // shared across passes: OTP replay protection must survive config reloads
 	k := &keep.Keeper{
 		ConfigPath: o.config,
 		StatePath:  o.state,
@@ -481,7 +482,7 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitUsage
 		}
-		// 常驻模式下配置有问题时不退出（launchd 会反复拉起），每分钟重试，改好配置后自动恢复。
+		// In daemon mode a bad config is not fatal (launchd would relaunch us in a loop): retry every minute and recover once it is fixed.
 		fmt.Fprintf(stderr, "%s 🟡 %v；1 分钟后重试\n", time.Now().Format("2006-01-02 15:04:05"), err)
 		select {
 		case <-ctx.Done():
@@ -490,8 +491,8 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 		}
 	}
 	if o.once {
-		k.Pass(ctx, true) // --once：忽略计划时间，立即检查全部条目
-		unlock()          // 先释放锁，否则下面的 status 会把本进程误报为常驻运行中
+		k.Pass(ctx, true) // --once: ignore the schedule and check every entry now
+		unlock()          // release the lock first, or status below would report this process as a running daemon
 		return cmdStatus(o, stdout, stderr)
 	}
 	if err := k.Loop(ctx); err != nil {

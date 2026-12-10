@@ -14,30 +14,30 @@ import (
 	"github.com/fqix/autoflow/internal/term"
 )
 
-// BatchOptions 描述一次批量执行：同一个 flow，按目标列表逐个代入参数 Param。
+// BatchOptions describes a batch run: one flow, with each target substituted into parameter Param.
 type BatchOptions struct {
 	Flow      string
-	Param     string            // 接收目标值的参数名
-	Targets   []string          // 已展开、去重的目标
-	Params    map[string]string // 其他参数，对所有目标相同
-	Parallel  int               // 并发数，<=0 视为 1
-	FailFast  bool              // 出现失败后不再启动新目标（已在执行的继续）
-	CheckOnly bool              // 只执行 check
-	Capture   bool              // 为 true 时命令输出只捕获进结果，不转发到 Stdout（--json 模式）
+	Param     string            // parameter that receives each target
+	Targets   []string          // expanded, de-duplicated targets
+	Params    map[string]string // other parameters, the same for every target
+	Parallel  int               // concurrency; <=0 means 1
+	FailFast  bool              // start no new targets after a failure (running ones finish)
+	CheckOnly bool              // run checks only
+	Capture   bool              // capture output into results instead of forwarding it to Stdout (--json mode)
 }
 
-// 目标状态。
+// Target statuses.
 const (
-	StatusOK          = "ok"          // 执行成功
-	StatusPlanned     = "planned"     // dry-run：计划可执行，实际未执行
-	StatusSkipped     = "skipped"     // check 已满足，未执行
-	StatusFailed      = "failed"      // 执行或 check 出错
-	StatusNotRun      = "not_run"     // fail-fast 或中断，未启动
-	StatusSatisfied   = "satisfied"   // CheckOnly：已满足
-	StatusUnsatisfied = "unsatisfied" // CheckOnly：未满足
+	StatusOK          = "ok"          // ran successfully
+	StatusPlanned     = "planned"     // dry-run: planned, not executed
+	StatusSkipped     = "skipped"     // check already passed, not executed
+	StatusFailed      = "failed"      // run or check failed
+	StatusNotRun      = "not_run"     // not started (fail-fast or interrupted)
+	StatusSatisfied   = "satisfied"   // CheckOnly: satisfied
+	StatusUnsatisfied = "unsatisfied" // CheckOnly: not satisfied
 )
 
-// TargetResult 是单个目标的结果。
+// TargetResult is the result for one target.
 type TargetResult struct {
 	Target     string `json:"target"`
 	Status     string `json:"status"`
@@ -48,7 +48,7 @@ type TargetResult struct {
 	Output     string `json:"output,omitempty"`
 }
 
-// BatchResult 是批量执行的汇总。
+// BatchResult summarizes a batch run.
 type BatchResult struct {
 	Flow       string         `json:"flow"`
 	Param      string         `json:"param"`
@@ -59,7 +59,7 @@ type BatchResult struct {
 	Results    []TargetResult `json:"results"`
 }
 
-// OK 表示全部目标成功（或已满足）。
+// OK reports whether every target succeeded (or was already satisfied).
 func (b *BatchResult) OK() bool {
 	for _, r := range b.Results {
 		switch r.Status {
@@ -73,11 +73,14 @@ func (b *BatchResult) OK() bool {
 
 const outputTailMax = 64 << 10
 
-// Batch 并发执行。参数在启动任何目标前统一校验：有一个目标不合法就整体返回 ErrUsage。
+// Batch runs targets concurrently. Parameters are validated before anything starts: one invalid target fails the whole batch with ErrUsage.
 func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error) {
 	f, ok := r.Cfg.Flows[o.Flow]
 	if !ok {
 		return nil, fmt.Errorf("%w: flow %q 不存在（autoflow list 查看）", ErrUsage, o.Flow)
+	}
+	if !o.CheckOnly && r.Cfg.UsesHandoff(o.Flow) {
+		return nil, fmt.Errorf("%w: flow %s 含有 handoff（交还终端）的 step，不能批量执行", ErrUsage, o.Flow)
 	}
 	if o.CheckOnly && f.Check == nil {
 		return nil, fmt.Errorf("%w: flow %q 没有 check", ErrUsage, o.Flow)
@@ -93,7 +96,7 @@ func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error
 	}
 	perTarget := make([]map[string]string, len(o.Targets))
 	for i, t := range o.Targets {
-		// 目标会被代入命令参数：以 - 开头会被当成选项（如 ssh -oProxyCommand=...），空白和控制字符也一律拒绝。
+		// Targets end up in command arguments: a leading - would be parsed as an option (e.g. ssh -oProxyCommand=...), so it is refused, as are whitespace and control characters.
 		if t == "" || strings.HasPrefix(t, "-") || strings.ContainsFunc(t, func(c rune) bool { return c <= ' ' || c == 0x7f }) {
 			return nil, fmt.Errorf("%w: 目标 %q 不合法（不能为空、以 - 开头或包含空白 / 控制字符）", ErrUsage, t)
 		}
@@ -118,7 +121,7 @@ func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error
 	for _, t := range o.Targets {
 		width = max(width, len([]rune(t)))
 	}
-	var outMu sync.Mutex // 所有目标共享，保证输出按整行交错
+	var outMu sync.Mutex // shared by all targets so output interleaves line by line
 	res := &BatchResult{Flow: o.Flow, Param: o.Param, CheckOnly: o.CheckOnly, Total: len(o.Targets),
 		Counts: map[string]int{}, Results: make([]TargetResult, len(o.Targets))}
 	mode := "run"
@@ -127,14 +130,14 @@ func (r *Runner) Batch(ctx context.Context, o BatchOptions) (*BatchResult, error
 	}
 	fmt.Fprintf(r.Stderr, "▶ 批量 %s %s：%d 个目标，并发 %d\n", mode, o.Flow, len(o.Targets), parallel)
 
-	r.locks() // 所有目标共享同一张 ensure 锁表
+	r.locks() // all targets share one ensure lock table
 	start := time.Now()
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	var failed atomic.Bool
 	for i, t := range o.Targets {
 		res.Results[i] = TargetResult{Target: t, Status: StatusNotRun, ExitCode: -1}
-		// 先拿并发名额再检查 fail-fast / 中断，避免已决定停止后又启动新目标。
+		// Take a slot first, then check fail-fast / cancellation, so nothing starts after we decided to stop.
 		acquired := false
 		select {
 		case sem <- struct{}{}:
@@ -201,7 +204,7 @@ func (r *Runner) runTarget(ctx context.Context, o BatchOptions, params map[strin
 		case err != nil:
 			tr.Status, tr.ExitCode, tr.Error = StatusFailed, ExitCode(err), firstLineErr(err)
 			var le loggedError
-			if !errors.As(err, &le) { // guard、参数等错误不会产生 ❌ 步骤行，这里补一行
+			if !errors.As(err, &le) { // guard / parameter errors have no ❌ step line; print one here
 				fmt.Fprintf(r.Stderr, "❌ %v\n", err)
 			}
 		case out.Skipped:
@@ -216,7 +219,7 @@ func (r *Runner) runTarget(ctx context.Context, o BatchOptions, params map[strin
 	return tr
 }
 
-// 退出码，CLI 与批量结果共用。
+// Exit codes, shared by the CLI and batch results.
 const (
 	ExitOK       = 0
 	ExitFailed   = 1
@@ -226,7 +229,7 @@ const (
 	ExitTimeout  = 124
 )
 
-// ExitCode 把错误映射为退出码。
+// ExitCode maps an error to an exit code.
 func ExitCode(err error) int {
 	switch {
 	case err == nil:
@@ -249,7 +252,7 @@ var statusIcon = map[string]string{
 	StatusSatisfied: "✅", StatusUnsatisfied: "🟡",
 }
 
-// PrintSummary 输出汇总表（Markdown 表格，终端和聊天里都可读）。
+// PrintSummary prints the summary as a Markdown table, readable in terminals and chats.
 func PrintSummary(w io.Writer, b *BatchResult) {
 	mode := "run"
 	if b.CheckOnly {
@@ -290,7 +293,7 @@ func firstLineErr(err error) string {
 	return truncate(s, 300)
 }
 
-// prefixWriter 给每一行加上目标前缀，按整行写出；mu 在所有目标之间共享。
+// prefixWriter prefixes each line with the target and writes whole lines; mu is shared by all targets.
 type prefixWriter struct {
 	mu     *sync.Mutex
 	w      io.Writer
@@ -318,7 +321,7 @@ func (p *prefixWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// Flush 写出不以换行结尾的残留内容。
+// Flush writes any trailing text without a newline.
 func (p *prefixWriter) Flush() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -328,7 +331,7 @@ func (p *prefixWriter) Flush() {
 	}
 }
 
-// tailBuffer 并发安全，只保留最后 max 字节。
+// tailBuffer keeps only the last max bytes and is safe for concurrent use.
 type tailBuffer struct {
 	mu  sync.Mutex
 	max int
