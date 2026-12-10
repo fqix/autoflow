@@ -7,7 +7,7 @@ English | [简体中文](README.zh-CN.md)
 Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
 
 - **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`), or the flow can serve as an ssh `ProxyCommand` so ssh / scp / rsync / VS Code Remote-SSH pass an MFA bastion on their own (`autoflow proxy`)
-- **Multi-step flows**: `run` / `interact` / `ensure` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`; `on_fail` cleanup when something fails
+- **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`, in order or as a dependency graph (`needs`, independent steps in parallel); `on_fail` cleanup when something fails
 - **Idempotent**: a flow can declare a `check`; it is skipped when the check already passes and re-checked after running
 - **Batch**: `--targets` runs one flow over an inventory group or a list in parallel, with per-target prefixed output and a summary table or `--json`; when many targets `ensure` the same login flow, it logs in only once
 - **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying; a launchd agent (macOS) or systemd user unit (Linux) can run it in the background
@@ -175,6 +175,25 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 - Add `sensitive: true` to a `run` with `register`: stdout is kept in memory only, stderr is discarded, and nothing is forwarded, logged or put into batch results.
 - Referencing `{{.reg.name.out}}` in a template is rejected by lint; the value can only be sent to a prompt with an interact `send_reg`, and it is masked as `******` in output too. It is wiped when the flow ends.
 - Useful for "fetch a one-time token with a command, then feed it to an interactive login".
+
+### Dependency graphs (needs)
+
+Give steps an `id` and list what each `needs`; as soon as any step uses `needs`, the flow runs as a graph. A step starts once the steps it needs have finished, independent steps run in parallel (up to `max_parallel`, default 4), and branches join again. Flows without `needs` keep running their steps in order.
+
+```yaml
+flows:
+  release-preflight:
+    max_parallel: 3
+    steps:
+      - {id: cluster-a, run: [kubectl, --context, kind-a, get, nodes], register: nodes_a}
+      - {id: cluster-b, run: [kubectl, --context, kind-b, get, nodes], register: nodes_b}
+      - {id: summary, needs: [cluster-a, cluster-b], run: [sh, -c, 'echo "$1 / $2"', sh, "{{.reg.nodes_a.rc}}", "{{.reg.nodes_b.rc}}"]}
+```
+
+- The first failure cancels the steps still running (their process groups are killed) and starts no more; then `on_fail` runs, in order. A failure with `ignore_error`, or a step skipped by `when`, counts as finished and unblocks its dependents.
+- A step may only read registers (`{{.reg.x...}}`, `send_reg`) of steps it needs, directly or through others; lint rejects the rest, since in parallel the value might not exist yet. Lint also rejects unknown or cyclic `needs`, duplicate ids, `needs` in `on_fail`, and handoff / proxy steps (they need the terminal).
+- Output lines are prefixed with the step id, so parallel output never interleaves mid-line. `--dry-run` prints the levels (which steps run together) and shows placeholders such as `‹nodes_a output›` for registers.
+- Secrets behave as before: OTP sources are still resolved one at a time and never repeat a code. Example: [examples/dag.yaml](examples/dag.yaml).
 
 ### Handing the terminal back (handoff)
 

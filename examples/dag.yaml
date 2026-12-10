@@ -1,0 +1,50 @@
+# Steps as a dependency graph: give steps an id and list what they need. Steps whose needs are
+# met run in parallel (up to max_parallel, default 4); the first failure cancels the steps still
+# running and starts no more, then on_fail runs. Flows without needs keep running in order.
+#
+#   autoflow run release-preflight --dry-run     # prints the levels: what runs together
+#
+#            cluster-a ─┐
+#            cluster-b ─┼─> summary ─> notify
+#   registry (optional) ┘
+version: 1
+
+flows:
+  release-preflight:
+    desc: read-only checks before a release, run in parallel, then one summary
+    max_parallel: 3
+    steps:
+      - id: cluster-a
+        run: [kubectl, --context, kind-a, get, nodes, --no-headers]
+        register: nodes_a
+        timeout: 30s
+      - id: cluster-b
+        run: [kubectl, --context, kind-b, get, nodes, --no-headers]
+        register: nodes_b
+        timeout: 30s
+      - id: registry
+        run: [curl, -fsS, -o, /dev/null, -w, "%{http_code}", "https://registry.example.com/v2/"]
+        register: registry
+        ignore_error: true            # a failure here does not stop the graph; summary sees its rc
+        timeout: 15s
+
+      # Runs after all three; it may only read registers of steps it needs (lint checks this).
+      - id: summary
+        needs: [cluster-a, cluster-b, registry]
+        run:
+          - sh
+          - -c
+          - 'printf "cluster-a: %s nodes, cluster-b: %s nodes, registry: %s\n" "$(printf "%s\n" "$1" | grep -c .)" "$(printf "%s\n" "$2" | grep -c .)" "$3"'
+          - sh
+          - "{{.reg.nodes_a.out}}"
+          - "{{.reg.nodes_b.out}}"
+          - '{{if eq .reg.registry.rc 0}}reachable{{else}}unreachable (rc {{.reg.registry.rc}}){{end}}'
+        register: report
+
+      - id: notify
+        needs: [summary]
+        when: '{{eq .reg.registry.rc 0}}'   # still allowed: registry is an ancestor via summary
+        run: [sh, -c, 'echo "ready: $1"', sh, "{{.reg.report.out}}"]
+
+    on_fail:
+      - run: [sh, -c, 'echo "preflight failed at $1" >&2', sh, "{{.fail.step}}"]

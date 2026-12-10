@@ -21,6 +21,7 @@ Hosts, services and keychain entries are placeholders: adapt them before use.
 | [google-cloud.yaml](google-cloud.yaml) | `gcloud auth login --cred-file=/dev/stdin` as a service account, key fed on stdin (never written to a file); why a Google user login stays in the browser<br>以服务账号执行 `gcloud auth login --cred-file=/dev/stdin`，密钥经 stdin 传入、不落盘；并说明 Google 用户登录为什么只能在浏览器里完成 |
 | [web-login.yaml](web-login.yaml) | a `browser` step (headless Chromium via Playwright): Grafana password + TOTP login, session saved and reused by `check.browser`<br>`browser` step（通过 Playwright 驱动无界面 Chromium）：Grafana 密码 + TOTP 登录，会话保存后由 `check.browser` 复用 |
 | [oauth.yaml](oauth.yaml) | OAuth 2.0 against your own IdP (Keycloak): device authorization grant (silent refresh first, otherwise approve in a headless browser with password + TOTP) and client credentials; tokens in `~/.cache/autoflow/oauth/` with `expires_at`, renewable by keep<br>对接自己的 IdP（Keycloak）的 OAuth 2.0：设备授权（先静默刷新，失败才用无界面浏览器输入密码 + TOTP 批准）和客户端凭据；token 存在 `~/.cache/autoflow/oauth/`，带 `expires_at`，可由 keep 续期 |
+| [dag.yaml](dag.yaml) | steps as a dependency graph (`id` / `needs`): read-only checks in parallel, then a summary that reads their registers; `--dry-run` shows the levels<br>按依赖图执行步骤（`id` / `needs`）：只读检查并行执行，再由汇总步骤读取它们的 register；`--dry-run` 显示分层 |
 
 ```bash
 AUTOFLOW_CONFIG=examples/db-cli.yaml autoflow list

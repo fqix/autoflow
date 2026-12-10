@@ -131,6 +131,28 @@ flows:
 	}
 }
 
+func TestLintAcceptsDAG(t *testing.T) {
+	c, err := Parse([]byte(`
+flows:
+  g:
+    max_parallel: 2
+    steps:
+      - {id: a, run: "echo a", register: ra}
+      - {id: b, run: "echo b", register: rb}
+      - {id: c, needs: [a, b], run: "echo {{.reg.ra.out}} {{.reg.rb.out}}"}
+      - {id: d, needs: [c], run: "echo {{.reg.ra.rc}}", when: '{{eq .reg.rb.rc 0}}'}
+`), "dag.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := Lint(c); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if !c.Flows["g"].IsDAG() {
+		t.Fatal("IsDAG")
+	}
+}
+
 func TestLintFindsProblems(t *testing.T) {
 	cases := map[string]struct{ doc, want string }{
 		"no source":           {"secrets: {a: {}}", "set exactly one source"},
@@ -151,6 +173,16 @@ func TestLintFindsProblems(t *testing.T) {
 		"browser press":       {"flows: {a: {steps: [{browser: {state: s, actions: [{press: {selector: x}}]}}]}}", "press needs selector and key"},
 		"check browser mixed": {"flows: {a: {check: {run: x, browser: {state: s, goto: u, expect_url: y}}, steps: [{run: z}]}}", "cannot be combined"},
 		"check browser none":  {"flows: {a: {check: {browser: {state: s, goto: u}}, steps: [{run: z}]}}", "needs expect_url and / or expect_selector"},
+		"dag unknown need":    {"flows: {a: {steps: [{id: x, run: r}, {needs: [nope], run: r}]}}", "unknown step id"},
+		"dag self need":       {"flows: {a: {steps: [{id: x, needs: [x], run: r}]}}", "needs itself"},
+		"dag cycle":           {"flows: {a: {steps: [{id: x, needs: [y], run: r}, {id: y, needs: [x], run: r}]}}", "needs cycle"},
+		"dag dup id":          {"flows: {a: {steps: [{id: x, run: r}, {id: x, needs: [x], run: r}]}}", "duplicate step id"},
+		"dag reg not needed":  {"flows: {a: {steps: [{id: x, run: r, register: out}, {id: y, needs: [], run: z}, {id: z, needs: [y], run: 'echo {{.reg.out.out}}'}]}}", "which it does not need"},
+		"dag handoff":         {"flows: {a: {steps: [{id: x, run: r}, {needs: [x], interact: {run: s, answers: [{expect: p, text: t}], handoff: true}}]}}", "cannot use handoff or proxy"},
+		"dag on_fail needs":   {"flows: {a: {steps: [{id: x, run: r}, {needs: [x], run: s}], on_fail: [{needs: [x], run: c}]}}", "on_fail runs in order"},
+		"dag dup register":    {"flows: {a: {steps: [{id: x, run: r, register: t}, {id: y, run: s, register: t}, {needs: [x], run: z}]}}", "both register"},
+		"dag max_parallel":    {"flows: {a: {max_parallel: -1, steps: [{id: x, run: r}, {needs: [x], run: s}]}}", "max_parallel must not be negative"},
+		"max_parallel no dag": {"flows: {a: {max_parallel: 2, steps: [{run: r}]}}", "only applies when steps use needs"},
 		"proxy not last":      {"flows: {a: {steps: [{interact: {run: x, proxy: true}}, {run: y}]}}", "proxy must be the last step"},
 		"proxy on_fail":       {"flows: {a: {steps: [{run: y}], on_fail: [{interact: {run: x, proxy: true}}]}}", "not in on_fail"},
 		"proxy check":         {"flows: {a: {check: {run: c}, steps: [{interact: {run: x, proxy: true}}]}}", "must not have a check"},

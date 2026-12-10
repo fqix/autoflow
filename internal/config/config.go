@@ -107,6 +107,8 @@ type Flow struct {
 	Guards []Guard          `yaml:"guards"`
 	Check  *Check           `yaml:"check"`
 	Steps  []Step           `yaml:"steps"`
+	// MaxParallel bounds how many steps of a dependency-graph flow run at once (default 4).
+	MaxParallel int `yaml:"max_parallel"`
 	// OnFail runs when any step fails (or the check still fails afterwards), for rollback / cleanup.
 	// Templates can use {{.fail.step}} and {{.fail.error}}; failures inside on_fail are only logged and never replace the original error.
 	OnFail []Step `yaml:"on_fail"`
@@ -224,7 +226,11 @@ func (k KeepEntry) ID() string {
 
 // Step is one step of a flow; exactly one of run / interact / ensure is set.
 type Step struct {
-	Name        string    `yaml:"name"`
+	Name string `yaml:"name"`
+	// ID names the step for needs. Needs lists the IDs of steps that must finish first; when
+	// any step of a flow uses needs, the flow runs as a dependency graph (see Flow.IsDAG).
+	ID          string    `yaml:"id"`
+	Needs       []string  `yaml:"needs"`
 	Run         Command   `yaml:"run"`
 	Interact    *Interact `yaml:"interact"`
 	Ensure      *Ensure   `yaml:"ensure"`
@@ -568,6 +574,18 @@ func (c *Config) GroupNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// IsDAG reports whether the flow runs as a dependency graph: some step declares needs.
+// Steps then start as soon as the steps they need have finished, up to MaxParallel at a
+// time; steps without needs start right away. Other flows run their steps in order.
+func (f *Flow) IsDAG() bool {
+	for _, s := range f.Steps {
+		if len(s.Needs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // HasProxy reports whether the flow has a proxy step.

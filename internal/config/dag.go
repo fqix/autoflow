@@ -1,0 +1,208 @@
+package config
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// regRefRe finds register references in templates: {{.reg.NAME.out}}, {{.reg.NAME.rc}}.
+var regRefRe = regexp.MustCompile(`\.reg\.([A-Za-z][A-Za-z0-9_]*)`)
+
+// StepIDs maps step IDs to their index in steps.
+func StepIDs(steps []Step) map[string]int {
+	ids := map[string]int{}
+	for i, s := range steps {
+		if s.ID != "" {
+			ids[s.ID] = i
+		}
+	}
+	return ids
+}
+
+// Ancestors returns, for each step of a dependency-graph flow, the set of steps it needs
+// directly or indirectly (by index). Unknown needs are ignored here; lint reports them.
+func Ancestors(steps []Step) []map[int]bool {
+	ids := StepIDs(steps)
+	memo := make([]map[int]bool, len(steps))
+	var visit func(i int, seen map[int]bool) map[int]bool
+	visit = func(i int, seen map[int]bool) map[int]bool {
+		if memo[i] != nil {
+			return memo[i]
+		}
+		out := map[int]bool{}
+		if seen[i] { // cycle: lint reports it
+			return out
+		}
+		seen[i] = true
+		for _, n := range steps[i].Needs {
+			j, ok := ids[n]
+			if !ok {
+				continue
+			}
+			out[j] = true
+			for k := range visit(j, seen) {
+				out[k] = true
+			}
+		}
+		delete(seen, i)
+		memo[i] = out
+		return out
+	}
+	for i := range steps {
+		visit(i, map[int]bool{})
+	}
+	return memo
+}
+
+// stepRegRefs lists the registers a step reads: in templates and through send_reg.
+func stepRegRefs(s Step) []string {
+	var texts []string
+	add := func(c Command) {
+		texts = append(texts, c.Shell)
+		texts = append(texts, c.Argv...)
+	}
+	texts = append(texts, s.When)
+	add(s.Run)
+	var refs []string
+	if in := s.Interact; in != nil {
+		add(in.Run)
+		for _, a := range in.Answers {
+			texts = append(texts, a.Text)
+			if a.SendReg != "" {
+				refs = append(refs, a.SendReg)
+			}
+		}
+	}
+	if b := s.Browser; b != nil {
+		texts = append(texts, b.State)
+		for _, a := range b.Actions {
+			texts = append(texts, a.Goto, a.Click, a.WaitFor)
+			if a.Fill != nil {
+				texts = append(texts, a.Fill.Selector, a.Fill.Text)
+				if a.Fill.SendReg != "" {
+					refs = append(refs, a.Fill.SendReg)
+				}
+			}
+			if a.Press != nil {
+				texts = append(texts, a.Press.Selector)
+			}
+		}
+	}
+	if e := s.Ensure; e != nil {
+		for _, v := range e.Params {
+			texts = append(texts, v)
+		}
+	}
+	for _, t := range texts {
+		for _, m := range regRefRe.FindAllStringSubmatch(t, -1) {
+			refs = append(refs, m[1])
+		}
+	}
+	return refs
+}
+
+// findStepCycle returns a needs cycle such as "a -> b -> a", or "".
+func findStepCycle(steps []Step) string {
+	ids := StepIDs(steps)
+	state := make([]int, len(steps)) // 0 new, 1 on stack, 2 done
+	var path []string
+	var walk func(i int) string
+	walk = func(i int) string {
+		state[i] = 1
+		path = append(path, steps[i].ID)
+		for _, n := range steps[i].Needs {
+			j, ok := ids[n]
+			if !ok {
+				continue
+			}
+			if state[j] == 1 {
+				return strings.Join(append(path, n), " -> ")
+			}
+			if state[j] == 0 {
+				if c := walk(j); c != "" {
+					return c
+				}
+			}
+		}
+		path = path[:len(path)-1]
+		state[i] = 2
+		return ""
+	}
+	for i := range steps {
+		if state[i] == 0 {
+			if c := walk(i); c != "" {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
+// lintDAG checks a dependency-graph flow: IDs, needs references, cycles, steps that need the
+// terminal, and that every register a step reads comes from a step it needs (otherwise the
+// value could still be missing when the step runs in parallel).
+func lintDAG(c *Config, name string, f *Flow, add func(string, ...any)) {
+	where := "flow " + name
+	seen := map[string]bool{}
+	for i, s := range f.Steps {
+		if s.ID == "" {
+			continue
+		}
+		if !nameRe.MatchString(s.ID) {
+			add("%s: steps[%d].id %q must start with a letter and contain only letters, digits, _ and -", where, i, s.ID)
+		}
+		if seen[s.ID] {
+			add("%s: duplicate step id %q", where, s.ID)
+		}
+		seen[s.ID] = true
+	}
+	ids := StepIDs(f.Steps)
+	for i, s := range f.Steps {
+		for _, n := range s.Needs {
+			if n == s.ID {
+				add("%s: steps[%d] needs itself", where, i)
+			} else if _, ok := ids[n]; !ok {
+				add("%s: steps[%d].needs refers to unknown step id %q", where, i, n)
+			}
+		}
+	}
+	if cyc := findStepCycle(f.Steps); cyc != "" {
+		add("%s: needs cycle: %s", where, cyc)
+	}
+	if f.MaxParallel < 0 {
+		add("%s: max_parallel must not be negative", where)
+	}
+	if c.UsesHandoff(name) || f.HasProxy() {
+		add("%s: steps with needs run in parallel, so the flow cannot use handoff or proxy (they need the terminal / stdin)", where)
+	}
+	producer := map[string]int{}
+	for i, s := range f.Steps {
+		if s.Register == "" {
+			continue
+		}
+		if j, dup := producer[s.Register]; dup {
+			// Parallel steps writing one name would race for its value.
+			add("%s: steps[%d] and steps[%d] both register %q; register names must be unique when steps use needs", where, j, i, s.Register)
+			continue
+		}
+		producer[s.Register] = i
+	}
+	anc := Ancestors(f.Steps)
+	for i, s := range f.Steps {
+		for _, ref := range stepRegRefs(s) {
+			j, ok := producer[ref]
+			if !ok {
+				add("%s: steps[%d] uses register %q, which no step registers", where, i, ref)
+				continue
+			}
+			if j == i || !anc[i][j] {
+				label := fmt.Sprintf("steps[%d]", j)
+				if f.Steps[j].ID != "" {
+					label = f.Steps[j].ID
+				}
+				add("%s: steps[%d] uses register %q from %s, which it does not need (add %s to its needs)", where, i, ref, label, label)
+			}
+		}
+	}
+}

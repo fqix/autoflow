@@ -7,7 +7,7 @@
 配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行，或者常驻后台保持登录会话。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
 
 - **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送；登录后可以把终端交还给你（`handoff`），也可以作为 ssh 的 `ProxyCommand`，让 ssh / scp / rsync / VS Code Remote-SSH 自动通过 MFA 堡垒机（`autoflow proxy`）
-- **多步编排**：`run` / `interact` / `ensure` 三种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`；失败时执行 `on_fail` 清理
+- **多步编排**：`run` / `interact` / `ensure` / `browser` 四种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`，可按顺序执行，也可按依赖图执行（`needs`，互不依赖的步骤并行）；失败时执行 `on_fail` 清理
 - **幂等**：flow 可声明 `check`，已满足就跳过；执行完再检查一次，确认真的达成
 - **批量**：`--targets` 按 inventory 分组或列表并发执行同一个 flow，输出带目标前缀，最后给汇总表或 `--json`；多个目标同时 `ensure` 同一个登录 flow 时只会登录一次
 - **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，可用 launchd（macOS）或 systemd 用户服务（Linux）在后台常驻
@@ -175,6 +175,25 @@ autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的�
 - 带 `register` 的 `run` 加上 `sensitive: true`：stdout 只保存在内存里，stderr 丢弃，都不转发、不进日志和批量结果。
 - 模板里引用 `{{.reg.名字.out}}` 会被 lint 拒绝；它只能通过 interact 的 `send_reg` 发送给提示，发送后在输出里同样显示为 `******`。flow 结束时清零。
 - 适合「先用命令取一次性 token，再交给交互式登录」这类场景。
+
+### 依赖图（needs）
+
+给 step 加 `id`，用 `needs` 列出它依赖哪些步骤；flow 里只要有一步用了 `needs`，整个 flow 就按依赖图执行。一个步骤等它依赖的步骤都完成后才开始，互不依赖的步骤并行执行（上限 `max_parallel`，默认 4），再在后面汇合。没用 `needs` 的 flow 仍按顺序执行。
+
+```yaml
+flows:
+  release-preflight:
+    max_parallel: 3
+    steps:
+      - {id: cluster-a, run: [kubectl, --context, kind-a, get, nodes], register: nodes_a}
+      - {id: cluster-b, run: [kubectl, --context, kind-b, get, nodes], register: nodes_b}
+      - {id: summary, needs: [cluster-a, cluster-b], run: [sh, -c, 'echo "$1 / $2"', sh, "{{.reg.nodes_a.rc}}", "{{.reg.nodes_b.rc}}"]}
+```
+
+- 出现第一个失败时，立即取消其他正在运行的步骤（杀掉进程组），不再启动新步骤，然后按顺序执行 `on_fail`。设了 `ignore_error` 的失败、被 `when` 跳过的步骤都算完成，下游照常执行。
+- 一个步骤只能读取它（直接或间接）依赖的步骤的 register（`{{.reg.x...}}`、`send_reg`），否则并行时可能读到还没产生的值，lint 会拒绝。lint 还会拒绝不存在或成环的 `needs`、重复的 id、`on_fail` 里的 `needs`，以及 handoff / proxy 步骤（它们独占终端）。
+- 每行输出带步骤 id 前缀，并行输出不会混在同一行。`--dry-run` 会按层级打印哪些步骤一起执行，register 用 `‹nodes_a output›` 这样的占位值显示。
+- 秘密的处理不变：OTP 来源仍然逐个取值，不会重复发送同一个验证码。示例见 [examples/dag.yaml](examples/dag.yaml)。
 
 ### 交还终端（handoff）
 

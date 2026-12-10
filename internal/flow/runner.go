@@ -221,39 +221,60 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 		}
 		r.logf(depth, "📝 on failure, on_fail runs: %s", strings.Join(names, "; "))
 	}
-	total := len(f.Steps)
-	for i, s := range f.Steps {
-		label := fmt.Sprintf("%d/%d › %s", i+1, total, stepName(s, data))
-		if s.When != "" {
-			w, err := tmpl.Render(s.When, data)
-			if err != nil {
-				if r.DryRun {
-					r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
-					continue
-				}
-				return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
+	if f.IsDAG() {
+		if label, err := r.runDAG(ctx, f, data, stack, name, depth); err != nil {
+			if !errors.As(err, new(loggedError)) {
+				err = fmt.Errorf("flow %s %s: %w", name, label, err)
 			}
-			if !tmpl.Truthy(w) {
-				r.logf(depth, "⏩ %s (when is false)", label)
+			return r.failed(ctx, f, data, label, err, stack, depth)
+		}
+	} else {
+		total := len(f.Steps)
+		for i, s := range f.Steps {
+			label := fmt.Sprintf("%d/%d › %s", i+1, total, stepName(s, data))
+			if r.DryRun && dryRunUnknown(s.When) {
+				r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
+				if s.Register != "" {
+					data.Reg[s.Register] = dryRunReg(s)
+				}
 				continue
 			}
-		}
-		start := time.Now()
-		r.logf(depth, "⏳ %s ...", label)
-		reg, err := r.step(ctx, s, data, stack, name, depth)
-		dur := time.Since(start).Round(100 * time.Millisecond)
-		if err != nil {
-			if s.IgnoreError && !errors.Is(err, ErrUsage) {
-				r.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
-			} else {
-				r.logf(depth, "❌ %s  %s", label, dur)
-				return r.failed(ctx, f, data, label, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}, stack, depth)
+			if s.When != "" {
+				w, err := tmpl.Render(s.When, data)
+				if err != nil {
+					if r.DryRun {
+						r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
+						if s.Register != "" {
+							data.Reg[s.Register] = dryRunReg(s)
+						}
+						continue
+					}
+					return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
+				}
+				if !tmpl.Truthy(w) {
+					r.logf(depth, "⏩ %s (when is false)", label)
+					continue
+				}
 			}
-		} else {
-			r.logf(depth, "✅ %s  %s", label, dur)
-		}
-		if s.Register != "" && reg != nil {
-			data.Reg[s.Register] = *reg
+			start := time.Now()
+			r.logf(depth, "⏳ %s ...", label)
+			reg, err := r.step(ctx, s, data, stack, name, depth)
+			dur := time.Since(start).Round(100 * time.Millisecond)
+			if err != nil {
+				if s.IgnoreError && !errors.Is(err, ErrUsage) {
+					r.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
+				} else {
+					r.logf(depth, "❌ %s  %s", label, dur)
+					return r.failed(ctx, f, data, label, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}, stack, depth)
+				}
+			} else {
+				r.logf(depth, "✅ %s  %s", label, dur)
+			}
+			if s.Register != "" && reg != nil {
+				data.Reg[s.Register] = *reg
+			} else if s.Register != "" && r.DryRun {
+				data.Reg[s.Register] = dryRunReg(s)
+			}
 		}
 	}
 
@@ -694,6 +715,8 @@ func stepName(s config.Step, data tmpl.Data) string {
 		return "interact " + cmdSummary(s.Interact.Run, data)
 	case "ensure":
 		return "ensure " + s.Ensure.Flow
+	case "browser":
+		return "browser"
 	}
 	return "step"
 }
@@ -832,4 +855,16 @@ func proxyOut(on bool, w io.Writer) io.Writer {
 		return w
 	}
 	return nil
+}
+
+// dryRunUnknown reports a when condition that reads registers: dry-run produces none, so it
+// cannot tell whether the step would run.
+func dryRunUnknown(when string) bool { return strings.Contains(when, ".reg.") }
+
+// dryRunReg stands in for a register in dry-run, so later commands still render as a plan.
+func dryRunReg(s config.Step) tmpl.Reg {
+	if s.Sensitive {
+		return tmpl.Reg{Sensitive: true} // its value never reaches templates anyway
+	}
+	return tmpl.Reg{Out: "‹" + s.Register + " output›"}
 }

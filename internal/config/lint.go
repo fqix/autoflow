@@ -297,6 +297,30 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 		}
 	}
 	registered := map[string]bool{}
+	if f.IsDAG() {
+		// Order in the list does not matter in a graph: lintDAG checks that registers come
+		// from needed steps instead.
+		for _, st := range f.Steps {
+			if st.Register != "" {
+				registered[st.Register] = true
+			}
+		}
+		lintDAG(c, name, f, add)
+	} else {
+		for i, st := range f.Steps {
+			if st.ID != "" && !nameRe.MatchString(st.ID) {
+				add("%s: steps[%d].id %q must start with a letter and contain only letters, digits, _ and -", where, i, st.ID)
+			}
+		}
+		if f.MaxParallel != 0 {
+			add("%s: max_parallel only applies when steps use needs", where)
+		}
+	}
+	for i, st := range f.OnFail {
+		if len(st.Needs) > 0 || st.ID != "" {
+			add("%s: on_fail[%d]: on_fail runs in order; id and needs only apply to steps", where, i)
+		}
+	}
 	lintSteps := func(kind string, steps []Step) {
 		for i, s := range steps {
 			ctx := fmt.Sprintf("%s[%d]", kind, i)
