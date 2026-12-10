@@ -1,0 +1,155 @@
+package secret
+
+import (
+	"bytes"
+	"context"
+	"encoding/base32"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fqix/autoflow/internal/config"
+)
+
+// RFC 6238 附录 B 的测试向量（8 位）。
+func TestTOTPRFC6238(t *testing.T) {
+	seeds := map[string]string{
+		"sha1":   "12345678901234567890",
+		"sha256": "12345678901234567890123456789012",
+		"sha512": "1234567890123456789012345678901234567890123456789012345678901234",
+	}
+	cases := []struct {
+		unix int64
+		want map[string]string
+	}{
+		{59, map[string]string{"sha1": "94287082", "sha256": "46119246", "sha512": "90693936"}},
+		{1111111109, map[string]string{"sha1": "07081804", "sha256": "68084774", "sha512": "25091201"}},
+		{1111111111, map[string]string{"sha1": "14050471", "sha256": "67062674", "sha512": "99943326"}},
+		{1234567890, map[string]string{"sha1": "89005924", "sha256": "91819424", "sha512": "93441116"}},
+		{2000000000, map[string]string{"sha1": "69279037", "sha256": "90698825", "sha512": "38618901"}},
+		{20000000000, map[string]string{"sha1": "65353130", "sha256": "77737706", "sha512": "47863826"}},
+	}
+	for alg, raw := range seeds {
+		seed := []byte(base32.StdEncoding.EncodeToString([]byte(raw)))
+		for _, c := range cases {
+			got, err := TOTP(seed, time.Unix(c.unix, 0), 30, 8, alg)
+			if err != nil {
+				t.Fatalf("%s@%d: %v", alg, c.unix, err)
+			}
+			if string(got) != c.want[alg] {
+				t.Errorf("%s@%d = %s, want %s", alg, c.unix, got, c.want[alg])
+			}
+		}
+	}
+}
+
+func TestTOTPSeedNormalization(t *testing.T) {
+	raw := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
+	want, _ := TOTP([]byte(raw), time.Unix(59, 0), 30, 6, "")
+	messy := strings.ToLower(strings.TrimRight(raw, "="))
+	messy = messy[:8] + " " + messy[8:16] + "-" + messy[16:]
+	got, err := TOTP([]byte(messy), time.Unix(59, 0), 0, 0, "SHA1")
+	if err != nil || !bytes.Equal(got, want) || len(got) != 6 {
+		t.Fatalf("got %s err %v, want %s", got, err, want)
+	}
+	if _, err := TOTP([]byte("not base32 !!"), time.Now(), 30, 6, ""); err == nil || strings.Contains(err.Error(), "!!") {
+		t.Fatalf("无效种子应报错且不回显种子: %v", err)
+	}
+}
+
+type call struct {
+	stdin string
+	argv  []string
+}
+
+func fakeResolver(secrets map[string]config.Secret, outputs map[string]string) (*Resolver, *[]call) {
+	var calls []call
+	r := &Resolver{
+		Secrets: secrets,
+		Now:     func() time.Time { return time.Unix(59, 0) },
+		Getenv: func(k string) string {
+			return map[string]string{"TOKEN": "env-value", "SEED": base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))}[k]
+		},
+		Run: func(_ context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			calls = append(calls, call{string(stdin), argv})
+			key := strings.Join(argv, " ")
+			if v, ok := outputs[key]; ok {
+				return []byte(v), nil
+			}
+			return nil, errors.New("not found: " + key)
+		},
+	}
+	return r, &calls
+}
+
+func TestResolveSources(t *testing.T) {
+	secrets := map[string]config.Secret{
+		"kc":      {Keychain: &config.KeychainRef{Service: "teleport", Account: "alice"}},
+		"otp":     {Cotp: &config.CotpRef{Issuer: "Teleport"}},
+		"otpLbl":  {Cotp: &config.CotpRef{Issuer: "JMS", Label: "bob", Master: "master"}},
+		"master":  {Env: "TOKEN"},
+		"cmd":     {Command: "echo hi"},
+		"env":     {Env: "TOKEN"},
+		"seed":    {Env: "SEED"},
+		"totp":    {TOTP: &config.TOTPRef{Seed: "seed", Digits: 8}},
+		"missing": {Env: "NOPE"},
+	}
+	outputs := map[string]string{
+		"security find-generic-password -s teleport -a alice -w": "kc-pass\n",
+		"security find-generic-password -s cotp-master -w":       "master-pw\n",
+		"cotp --password-stdin extract --issuer Teleport":        "123456\n",
+		"cotp --password-stdin extract --issuer JMS --label bob": "654321\n",
+		"/bin/sh -c echo hi": "hi\r\n",
+	}
+	r, calls := fakeResolver(secrets, outputs)
+	want := map[string]string{"kc": "kc-pass", "otp": "123456", "otpLbl": "654321", "cmd": "hi", "env": "env-value", "totp": "94287082"}
+	for name, w := range want {
+		got, err := r.Resolve(context.Background(), name)
+		if err != nil || string(got) != w {
+			t.Errorf("%s = %q, %v; want %q", name, got, err, w)
+		}
+	}
+	// cotp 的主密码必须走 stdin（带换行），不能出现在 argv 里。
+	for _, c := range *calls {
+		if c.argv[0] == "cotp" {
+			joined := strings.Join(c.argv, " ")
+			if strings.Contains(joined, "master-pw") || strings.Contains(joined, "env-value") {
+				t.Fatalf("主密码出现在 argv: %v", c.argv)
+			}
+			if c.stdin != "master-pw\n" && c.stdin != "env-value\n" {
+				t.Fatalf("cotp stdin = %q", c.stdin)
+			}
+		}
+	}
+	if _, err := r.Resolve(context.Background(), "missing"); err == nil {
+		t.Fatal("未设置的环境变量应报错")
+	}
+	if _, err := r.Resolve(context.Background(), "nope"); err == nil {
+		t.Fatal("未定义的 secret 应报错")
+	}
+}
+
+func TestCotpNonDigitOutputRejected(t *testing.T) {
+	secrets := map[string]config.Secret{"otp": {Cotp: &config.CotpRef{Issuer: "X"}}}
+	r, _ := fakeResolver(secrets, map[string]string{
+		"security find-generic-password -s cotp-master -w": "m\n",
+		"cotp --password-stdin extract --issuer X":         "Error: multiple matches SECRETVALUE\n",
+	})
+	_, err := r.Resolve(context.Background(), "otp")
+	if err == nil || strings.Contains(err.Error(), "SECRETVALUE") {
+		t.Fatalf("非数字输出应报错且不回显: %v", err)
+	}
+}
+
+func TestExecRunnerErrorOmitsStdout(t *testing.T) {
+	_, err := ExecRunner(context.Background(), nil, "/bin/sh", "-c", "echo TOPSECRET; echo oops >&2; exit 3")
+	if err == nil || strings.Contains(err.Error(), "TOPSECRET") || !strings.Contains(err.Error(), "oops") {
+		t.Fatalf("错误应只带 stderr: %v", err)
+	}
+	out, err := ExecRunner(context.Background(), []byte("in"), "/bin/cat")
+	if err != nil || string(out) != "in" {
+		t.Fatalf("stdin 传递: %q %v", out, err)
+	}
+}

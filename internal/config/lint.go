@@ -1,0 +1,266 @@
+package config
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/fqix/autoflow/internal/tmpl"
+)
+
+var nameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+// Lint 检查配置中的引用、正则、模板和约束，返回全部问题（为空表示通过）。
+func Lint(c *Config) []error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	for _, name := range sortedKeys(c.Vars) {
+		if !nameRe.MatchString(name) {
+			add("var %q: 名字只能以字母开头，包含字母、数字、_ -", name)
+		}
+	}
+	for _, name := range sortedKeys(c.Secrets) {
+		lintSecret(c, name, c.Secrets[name], add)
+	}
+	for _, name := range c.FlowNames() {
+		lintFlow(c, name, c.Flows[name], add)
+	}
+	if cyc := findEnsureCycle(c); cyc != "" {
+		add("ensure 存在循环依赖: %s", cyc)
+	}
+	return errs
+}
+
+func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
+	where := "secret " + name
+	if !nameRe.MatchString(name) {
+		add("%s: 名字只能以字母开头，包含字母、数字、_ -", where)
+	}
+	switch s.Source() {
+	case "":
+		add("%s: 必须且只能指定一种来源（keychain / cotp / totp / command / env）", where)
+	case "keychain":
+		if s.Keychain.Service == "" {
+			add("%s: keychain.service 不能为空", where)
+		}
+	case "cotp":
+		if s.Cotp.Issuer == "" {
+			add("%s: cotp.issuer 不能为空", where)
+		}
+		if m := s.Cotp.Master; m != "" {
+			if _, ok := c.Secrets[m]; !ok {
+				add("%s: cotp.master 引用了不存在的 secret %q", where, m)
+			} else if m == name {
+				add("%s: cotp.master 不能引用自己", where)
+			}
+		}
+	case "totp":
+		t := s.TOTP
+		if t.Seed == "" {
+			add("%s: totp.seed 不能为空（保存 base32 种子的 secret 名）", where)
+		} else if t.Seed == name {
+			add("%s: totp.seed 不能引用自己", where)
+		} else if seed, ok := c.Secrets[t.Seed]; !ok {
+			add("%s: totp.seed 引用了不存在的 secret %q", where, t.Seed)
+		} else if src := seed.Source(); src == "totp" || src == "cotp" {
+			add("%s: totp.seed 必须指向保存种子的 secret，不能是 %s", where, src)
+		}
+		if t.Digits != 0 && (t.Digits < 6 || t.Digits > 10) {
+			add("%s: totp.digits 必须在 6–10 之间", where)
+		}
+		if t.Period < 0 {
+			add("%s: totp.period 不能为负", where)
+		}
+		switch strings.ToLower(t.Algorithm) {
+		case "", "sha1", "sha256", "sha512":
+		default:
+			add("%s: totp.algorithm 只支持 sha1 / sha256 / sha512", where)
+		}
+	}
+}
+
+func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
+	where := "flow " + name
+	if !nameRe.MatchString(name) {
+		add("%s: 名字只能以字母开头，包含字母、数字、_ -", where)
+	}
+	if len(f.Steps) == 0 {
+		add("%s: steps 不能为空", where)
+	}
+	for pname, p := range f.Params {
+		if !nameRe.MatchString(pname) {
+			add("%s: param %q 名字只能以字母开头，包含字母、数字、_ -", where, pname)
+		}
+		if p.Default != "" && len(p.Allow) > 0 && !slices.Contains(p.Allow, p.Default) {
+			add("%s: param %q 的 default %q 不在 allow 列表里", where, pname, p.Default)
+		}
+		if p.Required && p.Default != "" {
+			add("%s: param %q 同时设置了 required 和 default", where, pname)
+		}
+	}
+	checkTmpl := func(ctx, s string) {
+		if err := tmpl.Check(s); err != nil {
+			add("%s: %s 模板错误: %w", where, ctx, err)
+		}
+	}
+	checkCmd := func(ctx string, cmd Command) {
+		if cmd.IsZero() {
+			add("%s: %s 命令为空", where, ctx)
+			return
+		}
+		checkTmpl(ctx, cmd.Shell)
+		for _, a := range cmd.Argv {
+			checkTmpl(ctx, a)
+		}
+	}
+	checkRe := func(ctx, re string) {
+		if re == "" {
+			return
+		}
+		if _, err := regexp.Compile(re); err != nil {
+			add("%s: %s 正则无效: %w", where, ctx, err)
+		}
+	}
+	for i, g := range f.Guards {
+		ctx := fmt.Sprintf("guards[%d]", i)
+		if g.SSHDirect == "" {
+			add("%s: %s 未配置任何检查（目前支持 ssh_direct）", where, ctx)
+		}
+		checkTmpl(ctx, g.SSHDirect)
+	}
+	if f.Check != nil {
+		checkCmd("check.run", f.Check.Run)
+		checkRe("check.ok", f.Check.OK)
+		checkRe("check.not_ok", f.Check.NotOK)
+	}
+	registered := map[string]bool{}
+	for i, s := range f.Steps {
+		ctx := fmt.Sprintf("steps[%d]", i)
+		if s.Name != "" {
+			ctx += "(" + s.Name + ")"
+		}
+		checkTmpl(ctx+".when", s.When)
+		if s.Retry != nil && s.Retry.Times < 0 {
+			add("%s: %s.retry.times 不能为负", where, ctx)
+		}
+		if s.Register != "" {
+			if !nameRe.MatchString(s.Register) {
+				add("%s: %s.register 名字只能以字母开头，包含字母、数字、_ -", where, ctx)
+			}
+			registered[s.Register] = true
+		}
+		switch s.Kind() {
+		case "":
+			add("%s: %s 必须且只能指定 run / interact / ensure 之一", where, ctx)
+		case "run":
+			checkCmd(ctx+".run", s.Run)
+		case "interact":
+			in := s.Interact
+			checkCmd(ctx+".interact.run", in.Run)
+			if len(in.Answers) == 0 {
+				add("%s: %s.interact.answers 不能为空", where, ctx)
+			}
+			for j, a := range in.Answers {
+				actx := fmt.Sprintf("%s.interact.answers[%d]", ctx, j)
+				if a.Expect == "" {
+					add("%s: %s.expect 不能为空", where, actx)
+				}
+				checkRe(actx+".expect", a.Expect)
+				switch {
+				case a.Send != "" && a.Text != "":
+					add("%s: %s 的 send 和 text 只能二选一", where, actx)
+				case a.Send == "" && a.Text == "":
+					add("%s: %s 必须指定 send（secret 名）或 text（字面量）", where, actx)
+				case a.Send != "":
+					if _, ok := c.Secrets[a.Send]; !ok {
+						add("%s: %s.send 引用了不存在的 secret %q", where, actx, a.Send)
+					}
+				}
+				if a.Max < 0 {
+					add("%s: %s.max 不能为负", where, actx)
+				}
+			}
+			for j, re := range in.Success {
+				checkRe(fmt.Sprintf("%s.interact.success[%d]", ctx, j), re)
+			}
+			for j, re := range in.Fail {
+				checkRe(fmt.Sprintf("%s.interact.fail[%d]", ctx, j), re)
+			}
+		case "ensure":
+			e := s.Ensure
+			target, ok := c.Flows[e.Flow]
+			if !ok {
+				add("%s: %s.ensure 引用了不存在的 flow %q", where, ctx, e.Flow)
+				break
+			}
+			if target.Check == nil {
+				add("%s: %s.ensure 的目标 flow %q 没有 check，无法判断是否已满足", where, ctx, e.Flow)
+			}
+			for k, v := range e.Params {
+				if _, ok := target.Params[k]; !ok {
+					add("%s: %s.ensure 传了 flow %q 未声明的 param %q", where, ctx, e.Flow, k)
+				}
+				checkTmpl(ctx+".ensure.params."+k, v)
+			}
+		}
+	}
+}
+
+// findEnsureCycle 用 DFS 找 ensure 依赖环，返回形如 a -> b -> a 的描述。
+func findEnsureCycle(c *Config) string {
+	const (
+		white = iota
+		gray
+		black
+	)
+	color := map[string]int{}
+	var stack []string
+	var visit func(string) string
+	visit = func(n string) string {
+		color[n] = gray
+		stack = append(stack, n)
+		if f := c.Flows[n]; f != nil {
+			for _, s := range f.Steps {
+				if s.Ensure == nil {
+					continue
+				}
+				m := s.Ensure.Flow
+				if _, ok := c.Flows[m]; !ok {
+					continue
+				}
+				switch color[m] {
+				case gray:
+					i := slices.Index(stack, m)
+					return strings.Join(append(append([]string{}, stack[i:]...), m), " -> ")
+				case white:
+					if cyc := visit(m); cyc != "" {
+						return cyc
+					}
+				}
+			}
+		}
+		stack = stack[:len(stack)-1]
+		color[n] = black
+		return ""
+	}
+	for _, n := range c.FlowNames() {
+		if color[n] == white {
+			if cyc := visit(n); cyc != "" {
+				return cyc
+			}
+		}
+	}
+	return ""
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

@@ -1,0 +1,62 @@
+# autoflow 配置示例。复制到 ~/.config/autoflow/（文件或目录均可），按本机环境修改。
+# 配置里只写秘密的「来源」，从不写值。
+version: 1
+
+vars:
+  tsh_proxy: teleport.example.com:443
+  tsh_user: alice
+
+secrets:
+  # macOS 钥匙串：security add-generic-password -s teleport -a alice -w
+  teleport_pw: {keychain: {service: teleport}}
+  # cotp 里的 OTP；cotp 主密码默认取自钥匙串 service=cotp-master，也可用 master: <secret 名> 指定
+  teleport_otp: {cotp: {issuer: Teleport}}
+  jms_otp: {cotp: {issuer: JumpServer}}
+  # 也可以由 autoflow 自己按 RFC 6238 计算：种子（base32）放在另一个 secret 里
+  # vpn_seed: {keychain: {service: vpn-totp-seed}}
+  # vpn_otp:  {totp: {seed: vpn_seed, digits: 6, period: 30, algorithm: sha1}}
+  # 其他来源：{command: "gopass show -o vpn"}、{env: SOME_VAR}
+
+flows:
+  teleport:
+    desc: Teleport tsh login（密码 + OTP）
+    # check 已满足（退出码 0、命中 ok、不命中 not_ok）就跳过；执行后也会再检查一次
+    check: {run: "tsh status", ok: 'Valid until', not_ok: 'EXPIRED'}
+    steps:
+      - interact:
+          run: [tsh, login, --mfa-mode=otp, "--proxy={{.vars.tsh_proxy}}", "--user={{.vars.tsh_user}}"]
+          answers:
+            - {expect: 'Enter password for Teleport user', send: teleport_pw}   # max 默认 1
+            - {expect: 'Enter an OTP code from a device', send: teleport_otp}
+          fail: ['(?i)invalid|access denied|locked']
+        timeout: 90s
+
+  jms:
+    desc: JumpServer 建立 ControlMaster 主连接（之后 ssh 复用，不再问 MFA）
+    params:
+      host: {desc: ssh 别名, allow: [jms-dev], default: jms-dev}
+    # 拒绝经过 ProxyJump / ProxyCommand 的目标，防止把 OTP 交给中间主机
+    guards: [{ssh_direct: "{{.params.host}}"}]
+    check: {run: [ssh, -O, check, "{{.params.host}}"]}
+    steps:
+      - interact:
+          run: [ssh, -fN, -o, ControlMaster=auto, -o, ControlPersist=12h, "{{.params.host}}"]
+          answers:
+            - {expect: '\[[^\]]*Code\]:\s*$', send: jms_otp}
+          # 首次连接确认 host key、多种 MFA 选择等意料之外的提示：立即失败，而不是等到超时
+          fail: ['Permission denied', 'continue connecting \(yes', 'Select MFA Option']
+        timeout: 60s
+
+  # 多步编排示例：依赖登录、登记输出、条件执行、重试
+  node-gpus:
+    desc: 查看 JumpServer 后面节点的 GPU
+    params:
+      host: {allow: [jms-dev], default: jms-dev}
+    steps:
+      - ensure: {flow: jms, params: {host: "{{.params.host}}"}}
+      - run: [ssh, "{{.params.host}}", uname, -m]
+        register: arch
+      - run: [ssh, "{{.params.host}}", nvidia-smi, -L]
+        when: '{{contains .reg.arch.out "x86_64"}}'
+        retry: {times: 2, delay: 5s}
+        timeout: 30s

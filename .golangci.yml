@@ -1,0 +1,14 @@
+version: "2"
+linters:
+  default: standard
+  settings:
+    errcheck:
+      # 写终端 / 日志的 fmt.Fprint* 失败时无事可做，不要求检查返回值
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+formatters:
+  enable:
+    - gofmt
+    - goimports
