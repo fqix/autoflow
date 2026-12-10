@@ -99,3 +99,11 @@ flows:
 # keep:
 #   - {flow: teleport, interval: 5m}
 #   - {flow: jms, params: {host: jms-dev}, interval: 10m}
+
+# Get told when keep disables an entry (wrong credential, repeated failures) and when it is
+# healthy again. The event arrives in environment variables such as $AUTOFLOW_MESSAGE.
+# Try it with: autoflow keep --test-notify
+# notify:
+#   run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']   # macOS
+#   # run: 'notify-send autoflow "$AUTOFLOW_MESSAGE"'                                                          # Linux
+#   on: [disabled, recovered]

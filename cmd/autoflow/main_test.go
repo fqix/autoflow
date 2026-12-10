@@ -470,3 +470,35 @@ func TestCLIOTPAddFromQRImage(t *testing.T) {
 		t.Fatalf("import from QR image: %d\n%s%s", code, out, errs)
 	}
 }
+
+func TestKeepTestNotify(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "note")
+	p := writeConfig(t, `
+flows:
+  a: {check: {run: "true"}, steps: [{run: "true"}]}
+notify:
+  run: [/bin/sh, -c, 'echo "$AUTOFLOW_EVENT: $AUTOFLOW_MESSAGE" > "$0"', "`+out+`"]
+`)
+	// It needs neither keep entries nor the keep lock.
+	code, stdout, stderr := run("keep", "--test-notify", "-c", p, "--state", filepath.Join(dir, "keep.json"))
+	if code != exitOK || !strings.Contains(stdout, "AUTOFLOW_EVENT=test") {
+		t.Fatalf("code=%d out=%q err=%q", code, stdout, stderr)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil || strings.TrimSpace(string(b)) != "test: test notification from autoflow keep" {
+		t.Fatalf("note = %q, %v", b, err)
+	}
+
+	failing := writeConfig(t, "flows: {a: {steps: [{run: \"true\"}]}}\nnotify: {run: \"echo nope >&2; exit 7\"}\n")
+	code, _, stderr = run("keep", "--test-notify", "-c", failing)
+	if code != exitFailed || !strings.Contains(stderr, "nope") || !strings.Contains(stderr, "notify command failed") {
+		t.Fatalf("a failing notify command: code=%d err=%q", code, stderr)
+	}
+
+	none := writeConfig(t, "flows: {a: {steps: [{run: \"true\"}]}}\n")
+	code, _, stderr = run("keep", "--test-notify", "-c", none)
+	if code != exitUsage || !strings.Contains(stderr, "no notify command") {
+		t.Fatalf("without notify: code=%d err=%q", code, stderr)
+	}
+}

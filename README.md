@@ -7,10 +7,10 @@ English | [简体中文](README.zh-CN.md)
 Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
 
 - **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`), or the flow can serve as an ssh `ProxyCommand` so ssh / scp / rsync / VS Code Remote-SSH pass an MFA bastion on their own (`autoflow proxy`)
-- **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register` and `ignore_error`, in order or as a dependency graph (`needs`, independent steps in parallel); named outputs between steps (`$AUTOFLOW_OUTPUT`, as in GitHub Actions); `on_fail` cleanup when something fails
+- **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register`, `ignore_error` and per-step `env` / `cwd`, in order or as a dependency graph (`needs`, independent steps in parallel); named outputs between steps (`$AUTOFLOW_OUTPUT`, as in GitHub Actions); `on_fail` cleanup when something fails
 - **Idempotent**: a flow can declare a `check`; it is skipped when the check already passes and re-checked after running
 - **Batch**: `--targets` runs one flow over an inventory group or a list in parallel, with per-target prefixed output and a summary table or `--json`; when many targets `ensure` the same login flow, it logs in only once
-- **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying; a launchd agent (macOS) or systemd user unit (Linux) can run it in the background
+- **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying, and a `notify` command tells you when that happens; a launchd agent (macOS) or systemd user unit (Linux) can run it in the background
 - **Safe defaults**: secrets never appear in argv, env vars, templates or logs; each prompt is answered at most once by default so a wrong credential cannot lock the account; the `ssh_direct` guard refuses targets reached through a jump host
 
 ## Install
@@ -95,6 +95,8 @@ flows:
         retry: {times: 2, delay: 5s}
         timeout: 30s
         ignore_error: false              # true: keep going; register still records rc / out of the failure
+        env: {KUBECONFIG: "{{.vars.kubeconfig}}"}   # run / interact: extra environment variables for the program
+        cwd: ~/src/app                   # run / interact: its working directory
       - id: build                  # with an id: {{.steps.build.outcome}} / .rc / .outputs.<key>
         run: 'echo "tag=v1" >> "$AUTOFLOW_OUTPUT"'
         outputs: [tag]             # later: {{.steps.build.outputs.tag}}
@@ -123,6 +125,11 @@ keep:                         # sessions kept alive by autoflow keep; only liste
     interval: 5m              # longest gap between checks (default 5m, minimum 30s)
     min_renew_gap: 10m        # shortest gap between renewals (default 10m)
     max_failures: 3           # consecutive failures before the entry is disabled (default 3)
+
+notify:                       # optional, at most one: run by autoflow keep when an entry needs attention
+  run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']
+  on: [disabled]              # disabled (default) / failed / recovered / renewed
+  timeout: 30s                # default 30s
 ```
 
 Templates use Go `text/template`; referencing a missing key is an error. Functions: `env`, `contains`, `hasPrefix`, `hasSuffix`, `trim`, `lower`, `upper`, and `quote` (a shell single-quoted literal, for string-form commands).
@@ -139,8 +146,19 @@ Templates use Go `text/template`; referencing a missing key is an error. Functio
 | `autoflow proxy <flow> [-p k=v] [-v]` | run as an ssh ProxyCommand, see below |
 | `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
 | `autoflow keep` / `status` / `service` | session keepalive, see below |
+| `autoflow completion bash \| zsh \| fish` | print a shell completion script, see below |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
+
+### Shell completion
+
+```bash
+eval "$(autoflow completion bash)"                                    # bash: add to ~/.bashrc
+source <(autoflow completion zsh)                                     # zsh: add to ~/.zshrc, after compinit
+autoflow completion fish > ~/.config/fish/completions/autoflow.fish   # fish: once
+```
+
+Tab completes commands and their options, flow names (`run` offers runnable flows, `check` those with a check, `proxy` those with a proxy step), `-p` parameter names and their allowed values, `--target-param`, `--targets` (inventory groups and members, also after a comma) and secret names for `secrets check`. Names come from the config in use, so `-c <path>` earlier on the line is honoured; a config that cannot be read simply completes nothing. An `AUTOFLOW_CONFIG=...` prefix on the same line is only seen in fish (bash and zsh do not hand it to completion functions, so export the variable or use `-c` there), and the macOS system bash 3.2 does not complete at all after a `VAR=x` prefix. On zsh you can instead save the script once as `_autoflow` in a directory on `$fpath`.
 
 ## OTP accounts
 
@@ -173,6 +191,21 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 - Templates can use `{{.fail.step}}` (the failed step) and `{{.fail.error}}` (first line of the error), plus earlier `.reg` values.
 - Each cleanup step is independent: a failure is logged as 🟡 and the next one still runs; the flow returns the original error.
 - Cleanup also runs after Ctrl-C (with its own 2-minute timeout). Dry-run only shows the on_fail plan.
+
+### Environment and working directory (env / cwd)
+
+```yaml
+steps:
+  - run: [kubectl, get, nodes]
+    env: {KUBECONFIG: "{{.vars.kubeconfig}}", HTTPS_PROXY: ""}
+  - run: [make, "image-{{.params.arch}}"]
+    cwd: "~/src/{{.params.repo}}"
+```
+
+- `env` and `cwd` apply to `run` and `interact` steps, in `steps` and in `on_fail`. The program gets autoflow's own environment plus `env` (a variable set here wins; an empty value sets it to empty). They affect that one step only and are not inherited by later steps or by flows reached through `ensure`.
+- Values are templates, so they can use vars, params and earlier results, and for the same reason never a secret: sensitive registers and outputs are rejected by lint here as everywhere else. Do not put credentials in `env`; other processes of the same user can read a program's environment.
+- `cwd` may start with `~/`; a relative path is relative to where autoflow was started. A directory that does not exist fails the step before the program starts. `AUTOFLOW_OUTPUT` is reserved.
+- `--dry-run` shows both under the command, except values read with the `env` template function, which appear as `‹from environment›`.
 
 ### Sensitive output (sensitive + send_reg)
 
@@ -340,6 +373,30 @@ autoflow keep --reset           # clear disabled states and failure counts; asks
 - In daemon mode a bad config (fails lint, no keep entries) is not fatal: keep retries every minute and recovers once it is fixed; if another instance is already running it exits cleanly so launchd / systemd do not relaunch it in a loop.
 - Single instance: a `.lock` next to the state file (flock) ensures one keep at a time; the state file is written atomically with mode 0600, by default at `~/.local/state/autoflow/keep.json`.
 - Only entries explicitly listed under `keep` are handled in the background. That means this machine completes the second factor on its own; make sure that is acceptable.
+
+### Notifications (notify)
+
+keep runs in the background, so a disabled entry would otherwise go unnoticed until something stops working. With a top-level `notify`, keep runs a command when that happens:
+
+```yaml
+notify:
+  run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']   # macOS
+  # run: 'notify-send autoflow "$AUTOFLOW_MESSAGE"'                                                          # Linux desktop
+  # run: 'curl -fsS --max-time 10 --data-urlencode "text=$AUTOFLOW_MESSAGE" https://chat.example.com/hook'   # webhook
+  on: [disabled, recovered]
+```
+
+| Event | Sent when |
+|---|---|
+| `disabled` | an entry was disabled and needs you (credential or config problem, or `max_failures` reached); the only event when `on` is not set |
+| `failed` | a renewal failed and will be retried after the backoff |
+| `recovered` | an entry is valid again after a `disabled` or `failed` notification was sent |
+| `renewed` | a session was renewed (when it also counts as `recovered`, only `recovered` is sent) |
+
+- The event is passed in environment variables: `AUTOFLOW_EVENT`, `AUTOFLOW_MESSAGE` (one line, ready to show), `AUTOFLOW_ENTRY` (flow plus params, as in `autoflow status`), `AUTOFLOW_FLOW`, `AUTOFLOW_STATUS`, `AUTOFLOW_REASON`, `AUTOFLOW_ERROR` (first line of the last error), `AUTOFLOW_FAILURES` and `AUTOFLOW_EXPIRES` (RFC 3339, empty when unknown). They are not available as templates on purpose: error text comes from other programs, and as a variable it is data, never shell code. In a string-form command write `"$AUTOFLOW_MESSAGE"` with the quotes; `run` itself can use `{{.vars.name}}`.
+- `autoflow keep --test-notify` runs the command once with `AUTOFLOW_EVENT=test`, so you can check the notification arrives without breaking a session.
+- Each event is sent once, when it happens: a disabled entry is not announced again on later passes. The command has `timeout` (default 30s) to finish; a failure or timeout is only logged and never changes the entry (and no `recovered` follows an alert that did not go out). Its output goes to the keep log.
+- A config may define `notify` once (in one file of a config directory). `autoflow keep --once` notifies too.
 
 ### Background service (launchd / systemd)
 

@@ -68,12 +68,14 @@ Usage:
                                         download / check the Chromium used by browser steps (web logins)
   autoflow otp add|list|code|rm|import-cotp
                                         manage OTP accounts in the OS secret store (replaces cotp)
+  autoflow completion bash|zsh|fish     print a shell completion script (flows, parameters, targets, options)
   autoflow version
 
 Session keepalive (only entries listed under keep in the config):
   autoflow keep [--once] [--reset]      daemon: run checks on schedule, renew sessions that expired or are about to
         --once                          run one pass and exit
         --reset                         clear disabled states and failure counts (after fixing a credential problem)
+        --test-notify                   run the config's notify command with a test event and exit
   autoflow status [--json]              keep status: running or not, expiry and next check of each entry
   autoflow service print|install|uninstall [--force]
                                         write / remove the background service: launchd LaunchAgent on macOS,
@@ -126,6 +128,7 @@ type opts struct {
 	json        bool
 	once        bool
 	reset       bool
+	testNotify  bool
 	state       string
 	keychain    string
 	yes         bool
@@ -158,6 +161,7 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs.BoolVar(&o.json, "json", false, "print JSON")
 	fs.BoolVar(&o.once, "once", false, "keep: run one pass and exit")
 	fs.BoolVar(&o.reset, "reset", false, "keep: clear disabled states")
+	fs.BoolVar(&o.testNotify, "test-notify", false, "keep: run the notify command with a test event and exit")
 	fs.StringVar(&o.state, "state", keep.DefaultStatePath(), "keep state file")
 	fs.StringVar(&o.keychain, "keychain", "", "otp: macOS keychain file (default: login keychain)")
 	fs.BoolVar(&o.yes, "yes", false, "otp rm: confirm the deletion")
@@ -197,6 +201,10 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		fmt.Fprintln(stdout, "autoflow", buildVersion())
 		return exitOK
+	case "completion":
+		return cmdCompletion(rest, stdout, stderr)
+	case "__complete": // called by the completion scripts
+		return cmdComplete(rest, stdout)
 	}
 	o, err := parse(cmd, rest, stderr)
 	if err != nil {
@@ -489,8 +497,11 @@ func loadLinted(path string) (*config.Config, error) {
 
 func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 	if len(o.args) > 0 {
-		fmt.Fprintln(stderr, "❌ usage: autoflow keep [--once] [--reset]")
+		fmt.Fprintln(stderr, "❌ usage: autoflow keep [--once] [--reset] [--test-notify]")
 		return exitUsage
+	}
+	if o.testNotify {
+		return cmdTestNotify(o, stdout, stderr)
 	}
 	unlock, err := keep.Lock(o.state)
 	if err != nil {
@@ -553,6 +564,28 @@ func cmdKeep(o *opts, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "❌", err)
 		return exitFailed
 	}
+	return exitOK
+}
+
+// cmdTestNotify runs the notify command once with a test event, so it can be tried without
+// breaking a session. It needs neither the keep lock nor any keep entry.
+func cmdTestNotify(o *opts, stdout, stderr io.Writer) int {
+	cfg, err := loadLinted(o.config)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitUsage
+	}
+	if cfg.Notify == nil {
+		fmt.Fprintf(stderr, "❌ the config has no notify command (%s)\n", o.config)
+		return exitUsage
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := keep.Send(ctx, cfg, keep.TestNotice(), stderr); err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitFailed
+	}
+	fmt.Fprintln(stdout, "✅ notify command ran with AUTOFLOW_EVENT=test; check that the notification arrived")
 	return exitOK
 }
 

@@ -50,6 +50,8 @@ type EntryState struct {
 	LastError      string            `json:"last_error,omitempty"`
 	Failures       int               `json:"failures"`
 	DisabledReason string            `json:"disabled_reason,omitempty"`
+	// Alerted: a disabled / failed notification was sent and no recovered one yet.
+	Alerted bool `json:"alerted,omitempty"`
 }
 
 // File is the content of the state file.
@@ -247,6 +249,9 @@ func (k *Keeper) Pass(ctx context.Context, all bool) time.Time {
 		st := k.entries[e.ID()]
 		if st.Status != StatusDisabled && (all || !k.now().Before(st.NextCheck)) {
 			k.handle(ctx, e, st)
+			if ctx.Err() == nil { // interrupted by shutdown: handle left the state alone
+				k.announce(ctx, e, st)
+			}
 		}
 		if st.Status != StatusDisabled && (next.IsZero() || st.NextCheck.Before(next)) {
 			next = st.NextCheck

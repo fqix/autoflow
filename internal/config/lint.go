@@ -23,7 +23,12 @@ var (
 	stepsRefRe = regexp.MustCompile(`\.steps\.([A-Za-z][A-Za-z0-9_-]*)(?:\.outputs\.([A-Za-z_][A-Za-z0-9_]*))?`)
 	// OutputKeyRe is a valid output name (usable as a template field).
 	OutputKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// envNameRe is a portable environment variable name.
+	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
+
+// OutputEnvName is the variable that points a step at its output pipe; a step's env cannot set it.
+const OutputEnvName = "AUTOFLOW_OUTPUT"
 
 // Lint checks references, regexps, templates and constraints and returns every problem (empty means OK).
 func Lint(c *Config) []error {
@@ -47,6 +52,9 @@ func Lint(c *Config) []error {
 	seenKeep := map[string]bool{}
 	for i, k := range c.Keep {
 		lintKeep(c, i, k, seenKeep, add)
+	}
+	if c.Notify != nil {
+		lintNotify(c, c.Notify, add)
 	}
 	for _, name := range c.FlowNames() {
 		// After a handoff the terminal stays with the user until the process exits;
@@ -107,6 +115,33 @@ func lintKeep(c *Config, i int, k KeepEntry, seen map[string]bool, add func(stri
 		add("%s: duplicate keep entry", where)
 	}
 	seen[k.ID()] = true
+}
+
+func lintNotify(c *Config, n *Notify, add func(string, ...any)) {
+	if n.Run.IsZero() {
+		add("notify: run must not be empty")
+	}
+	for _, t := range append([]string{n.Run.Shell}, n.Run.Argv...) {
+		if err := tmpl.Check(t); err != nil {
+			add("notify: run template error: %w", err)
+			continue
+		}
+		// The command runs outside any flow, so vars are all it gets at run time too: render it
+		// now and a typo or a {{.params...}} shows up here instead of when an entry is disabled.
+		if _, err := tmpl.Render(t, tmpl.Data{Vars: c.Vars}); err != nil {
+			add("notify: run can only use {{.vars.<name>}} in templates (the event is passed in environment variables such as $AUTOFLOW_MESSAGE): %w", err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, ev := range n.On {
+		switch {
+		case !slices.Contains(NotifyEvents, ev):
+			add("notify: on has unknown event %q (supported: %s)", ev, strings.Join(NotifyEvents, ", "))
+		case seen[ev]:
+			add("notify: on lists %q twice", ev)
+		}
+		seen[ev] = true
+	}
 }
 
 func lintGroup(name string, members []string, add func(string, ...any)) {
@@ -420,6 +455,21 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 					}
 					seenOut[k] = true
 				}
+			}
+			if len(s.Env) > 0 || s.Cwd != "" {
+				if k := s.Kind(); k != "run" && k != "interact" {
+					add("%s: %s: env and cwd only apply to run and interact steps", where, ctx)
+				}
+				for _, k := range sortedKeys(s.Env) {
+					switch {
+					case !envNameRe.MatchString(k):
+						add("%s: %s.env: name %q must start with a letter or _ and contain only letters, digits and _", where, ctx, k)
+					case k == OutputEnvName:
+						add("%s: %s.env: %s is set by autoflow and cannot be overridden", where, ctx, k)
+					}
+					checkTmpl(ctx+".env."+k, s.Env[k])
+				}
+				checkTmpl(ctx+".cwd", s.Cwd)
 			}
 			if s.Register != "" {
 				if !nameRe.MatchString(s.Register) {

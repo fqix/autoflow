@@ -199,8 +199,11 @@ func lintDAG(c *Config, name string, f *Flow, add func(string, ...any)) {
 
 // stepTexts returns every template string of a step.
 func stepTexts(s Step) []string {
-	texts := []string{s.When, s.Run.Shell}
+	texts := []string{s.When, s.Run.Shell, s.Cwd}
 	texts = append(texts, s.Run.Argv...)
+	for _, k := range sortedKeys(s.Env) { // sorted: lint reports in this order
+		texts = append(texts, s.Env[k])
+	}
 	if in := s.Interact; in != nil {
 		texts = append(texts, in.Run.Shell)
 		texts = append(texts, in.Run.Argv...)

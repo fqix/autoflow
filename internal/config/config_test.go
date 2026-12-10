@@ -110,6 +110,36 @@ func TestLoadDirectoryMergesAndDetectsDuplicates(t *testing.T) {
 	}
 }
 
+func TestLoadDirectoryNotifyOnce(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Text that only looks like a template field is fine; vars render.
+	write("10-flows.yaml", "vars: {hook: 'https://hooks.params.example.com/x'}\nflows: {a: {steps: [{run: echo}]}}\n"+
+		"notify: {run: 'curl -d \"$AUTOFLOW_MESSAGE\" {{.vars.hook}} # a.reg.b', on: [disabled, recovered]}\n")
+	c, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := Lint(c); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if c.Notify == nil || !c.Notify.Wants(NotifyRecovered) || c.Notify.Wants(NotifyFailed) {
+		t.Fatalf("notify = %+v", c.Notify)
+	}
+	// Without on, only disabled is sent; without notify, nothing is.
+	if n := (&Notify{}); !n.Wants(NotifyDisabled) || n.Wants(NotifyRenewed) || (*Notify)(nil).Wants(NotifyDisabled) {
+		t.Fatal("default events")
+	}
+	write("20-more.yaml", "notify: {run: x}\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "notify is defined in both") {
+		t.Fatalf("a second notify should be an error: %v", err)
+	}
+}
+
 func TestLintAcceptsProxyFlow(t *testing.T) {
 	c, err := Parse([]byte(`
 flows:
@@ -186,6 +216,18 @@ func TestLintFindsProblems(t *testing.T) {
 		"totp bad seed":              {"secrets: {s: {cotp: {issuer: x}}, a: {totp: {seed: s}}}", "must point to a secret that stores the seed"},
 		"bad algorithm":              {"secrets: {s: {env: S}, a: {totp: {seed: s, algorithm: md5}}}", "algorithm"},
 		"empty steps":                {"flows: {a: {desc: x}}", "steps must not be empty"},
+		"notify no run":              {"notify: {on: [disabled]}", "notify: run must not be empty"},
+		"notify bad event":           {"notify: {run: x, on: [oops]}", "unknown event \"oops\""},
+		"notify dup event":           {"notify: {run: x, on: [failed, failed]}", "twice"},
+		"notify params":              {"notify: {run: 'echo {{.params.host}}'}", "can only use {{.vars.<name>}}"},
+		"notify unknown var":         {"vars: {a: b}\nnotify: {run: [echo, '{{.vars.typo}}']}", "can only use {{.vars.<name>}}"},
+		"notify bad tmpl":            {"notify: {run: 'echo {{.vars'}", "notify: run template error"},
+		"env bad name":               {"flows: {a: {steps: [{run: r, env: {'A-B': x}}]}}", "env: name \"A-B\""},
+		"env reserved":               {"flows: {a: {steps: [{run: r, env: {AUTOFLOW_OUTPUT: x}}]}}", "cannot be overridden"},
+		"env on ensure":              {"flows: {t: {check: {run: c}, steps: [{run: r}]}, a: {steps: [{ensure: t, cwd: /tmp}]}}", "env and cwd only apply to run and interact"},
+		"env sensitive reg":          {"flows: {a: {steps: [{run: r, register: tok, sensitive: true}, {run: s, env: {T: '{{.reg.tok.out}}'}}]}}", "sensitive register"},
+		"env bad tmpl":               {"flows: {a: {steps: [{run: r, cwd: '{{.params'}]}}", "cwd template error"},
+		"dag env not needed":         {"flows: {a: {steps: [{id: x, run: r, register: out}, {id: y, needs: [], run: z}, {id: z, needs: [y], run: q, env: {V: '{{.reg.out.out}}'}}]}}", "which it does not need"},
 		"browser no actions":         {"flows: {a: {steps: [{browser: {state: s}}]}}", "browser.actions must not be empty"},
 		"browser bad state":          {"flows: {a: {steps: [{browser: {state: 'a/b', actions: [{goto: x}]}}]}}", "session name"},
 		"browser bad tmpl":           {"flows: {a: {steps: [{browser: {state: 'web-{{.params', actions: [{goto: x}]}}]}}", "state template error"},

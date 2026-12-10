@@ -272,12 +272,16 @@ func sendRegValue(data tmpl.Data, name string) ([]byte, error) {
 	return nil, fmt.Errorf("register %q has no value yet (an earlier step did not run or failed)", name)
 }
 
-// outputEnvFor / outputFiles hand the output pipe to a pty-run program (nil: none).
-func outputEnvFor(p *outputPipe) []string {
+// outputEnvFor / outputFiles hand the output pipe to a pty-run program (nil: none). env is
+// the step's own environment (nil: inherit); $AUTOFLOW_OUTPUT goes last, so it always wins.
+func outputEnvFor(p *outputPipe, env []string) []string {
 	if p == nil {
-		return nil
+		return env
 	}
-	return append(os.Environ(), outputEnv)
+	if env == nil {
+		env = os.Environ()
+	}
+	return append(env, outputEnv)
 }
 
 func outputFiles(p *outputPipe) []*os.File {

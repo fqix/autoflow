@@ -7,10 +7,10 @@
 配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行，或者常驻后台保持登录会话。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
 
 - **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送；登录后可以把终端交还给你（`handoff`），也可以作为 ssh 的 `ProxyCommand`，让 ssh / scp / rsync / VS Code Remote-SSH 自动通过 MFA 堡垒机（`autoflow proxy`）
-- **多步编排**：`run` / `interact` / `ensure` / `browser` 四种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`，可按顺序执行，也可按依赖图执行（`needs`，互不依赖的步骤并行）；步骤之间用命名输出传值（`$AUTOFLOW_OUTPUT`，同 GitHub Actions）；失败时执行 `on_fail` 清理
+- **多步编排**：`run` / `interact` / `ensure` / `browser` 四种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`，以及每步单独的 `env` / `cwd`，可按顺序执行，也可按依赖图执行（`needs`，互不依赖的步骤并行）；步骤之间用命名输出传值（`$AUTOFLOW_OUTPUT`，同 GitHub Actions）；失败时执行 `on_fail` 清理
 - **幂等**：flow 可声明 `check`，已满足就跳过；执行完再检查一次，确认真的达成
 - **批量**：`--targets` 按 inventory 分组或列表并发执行同一个 flow，输出带目标前缀，最后给汇总表或 `--json`；多个目标同时 `ensure` 同一个登录 flow 时只会登录一次
-- **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，可用 launchd（macOS）或 systemd 用户服务（Linux）在后台常驻
+- **会话保持**：`autoflow keep` 定期执行 check，会话失效或临近到期时自动续期；凭据类失败立即停用、不重试，并可通过 `notify` 命令通知你，可用 launchd（macOS）或 systemd 用户服务（Linux）在后台常驻
 - **安全默认值**：秘密不进 argv / 环境变量 / 模板 / 日志；同一提示默认只答 1 次，防止反复输错锁号；`ssh_direct` guard 拒绝经过跳板的目标
 
 ## 安装
@@ -95,6 +95,8 @@ flows:
         retry: {times: 2, delay: 5s}
         timeout: 30s
         ignore_error: false              # true：失败后继续；register 仍会记录失败的 rc / out
+        env: {KUBECONFIG: "{{.vars.kubeconfig}}"}   # run / interact：给程序追加的环境变量
+        cwd: ~/src/app                   # run / interact：程序的工作目录
       - id: build                  # 有 id 时可用 {{.steps.build.outcome}} / .rc / .outputs.<键>
         run: 'echo "tag=v1" >> "$AUTOFLOW_OUTPUT"'
         outputs: [tag]             # 之后可用 {{.steps.build.outputs.tag}}
@@ -123,6 +125,11 @@ keep:                         # 会话保持条目，只有列在这里的才会
     interval: 5m              # 最长检查间隔（默认 5m，最小 30s）
     min_renew_gap: 10m        # 两次续期最短间隔（默认 10m）
     max_failures: 3           # 连续失败几次后停用（默认 3）
+
+notify:                       # 可选，最多一个：某个条目需要处理时由 autoflow keep 执行
+  run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']
+  on: [disabled]              # disabled（默认）/ failed / recovered / renewed
+  timeout: 30s                # 默认 30s
 ```
 
 模板是 Go `text/template`，引用不存在的 key 会报错。可用函数：`env`、`contains`、`hasPrefix`、`hasSuffix`、`trim`、`lower`、`upper`，以及 `quote`（生成 shell 单引号字面量，在字符串形式的命令里拼接参数时使用）。
@@ -139,8 +146,19 @@ keep:                         # 会话保持条目，只有列在这里的才会
 | `autoflow proxy <flow> [-p k=v] [-v]` | 作为 ssh ProxyCommand 运行，见下文 |
 | `autoflow browser install \| status` | 下载 / 检查 `browser` step 使用的 Chromium |
 | `autoflow keep` / `status` / `service` | 会话保持，见下文 |
+| `autoflow completion bash \| zsh \| fish` | 输出 shell 补全脚本，见下文 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
+
+### Shell 补全
+
+```bash
+eval "$(autoflow completion bash)"                                    # bash：写进 ~/.bashrc
+source <(autoflow completion zsh)                                     # zsh：写进 ~/.zshrc，放在 compinit 之后
+autoflow completion fish > ~/.config/fish/completions/autoflow.fish   # fish：执行一次
+```
+
+按 Tab 可以补全：子命令及其选项、flow 名（`run` 只列可直接执行的 flow，`check` 只列有 check 的，`proxy` 只列带 proxy step 的）、`-p` 的参数名和允许的取值、`--target-param`、`--targets`（inventory 分组和成员，逗号后面也能继续补全），以及 `secrets check` 的 secret 名。名字取自当前使用的配置，命令行前面写了 `-c <路径>` 就按它读取；配置读不出来时不补全任何内容。同一行开头的 `AUTOFLOW_CONFIG=...` 前缀只有 fish 能读到（bash 和 zsh 不会把它传给补全函数，这两种 shell 里请先 export 变量或改用 `-c`）；macOS 自带的 bash 3.2 在命令前有 `VAR=x` 前缀时完全不补全。zsh 也可以把脚本保存为 `$fpath` 某个目录下的 `_autoflow`，只需保存一次。
 
 ## OTP 账号管理
 
@@ -173,6 +191,21 @@ autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的�
 - 模板里可用 `{{.fail.step}}`（失败的步骤）和 `{{.fail.error}}`（错误首行），也能引用之前登记的 `.reg`。
 - 每个清理步骤独立执行：失败只记一行 🟡，继续下一步；flow 最终返回的仍是原来的错误。
 - Ctrl-C 之后清理照样执行（单独 2 分钟超时）。dry-run 只展示 on_fail 计划。
+
+### 环境变量与工作目录（env / cwd）
+
+```yaml
+steps:
+  - run: [kubectl, get, nodes]
+    env: {KUBECONFIG: "{{.vars.kubeconfig}}", HTTPS_PROXY: ""}
+  - run: [make, "image-{{.params.arch}}"]
+    cwd: "~/src/{{.params.repo}}"
+```
+
+- `env` 和 `cwd` 用于 `run` 和 `interact` 步骤，`steps` 和 `on_fail` 里都能用。程序拿到的是 autoflow 自己的环境再加上 `env`（同名变量以这里为准；值为空就是设成空）。它们只影响这一步，后面的步骤和经 `ensure` 执行的 flow 都不会继承。
+- 值是模板，可以引用 vars、params 和前面步骤的结果；也正因为是模板，拿不到秘密：敏感 register 和敏感输出在这里同样会被 lint 拒绝。不要把凭据放进 `env`，同一用户的其他进程能读到程序的环境变量。
+- `cwd` 可以用 `~/` 开头；相对路径相对于启动 autoflow 时所在的目录。目录不存在时，这一步在启动程序之前就失败。`AUTOFLOW_OUTPUT` 是保留名字，不能设置。
+- `--dry-run` 会在命令下面显示这两项；用模板函数 `env` 读取的值不显示，只显示为 `‹from environment›`。
 
 ### 敏感输出（sensitive + send_reg）
 
@@ -340,6 +373,30 @@ autoflow keep --reset           # 处理完停用原因后清除停用状态和�
 - 常驻模式下配置有问题（lint 不过、没有 keep 条目）时不退出，每分钟重试，改好配置后自动恢复；已有实例在运行时正常退出，避免被 launchd / systemd 反复拉起。
 - 单实例：状态文件旁的 `.lock` 用 flock 保证只有一个 keep 在运行；状态文件以 0600 原子写入，默认在 `~/.local/state/autoflow/keep.json`。
 - 只有 `keep` 里显式列出的条目才会被后台自动处理。这意味着第二因素由这台机器自动完成，请确认可以接受。
+
+### 通知（notify）
+
+keep 在后台运行，条目被停用后，往往要等到某个操作失败才会发现。配置顶层的 `notify` 后，keep 会在这类事件发生时执行一条命令：
+
+```yaml
+notify:
+  run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']   # macOS
+  # run: 'notify-send autoflow "$AUTOFLOW_MESSAGE"'                                                          # Linux 桌面
+  # run: 'curl -fsS --max-time 10 --data-urlencode "text=$AUTOFLOW_MESSAGE" https://chat.example.com/hook'   # webhook
+  on: [disabled, recovered]
+```
+
+| 事件 | 何时发送 |
+|---|---|
+| `disabled` | 条目被停用，需要你处理（凭据或配置问题，或者达到 `max_failures`）；不写 `on` 时只发这一种 |
+| `failed` | 一次续期失败，退避之后还会重试 |
+| `recovered` | 发过 `disabled` 或 `failed` 通知之后，条目恢复正常 |
+| `renewed` | 会话续期成功（同时算作 `recovered` 时只发 `recovered`） |
+
+- 事件内容通过环境变量传给命令：`AUTOFLOW_EVENT`、`AUTOFLOW_MESSAGE`（一行文字，可以直接显示）、`AUTOFLOW_ENTRY`（flow 加参数，和 `autoflow status` 里显示的一样）、`AUTOFLOW_FLOW`、`AUTOFLOW_STATUS`、`AUTOFLOW_REASON`、`AUTOFLOW_ERROR`（最近一次错误的首行）、`AUTOFLOW_FAILURES`、`AUTOFLOW_EXPIRES`（RFC 3339，未知时为空）。这些值特意不提供模板写法：错误文本来自其他程序，作为变量它只是数据，不会被当成 shell 代码执行。字符串形式的命令里要带引号写成 `"$AUTOFLOW_MESSAGE"`；`run` 本身可以用 `{{.vars.名字}}`。
+- `autoflow keep --test-notify` 用 `AUTOFLOW_EVENT=test` 执行一次这条命令，不用弄坏一个会话就能确认通知能收到。
+- 每个事件只在发生时发送一次：已停用的条目在后续轮次不会重复通知。命令要在 `timeout`（默认 30s）内结束；失败或超时只记日志，不影响条目状态（告警没发出去的话，之后也不会发 `recovered`）。命令的输出写进 keep 的日志。
+- 一份配置只能定义一个 `notify`（配置目录里只能有一个文件写它）。`autoflow keep --once` 同样会发通知。
 
 ### 后台服务（launchd / systemd）
 

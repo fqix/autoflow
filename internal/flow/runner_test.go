@@ -537,3 +537,121 @@ flows:
 		t.Fatal("the success branch must not run")
 	}
 }
+
+func TestStepEnvAndCwd(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("INHERITED", "from-parent")
+	t.Setenv("OVERRIDDEN", "old")
+	if err := os.Mkdir(filepath.Join(e.dir, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := e.runner(`
+vars: {region: eu}
+flows:
+  f:
+    params: {name: {default: web}}
+    steps:
+      - id: first
+        run: 'echo "v=one" >> "$AUTOFLOW_OUTPUT"'
+        outputs: [v]
+      - name: shell form
+        run: 'echo "$APP/$REGION/$PREV/$INHERITED/$OVERRIDDEN" > out1; pwd -P > pwd1'
+        env: {APP: "{{.params.name}}", REGION: "{{.vars.region}}", PREV: "{{.steps.first.outputs.v}}", OVERRIDDEN: new}
+        cwd: $DIR/work
+      - name: argv form with outputs
+        id: second
+        run: [/bin/sh, -c, 'echo "k=$APP" >> "$AUTOFLOW_OUTPUT"']
+        env: {APP: "a b"}
+        outputs: [k]
+      - name: sensitive
+        run: [/bin/sh, -c, 'printf %s "$TOKEN_NAME"; pwd -P > pwd2']
+        env: {TOKEN_NAME: t-1}
+        cwd: $DIR/work
+        register: tok
+        sensitive: true
+      - name: pty
+        interact:
+          run: [/bin/sh, -c, 'printf "Token: "; read x; echo "$x/$APP/{{.steps.second.outputs.k}}" > out3; pwd -P > pwd3']
+          answers: [{expect: 'Token: ', send_reg: tok}]
+        env: {APP: pty-app}
+        cwd: $DIR/work
+      - name: untouched
+        run: 'echo "[$APP]" > $DIR/out4; pwd -P > $DIR/pwd4'
+`)
+	if err := r.Run(context.Background(), "f", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, e.stderr.String())
+	}
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(e.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	work, err := filepath.EvalSymlinks(filepath.Join(e.dir, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read("work/out1"); got != "web/eu/one/from-parent/new" {
+		t.Errorf("shell form env = %q", got)
+	}
+	if got := read("work/out3"); got != "t-1/pty-app/a b" {
+		t.Errorf("interact env = %q", got)
+	}
+	for _, f := range []string{"work/pwd1", "work/pwd2", "work/pwd3"} {
+		if got := read(f); got != work {
+			t.Errorf("%s = %q, want %q", f, got, work)
+		}
+	}
+	// A step without env / cwd sees neither: they do not leak from one step to the next.
+	if got := read("out4"); got != "[]" {
+		t.Errorf("env leaked into a later step: %q", got)
+	}
+	here, _ := os.Getwd()
+	if here, _ = filepath.EvalSymlinks(here); read("pwd4") != here {
+		t.Errorf("cwd leaked into a later step: %q, want %q", read("pwd4"), here)
+	}
+}
+
+func TestStepCwdMissingFails(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  f:
+    steps: [{run: "touch $DIR/ran", cwd: $DIR/nope}]
+`)
+	err := r.Run(context.Background(), "f", nil)
+	if err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("want a chdir error naming the directory, got %v", err)
+	}
+	if e.exists("ran") {
+		t.Fatal("the command must not run outside its cwd")
+	}
+}
+
+func TestStepEnvDryRun(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("HOME", e.dir)
+	r := e.runner(`
+flows:
+  f:
+    params: {name: {default: web}}
+    steps:
+      - {run: "touch $DIR/ran", env: {B: "2", A: "{{.params.name}}", PW: '{{env "TEST_PW"}}', P2: '{{ printf "%s" (env "TEST_PW") }}'}, cwd: "~/src"}
+`, func(r *Runner) { r.DryRun = true })
+	if err := r.Run(context.Background(), "f", nil); err != nil {
+		t.Fatal(err)
+	}
+	log := e.stderr.String()
+	if !strings.Contains(log, "env: A=web B=2 P2=‹from environment› PW=‹from environment›") || !strings.Contains(log, "cwd: "+filepath.Join(e.dir, "src")) {
+		t.Fatalf("dry-run should show env and cwd:\n%s", log)
+	}
+	// A value taken from the environment may be a credential passed on under another name.
+	if strings.Contains(log, "pw-123") {
+		t.Fatalf("dry-run printed a value read from the environment:\n%s", log)
+	}
+	if e.exists("ran") {
+		t.Fatal("dry-run ran the step")
+	}
+}

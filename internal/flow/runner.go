@@ -400,8 +400,13 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		if err != nil {
 			return nil, err
 		}
+		env, dir, err := r.procEnv(s, data)
+		if err != nil {
+			return nil, err
+		}
 		if r.DryRun {
 			r.logf(depth+1, "dry-run: %s", strings.Join(argv, " "))
+			r.logProcEnv(depth+1, s, env, dir)
 			return nil, nil
 		}
 		var op *outputPipe
@@ -412,9 +417,9 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		}
 		var reg *tmpl.Reg
 		if s.Sensitive {
-			reg, err = r.runSensitive(ctx, argv, s, data, depth, op)
+			reg, err = r.runSensitive(ctx, argv, env, dir, s, data, depth, op)
 		} else {
-			reg, err = r.runCmd(ctx, argv, s.Timeout.D(), op)
+			reg, err = r.runCmd(ctx, argv, env, dir, s.Timeout.D(), op)
 		}
 		if op != nil {
 			return r.applyOutputs(s, op, reg, err, depth)
@@ -469,15 +474,88 @@ func (r *Runner) argv(c config.Command, data tmpl.Data) ([]string, error) {
 	return tmpl.RenderAll(c.Argv, data)
 }
 
+// procEnv renders a step's env and cwd. env is nil when the step sets none, which means
+// "inherit autoflow's environment"; otherwise it is that environment plus the step's
+// variables (a later entry wins, so the step overrides inherited values).
+func (r *Runner) procEnv(s config.Step, data tmpl.Data) (env []string, dir string, err error) {
+	if len(s.Env) > 0 {
+		keys := make([]string, 0, len(s.Env))
+		for k := range s.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		env = os.Environ()
+		for _, k := range keys {
+			v, err := tmpl.Render(s.Env[k], data)
+			if err != nil {
+				return nil, "", fmt.Errorf("env.%s: %w", k, err)
+			}
+			if strings.ContainsRune(v, 0) {
+				return nil, "", fmt.Errorf("env.%s: the value contains a NUL byte", k)
+			}
+			env = append(env, k+"="+v)
+		}
+	}
+	if s.Cwd != "" {
+		if dir, err = tmpl.Render(s.Cwd, data); err != nil {
+			return nil, "", fmt.Errorf("cwd: %w", err)
+		}
+		if dir == "~" || strings.HasPrefix(dir, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, "", fmt.Errorf("cwd %s: %w", dir, err)
+			}
+			dir = home + dir[1:]
+		}
+		if dir == "" {
+			return nil, "", errors.New("cwd: rendered to an empty path")
+		}
+		// exec reports a missing working directory as "fork/exec <program>: no such file or
+		// directory", which blames the program; check it here to name the directory instead.
+		// Not in dry-run: an earlier step may be the one that creates it.
+		if !r.DryRun {
+			if info, err := os.Stat(dir); err != nil {
+				return nil, "", fmt.Errorf("cwd: %w", err)
+			} else if !info.IsDir() {
+				return nil, "", fmt.Errorf("cwd: %s is not a directory", dir)
+			}
+		}
+	}
+	return env, dir, nil
+}
+
+// envFuncRe finds a call of the env template function.
+var envFuncRe = regexp.MustCompile(`(^|[^.\w])env\s`)
+
+// logProcEnv shows a step's env and cwd in the dry-run plan (only what the step itself sets).
+// A value read from autoflow's own environment is not printed: passing a credential on under
+// another name is a natural use of env, and the plan may end up in a shared log.
+func (r *Runner) logProcEnv(depth int, s config.Step, env []string, dir string) {
+	if n := len(s.Env); n > 0 {
+		shown := append([]string(nil), env[len(env)-n:]...) // procEnv appends them sorted by name
+		for i, kv := range shown {
+			name, _, _ := strings.Cut(kv, "=")
+			if t := s.Env[name]; strings.Contains(t, "{{") && envFuncRe.MatchString(t) {
+				shown[i] = name + "=‹from environment›"
+			}
+		}
+		r.logf(depth, "  env: %s", strings.Join(shown, " "))
+	}
+	if dir != "" {
+		r.logf(depth, "  cwd: %s", dir)
+	}
+}
+
 // runSensitive runs a command whose output must stay secret: nothing is forwarded or
 // logged, and the trimmed stdout is kept only in data.Secret for send_reg.
-func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step, data tmpl.Data, depth int, op *outputPipe) (*tmpl.Reg, error) {
+func (r *Runner) runSensitive(ctx context.Context, argv, env []string, dir string, s config.Step, data tmpl.Data, depth int, op *outputPipe) (*tmpl.Reg, error) {
 	if t := s.Timeout.D(); t > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, t)
 		defer cancel()
 	}
-	cmd := groupCommand(ctx, argv)
+	cmd := GroupCommand(ctx, argv)
+	cmd.Env, cmd.Dir = env, dir
 	var out, errOut limitedBuffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := startWait(cmd, op)
@@ -514,13 +592,14 @@ func (r *Runner) runSensitive(ctx context.Context, argv []string, s config.Step,
 }
 
 // runCmd runs a non-interactive command, forwarding and capturing its output.
-func (r *Runner) runCmd(ctx context.Context, argv []string, timeout time.Duration, op *outputPipe) (*tmpl.Reg, error) {
+func (r *Runner) runCmd(ctx context.Context, argv, env []string, dir string, timeout time.Duration, op *outputPipe) (*tmpl.Reg, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := groupCommand(ctx, argv)
+	cmd := GroupCommand(ctx, argv)
+	cmd.Env, cmd.Dir = env, dir
 	var buf limitedBuffer
 	cmd.Stdout = io.MultiWriter(r.Stdout, &buf)
 	cmd.Stderr = io.MultiWriter(r.Stderr, &buf)
@@ -544,8 +623,13 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 	if err != nil {
 		return nil, err
 	}
+	env, dir, err := r.procEnv(s, data)
+	if err != nil {
+		return nil, err
+	}
 	if r.DryRun {
 		r.logf(depth+1, "dry-run: [pty] %s", strings.Join(argv, " "))
+		r.logProcEnv(depth+1, s, env, dir)
 		if in.Handoff {
 			r.logf(depth+1, "  hand the terminal back after login (handoff)")
 		}
@@ -627,7 +711,8 @@ func (r *Runner) interact(ctx context.Context, s config.Step, data tmpl.Data, de
 		ProxyOut:   proxyOut(in.Proxy, r.ProxyOut),
 		OnConnect:  r.OnProxyConnect,
 		Log:        func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
-		Env:        outputEnvFor(op),
+		Env:        outputEnvFor(op, env),
+		Dir:        dir,
 		ExtraFiles: outputFiles(op),
 	})
 	reg := &tmpl.Reg{Out: strings.TrimRight(res.Tail, "\r\n"), Rc: res.ExitCode}
@@ -671,7 +756,7 @@ func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := groupCommand(cctx, argv)
+	cmd := GroupCommand(cctx, argv)
 	var buf limitedBuffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	runErr := cmd.Run()
@@ -824,9 +909,9 @@ type noRetry struct{ err error }
 func (n noRetry) Error() string { return n.err.Error() }
 func (n noRetry) Unwrap() error { return n.err }
 
-// groupCommand puts the child in its own process group, killed as a whole (including grandchildren of sh) on cancel or timeout,
+// GroupCommand puts the child in its own process group, killed as a whole (including grandchildren of sh) on cancel or timeout,
 // and lets Wait return within waitDelay even if something still holds the output pipes.
-func groupCommand(ctx context.Context, argv []string) *exec.Cmd {
+func GroupCommand(ctx context.Context, argv []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

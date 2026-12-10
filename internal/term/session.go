@@ -31,6 +31,7 @@ type Answer struct {
 type Options struct {
 	Argv []string
 	Env  []string // inherit the current environment when empty
+	Dir  string   // working directory; the current one when empty
 	// ExtraFiles are passed to the program as fd 3, 4, ... (see exec.Cmd.ExtraFiles).
 	ExtraFiles []*os.File
 	Answers    []Answer
@@ -131,6 +132,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	} else {
 		cmd.Env = os.Environ()
 	}
+	cmd.Dir = o.Dir
 	cmd.ExtraFiles = o.ExtraFiles
 	var connectedC <-chan struct{} // proxy mode: closed at the first byte on stdout
 	var ptmx *os.File

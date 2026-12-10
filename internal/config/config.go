@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,8 @@ type Config struct {
 	Inventory map[string][]string `yaml:"inventory"`
 	// Keep lists the sessions that autoflow keep maintains.
 	Keep []KeepEntry `yaml:"keep"`
+	// Notify is the command autoflow keep runs when an entry needs attention (at most one per config).
+	Notify *Notify `yaml:"notify"`
 
 	// origin records which file defined each var / secret / flow, for error messages.
 	origin map[string]string
@@ -189,6 +192,39 @@ type KeepEntry struct {
 	MaxFailures int `yaml:"max_failures"`
 }
 
+// Events a notify command can subscribe to with on.
+const (
+	NotifyDisabled  = "disabled"  // an entry was disabled and needs a human
+	NotifyFailed    = "failed"    // a renewal failed and will be retried
+	NotifyRecovered = "recovered" // an entry is valid again after a disabled / failed notification
+	NotifyRenewed   = "renewed"   // a session was renewed
+)
+
+// NotifyEvents lists the valid values of notify.on.
+var NotifyEvents = []string{NotifyDisabled, NotifyFailed, NotifyRecovered, NotifyRenewed}
+
+// Notify tells you when a kept session needs attention: autoflow keep runs Run for each
+// event listed in On (default: only disabled). The event is passed in environment variables
+// (AUTOFLOW_EVENT, AUTOFLOW_ENTRY, AUTOFLOW_MESSAGE, ...; see keep.Send), not through
+// templates, so error text can never be parsed as shell code. Run can use {{.vars.x}}.
+type Notify struct {
+	Run Command  `yaml:"run"`
+	On  []string `yaml:"on"`
+	// Timeout bounds one run of the command (default 30s).
+	Timeout Duration `yaml:"timeout"`
+}
+
+// Wants reports whether the event should be sent.
+func (n *Notify) Wants(event string) bool {
+	if n == nil {
+		return false
+	}
+	if len(n.On) == 0 {
+		return event == NotifyDisabled
+	}
+	return slices.Contains(n.On, event)
+}
+
 // KeepDefaults returns a copy with defaults filled in.
 func (k KeepEntry) KeepDefaults() KeepEntry {
 	if k.RenewBefore == 0 {
@@ -251,6 +287,11 @@ type Step struct {
 	// write fails the step.
 	Outputs          []string `yaml:"outputs"`
 	SensitiveOutputs []string `yaml:"sensitive_outputs"`
+	// Env adds environment variables to a run / interact step's program, on top of autoflow's
+	// own environment; Cwd is its working directory (a leading ~/ is the home directory).
+	// Both are templates, so they can use vars, params and earlier results, never secrets.
+	Env map[string]string `yaml:"env"`
+	Cwd string            `yaml:"cwd"`
 }
 
 // Kind returns the step kind, or "" when none or more than one is set.
@@ -554,6 +595,13 @@ func (c *Config) merge(o *Config, file string) error {
 		c.origin["secret/"+k] = file
 	}
 	c.Keep = append(c.Keep, o.Keep...)
+	if o.Notify != nil {
+		if prev, ok := c.origin["notify/"]; ok {
+			return fmt.Errorf("notify is defined in both %s and %s", prev, file)
+		}
+		c.Notify = o.Notify
+		c.origin["notify/"] = file
+	}
 	for k, v := range o.Inventory {
 		if prev, ok := c.origin["inventory/"+k]; ok {
 			return fmt.Errorf("inventory group %q is defined in both %s and %s", k, prev, file)

@@ -1,6 +1,7 @@
 # Read-only checks across several Kubernetes clusters in parallel.
 #   autoflow run kube-nodes --targets kube-all --parallel 8
 #   autoflow check kube-api --targets kube-all --json
+#   autoflow run kube-warnings --targets kube-all
 version: 1
 
 inventory:
@@ -27,4 +28,14 @@ flows:
         run: [kubectl, --context, "{{.params.ctx}}", get, nodes, --no-headers, --request-timeout=20s,
               -o, "custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=='Ready')].status"]
         when: '{{contains .reg.nodes.out "NotReady"}}'
+        timeout: 30s
+
+  kube-warnings:
+    desc: recent Warning events, for clusters that each have their own kubeconfig file
+    params:
+      ctx: {allow_from: kube-all}
+    steps:
+      # env applies to this step only: one kubeconfig file per cluster, no merged config or --context.
+      - run: [kubectl, get, events, -A, --field-selector, type=Warning, --request-timeout=20s]
+        env: {KUBECONFIG: '{{env "HOME"}}/.kube/clusters/{{.params.ctx}}.yaml'}
         timeout: 30s

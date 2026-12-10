@@ -50,7 +50,9 @@ Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles wit
 Request path for `autoflow run`: `cmd/autoflow/main.go` `realMain` → `config.Load` (merges a
 file or a directory of YAML) → `config.Lint` → `flow.Runner`. `keep`, `status`, `service`, `otp`,
 `proxy` and `browser` branch off before that shared load: `keep`, `proxy` and `service` call
-`loadLinted` themselves, the others do not read the config at all.
+`loadLinted` themselves, the others do not read the config at all. `completion` and the hidden
+`__complete` (called by the completion scripts) are handled even earlier, before option parsing;
+`__complete` reads the config with `config.Load` only, without lint.
 
 | Package | Role |
 |---|---|
@@ -60,7 +62,7 @@ file or a directory of YAML) → `config.Lint` → `flow.Runner`. `keep`, `statu
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
-| `internal/keep` | `Keeper` scheduling, persisted state, backoff/disable rules; renders the launchd plist and systemd unit. |
+| `internal/keep` | `Keeper` scheduling, persisted state, backoff/disable rules, the `notify` command (`notify.go`: the event goes in `AUTOFLOW_*` environment variables, never through templates); renders the launchd plist and systemd unit. |
 | `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding via OS tools. |
 
 Things that span several files and are easy to break:
@@ -76,7 +78,9 @@ Things that span several files and are easy to break:
   `keep` disables an entry outright on exit codes 2/3/4. Exit codes come from sentinel errors in
   `flow.ExitCode`, so wrap with `%w` and keep the sentinel in the chain.
 - **Lint is the gate; the runtime assumes a linted config.** Every command that uses
-  the config lints it first, and `keep` ignores a reloaded config that fails lint. Adding a config field usually touches:
+  the config lints it first, and `keep` ignores a reloaded config that fails lint. The one
+  exception is shell completion (`cmd/autoflow/completion.go`): it only looks up names and has to
+  work while the config is being edited, so it must not rely on anything lint guarantees. Adding a config field usually touches:
   the struct in `config/config.go`, `config/lint.go`, the reference collectors in `config/dag.go`
   (`stepTexts`, `StepIDRefs`, `stepRegRefs` — a template-bearing field missing there escapes the
   "may only read what it needs" check), the runner, the `--dry-run` path, and both READMEs.
