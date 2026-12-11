@@ -33,15 +33,19 @@ With Go 1.27+: `go install github.com/fqix/autoflow/cmd/autoflow@latest`.
 
 ### Container
 
-Images for amd64 and arm64 are published to `ghcr.io/fqix/autoflow`: `:vX.Y.Z` and `:latest` with each release, `:main` from the main branch. They hold the binary with a shell and `ssh`, run as uid 10001 and read the config from `/config`.
+Images for amd64 and arm64 are published to `ghcr.io/fqix/autoflow`: `:vX.Y.Z` and `:latest` with each release, `:main` from the main branch. They hold the binary with a shell, `ssh` and a secret store (gnome-keyring), run as uid 10001 and read the config from `/config`.
 
 ```bash
 docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run <flow>
+# with the secret store: a keyring password, and a volume that keeps the keyring
+docker run --rm -it -v autoflow-keyring:/home/autoflow/.local/share/keyrings -e AUTOFLOW_KEYRING_PASSWORD ghcr.io/fqix/autoflow otp add vpn
 docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .   # or build it; add --build-arg GOPROXY=direct if proxy.golang.org is unreachable
 ```
 
-- There is no OS secret store: `keychain` / `otp` sources and `autoflow otp` do not work. Use `env` or `command` sources, and a `totp` source for codes.
-- No Chromium, so no browser steps. A flow with `handoff` needs `docker run -it`.
+- The secret store starts only when the container gets a keyring password, in `AUTOFLOW_KEYRING_PASSWORD` or in the file `AUTOFLOW_KEYRING_PASSWORD_FILE` names: `keychain` / `otp` sources and `autoflow otp` then work as on a Linux desktop. The password unlocks the keyring, or creates it the first time; a wrong one exits with 2. Without the volume the keyring is gone with the container.
+- That password is all that protects the volume: whoever can start the container with it can read what is stored. A [master key](#master-key) still encrypts OTP accounts on top of it.
+- Without a keyring password there is no secret store: use `env` or `command` sources, and a `totp` source for codes.
+- No Chromium and no QR decoder, so no browser steps and no `--qr`. A flow with `handoff` needs `docker run -it`.
 - Mounted files have to be readable by uid 10001.
 
 ### Platforms

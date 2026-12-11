@@ -23,17 +23,21 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 
 FROM debian:trixie-slim
 # A shell for string-form commands, ssh for the flows that log in through it, and CA
-# certificates for anything a step fetches over TLS. Browser steps (Chromium) and the OS
-# secret store are not here: in a container, take secrets from env / command sources and
-# TOTP codes from a totp source. The image runs as uid 10001, so whatever is mounted into
-# it has to be readable by that user.
+# certificates for anything a step fetches over TLS. A session bus, gnome-keyring and
+# secret-tool make up the secret store behind keychain / otp sources and `autoflow otp`:
+# the entry point starts them only when it is given a keyring password (see
+# scripts/docker-entrypoint.sh), and the keyring is kept in ~/.local/share/keyrings.
+# Browser steps (Chromium) are not here. The image runs as uid 10001, so whatever is
+# mounted into it has to be readable by that user.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates openssh-client \
+		dbus-daemon gnome-keyring libsecret-tools \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& useradd --create-home --uid 10001 --shell /bin/sh autoflow \
-	&& mkdir /config \
-	&& chown autoflow:autoflow /config
+	&& mkdir -p /config /home/autoflow/.local/share/keyrings \
+	&& chown -R autoflow:autoflow /config /home/autoflow/.local
 COPY --from=build /out/autoflow /usr/local/bin/autoflow
+COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/autoflow-entrypoint
 COPY LICENSE /usr/share/doc/autoflow/LICENSE
 USER autoflow
 WORKDIR /home/autoflow
@@ -43,5 +47,5 @@ LABEL org.opencontainers.image.title="autoflow" \
 	org.opencontainers.image.description="Config-driven terminal automation" \
 	org.opencontainers.image.source="https://github.com/fqix/autoflow" \
 	org.opencontainers.image.licenses="MIT"
-ENTRYPOINT ["autoflow"]
+ENTRYPOINT ["autoflow-entrypoint"]
 CMD ["help"]

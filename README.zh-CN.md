@@ -33,15 +33,19 @@ curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 
 ### 容器
 
-amd64 和 arm64 的镜像发布在 `ghcr.io/fqix/autoflow`：每次发版有 `:vX.Y.Z` 和 `:latest`，main 分支对应 `:main`。镜像里是 autoflow 二进制加 shell 和 `ssh`，以 uid 10001 运行，配置从 `/config` 读取。
+amd64 和 arm64 的镜像发布在 `ghcr.io/fqix/autoflow`：每次发版有 `:vX.Y.Z` 和 `:latest`，main 分支对应 `:main`。镜像里是 autoflow 二进制加 shell、`ssh` 和密钥库（gnome-keyring），以 uid 10001 运行，配置从 `/config` 读取。
 
 ```bash
 docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run <flow>
+# 使用密钥库：给一个密钥库密码，再挂一个卷保存密钥库
+docker run --rm -it -v autoflow-keyring:/home/autoflow/.local/share/keyrings -e AUTOFLOW_KEYRING_PASSWORD ghcr.io/fqix/autoflow otp add vpn
 docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .   # 或者自己构建；访问不了 proxy.golang.org 时加 --build-arg GOPROXY=direct
 ```
 
-- 容器里没有系统密钥库：`keychain`、`otp` 两种来源和 `autoflow otp` 用不了。秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。
-- 没有 Chromium，所以不能用 browser step。含 `handoff` 的 flow 要用 `docker run -it`。
+- 给了密钥库密码，密钥库才会启动：密码放在 `AUTOFLOW_KEYRING_PASSWORD` 里，或放在 `AUTOFLOW_KEYRING_PASSWORD_FILE` 指向的文件里。之后 `keychain`、`otp` 两种来源和 `autoflow otp` 的用法和 Linux 桌面上一样。这个密码用来解锁密钥库，第一次则用它创建；密码不对时以退出码 2 退出。不挂卷的话，密钥库随容器一起消失。
+- 卷里的内容只靠这个密码保护：能带着它启动容器的人，都能读出里面存的东西。[主密钥](#主密钥)仍然可以在此之上加密 OTP 账号。
+- 不给密钥库密码就没有密钥库：秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。
+- 没有 Chromium，也没有二维码识别工具，所以不能用 browser step 和 `--qr`。含 `handoff` 的 flow 要用 `docker run -it`。
 - 挂载进去的文件要让 uid 10001 读得到。
 
 ### 平台支持

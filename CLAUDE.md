@@ -46,8 +46,10 @@ Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles wit
 `releases/latest/download/<asset>`.
 
 `.github/workflows/image.yml` builds the `Dockerfile` for amd64 and arm64 on every push and pull
-request, runs a flow in the image, and publishes it to `ghcr.io/fqix/autoflow` (`:main` from main,
-`:vX.Y.Z` and `:latest` from a tag). It uses plain `docker` commands, no extra actions.
+request, runs flows in the image (with and without its secret store), and publishes it to
+`ghcr.io/fqix/autoflow` (`:main` from main, `:vX.Y.Z` and `:latest` from a tag). It uses plain
+`docker` commands, no extra actions. The image's entry point is `scripts/docker-entrypoint.sh`:
+given a keyring password it starts a session bus and gnome-keyring before it execs autoflow.
 
 ## Architecture
 

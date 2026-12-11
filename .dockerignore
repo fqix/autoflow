@@ -6,6 +6,7 @@ bin
 dist
 examples
 scripts
+!scripts/docker-entrypoint.sh
 *.md
 *.test
 *.out

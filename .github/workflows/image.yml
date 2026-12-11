@@ -53,7 +53,8 @@ jobs:
       - name: Build
         run: docker build --provenance=false --build-arg VERSION="$(git describe --tags --always)" -t autoflow:ci .
       # The image has to do what it is for: start, read a mounted config as its own user,
-      # and answer a prompt in a pty.
+      # and answer a prompt in a pty. With a keyring password it also has a secret store:
+      # what one container puts there, the next one answers prompts with.
       - name: Test
         run: |
           docker run --rm autoflow:ci version
@@ -71,6 +72,32 @@ jobs:
                     fail: ['denied']
           EOF
           docker run --rm -e DEMO_PW=s3cret -v "$PWD/flows:/config:ro" autoflow:ci run smoke
+
+          cat > flows/keyring.yaml <<'EOF'
+          secrets:
+            stored: {keychain: {service: ci, account: demo}}
+            code: {otp: {name: demo}}
+          flows:
+            store:
+              steps:
+                - run: [sh, -c, 'printf s3cret | secret-tool store --label ci service ci account demo']
+            keyring:
+              steps:
+                - interact:
+                    run: [sh, -c, 'printf "Password: "; read -r p; printf "Code: "; read -r c; if [ "$p" = s3cret ] && [ ${#c} = 6 ]; then echo granted; else echo denied; exit 1; fi']
+                    answers: [{expect: 'Password: $', send: stored}, {expect: 'Code: $', send: code}]
+                    success: ['granted']
+                    fail: ['denied']
+          EOF
+          docker volume create keyring
+          keyring=(-v keyring:/home/autoflow/.local/share/keyrings -v "$PWD/flows:/config:ro")
+          # A throwaway seed and a throwaway password.
+          printf JBSWY3DPEHPK3PXP | docker run -i --rm "${keyring[@]}" -e AUTOFLOW_KEYRING_PASSWORD=ci-only autoflow:ci otp add demo
+          docker run --rm "${keyring[@]}" -e AUTOFLOW_KEYRING_PASSWORD=ci-only autoflow:ci run store
+          docker run --rm "${keyring[@]}" -e AUTOFLOW_KEYRING_PASSWORD=ci-only autoflow:ci run keyring
+          if docker run --rm "${keyring[@]}" -e AUTOFLOW_KEYRING_PASSWORD=wrong autoflow:ci otp list; then
+            echo "a wrong keyring password opened the keyring"; exit 1
+          fi
       - name: Push ${{ env.TAG }}-${{ matrix.arch }}
         if: github.event_name == 'push'
         env:
