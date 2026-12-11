@@ -1,0 +1,124 @@
+# kubectl / k9s / helm on your laptop for a cluster whose API server is only reachable from a
+# host behind an MFA bastion: the kubeconfig lives on that host and points at an internal address.
+#
+#   autoflow run kube-tunnel                 # log in if needed, then start the local listener
+#   export KUBECONFIG=~/.kube/kube-host.yaml
+#   kubectl get nodes                        # k9s, helm ... work the same way
+#   autoflow run kube-tunnel-stop            # stop the listener (the ssh login stays up)
+#
+# If the bastion allows ssh port forwarding, use that instead; it needs nothing but the login:
+#
+#   ssh -O forward -D 127.0.0.1:1080 kube-host        # kubeconfig: proxy-url: socks5://127.0.0.1:1080
+#   ssh -O forward -L 127.0.0.1:16443:10.0.0.10:6443 kube-host   # kubeconfig: server: https://127.0.0.1:16443
+#
+# (The kubeconfig reference says socks5 proxying does not support the streaming endpoints: exec,
+# attach, port-forward. If you need those, prefer -L.)
+#
+# Many bastions refuse it (JumpServer's koko does by default: the forwarded connection is reset).
+# This example needs only what such a bastion still allows, running a command. A local socat
+# listens on 127.0.0.1, and for every connection it runs `nc` on the host through the
+# ControlMaster connection that the login flow keeps open. kubectl still speaks TLS end to end
+# with the API server; the tunnel only carries bytes. It needs socat on the laptop and an
+# OpenBSD nc on the host (for -N; with traditional netcat use `-q 0` instead).
+#
+# ~/.ssh/config:
+#
+#   Host kube-host
+#     HostName bastion.example.com
+#     Port 2222
+#     User alice@ops@10.0.0.20          # JumpServer direct connection: user@account@asset
+#     ControlMaster auto
+#     ControlPath ~/.ssh/cm-%r@%h-%p
+#     ControlPersist 12h
+#
+# Local kubeconfig: copy the one on the host into a file of its own and change one line. It holds
+# credentials, so keep it private and check that your policy allows having it on the laptop.
+#
+#   (umask 077; ssh kube-host 'cat ~/.kube/config' > ~/.kube/kube-host.yaml)
+#
+#   clusters:
+#   - cluster:
+#       server: https://127.0.0.1:16443       # was https://10.0.0.10:6443
+#       # tls-server-name: kubernetes         # only when the certificate's SANs lack 127.0.0.1
+#
+# Never "fix" a certificate error with insecure-skip-tls-verify: tls-server-name keeps the check
+# and just says which name in the certificate to expect.
+#
+# Good to know:
+# - Each connection is one command on the host, so the bastion's audit log shows one `nc` per
+#   kubectl invocation. Check that this use of the bastion is acceptable.
+# - There is a limit on connections at a time. Through JumpServer, the 11th failed, and so did
+#   every other command through that login until some of them had finished. The likely cause is
+#   sshd's MaxSessions (10 by default) on a connection the bastion reuses.
+# - When the login expires, requests fail at once (BatchMode); run kube-tunnel again.
+version: 1
+
+vars:
+  kube_host: kube-host              # ssh alias of the host that can reach the API server
+  kube_api_host: 10.0.0.10          # the API server as that host sees it (`server:` in its kubeconfig)
+  kube_api_port: "6443"
+  kube_local_port: "16443"          # must match `server:` in the local kubeconfig
+
+secrets:
+  kube_host_otp: {otp: {name: bastion}}     # autoflow otp add bastion --qr <image>
+
+flows:
+  kube-host-login:
+    desc: ControlMaster connection to the host behind the bastion (later ssh calls reuse it without MFA)
+    # Refuse an alias that goes through ProxyJump / ProxyCommand, so the OTP only goes to the bastion.
+    guards: [{ssh_direct: "{{.vars.kube_host}}"}]
+    check: {run: [ssh, -O, check, "{{.vars.kube_host}}"]}
+    steps:
+      - interact:
+          run: [ssh, -fN, -o, ControlMaster=auto, -o, ControlPersist=12h, "{{.vars.kube_host}}"]
+          answers:
+            - {expect: '\[[^\]]*Code\]:\s*$', send: kube_host_otp}
+          fail: ['Permission denied', 'continue connecting \(yes', 'Select MFA Option']
+        timeout: 60s
+
+  kube-tunnel:
+    desc: reach the cluster's API server on 127.0.0.1 through the bastion's command channel
+    # Satisfied while the login is up and the listener is running. This does not connect to the
+    # listener on purpose: a probe connection would run a command on the host as well. The pid
+    # file alone is not trusted (it survives a reboot): the process must be this listener.
+    check:
+      run: >-
+        ssh -O check {{.vars.kube_host}} 2>/dev/null &&
+        ps -o args= -p "$(cat "$HOME/.local/state/autoflow/kube-tunnel.pid" 2>/dev/null)" 2>/dev/null |
+        grep -q "^socat TCP-LISTEN:{{.vars.kube_local_port}},"
+    steps:
+      - ensure: kube-host-login
+      - name: start the local listener (socat)
+        env:
+          PORT: "{{.vars.kube_local_port}}"
+          # BatchMode: when the login is gone, fail at once instead of waiting at an OTP prompt.
+          # nc -N: close the connection to the API server as soon as kubectl closes its side.
+          # Without it the nc stays on the host until the API server drops the idle connection
+          # (about a minute); ten of those use up the sessions and every command through the
+          # bastion then returns nothing.
+          REMOTE: "ssh -T -o BatchMode=yes {{.vars.kube_host}} nc -N {{.vars.kube_api_host}} {{.vars.kube_api_port}}"
+        run: |
+          command -v socat >/dev/null || { echo "socat is not installed" >&2; exit 1; }
+          dir="$HOME/.local/state/autoflow"
+          mkdir -p "$dir"
+          running() { ps -o args= -p "$(cat "$dir/kube-tunnel.pid" 2>/dev/null)" 2>/dev/null | grep -q "^socat TCP-LISTEN:$PORT,"; }
+          if running; then
+            echo "listener already running on 127.0.0.1:$PORT"
+            exit 0
+          fi
+          nohup socat "TCP-LISTEN:$PORT,bind=127.0.0.1,reuseaddr,fork" "EXEC:$REMOTE" \
+            </dev/null >>"$dir/kube-tunnel.log" 2>&1 &
+          echo $! > "$dir/kube-tunnel.pid"
+          sleep 1
+          running || { echo "socat exited (is the port in use?); see $dir/kube-tunnel.log" >&2; exit 1; }
+          echo "listening on 127.0.0.1:$PORT"
+        timeout: 30s
+
+  kube-tunnel-stop:
+    desc: stop the kube-tunnel listener (the ssh login stays up)
+    steps:
+      # Matches the listener and the child socat forks for each open connection, by command
+      # line rather than by a stored pid. [s]ocat keeps the pattern from matching this shell.
+      - run: |
+          pkill -f "[s]ocat TCP-LISTEN:{{.vars.kube_local_port}},bind=127.0.0.1" && echo "stopped" || echo "not running"
+          rm -f "$HOME/.local/state/autoflow/kube-tunnel.pid"
