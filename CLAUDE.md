@@ -45,6 +45,10 @@ Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles wit
 (the code must stay cgo-free). Archive names carry no version because `install.sh` downloads
 `releases/latest/download/<asset>`.
 
+`.github/workflows/image.yml` builds the `Dockerfile` for amd64 and arm64 on every push and pull
+request, runs a flow in the image, and publishes it to `ghcr.io/fqix/autoflow` (`:main` from main,
+`:vX.Y.Z` and `:latest` from a tag). It uses plain `docker` commands, no extra actions.
+
 ## Architecture
 
 Request path for `autoflow run`: `cmd/autoflow/main.go` `realMain` → `config.Load` (merges a

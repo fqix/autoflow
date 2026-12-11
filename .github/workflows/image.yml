@@ -1,0 +1,102 @@
+name: Image
+
+# Build the container image (see the Dockerfile) on every change, and publish it to the
+# GitHub Container Registry:
+#
+#   push to main  ->  ghcr.io/<owner>/<repo>:main
+#   tag vX.Y.Z    ->  ghcr.io/<owner>/<repo>:vX.Y.Z and :latest
+#
+# Pull requests only build and test. Each architecture is built on a runner of its own, so
+# nothing is emulated, and pushed as <tag>-<arch>; the last job joins the two into one
+# multi-arch tag.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per branch or tag at a time, so two pushes cannot interleave their image tags; only
+# a pull request's superseded run is cancelled.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  # The image tag: the branch or the version tag. Only used when publishing.
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # git describe needs the tags
+      # --provenance=false: each <tag>-<arch> is then a plain image, not an index with an
+      # attestation next to it, which is what the publish job expects to join.
+      - name: Build
+        run: docker build --provenance=false --build-arg VERSION="$(git describe --tags --always)" -t autoflow:ci .
+      # The image has to do what it is for: start, read a mounted config as its own user,
+      # and answer a prompt in a pty.
+      - name: Test
+        run: |
+          docker run --rm autoflow:ci version
+          mkdir flows && cat > flows/smoke.yaml <<'EOF'
+          secrets:
+            pw: {env: DEMO_PW}
+          flows:
+            smoke:
+              steps:
+                - run: [sh, -c, 'test "$(id -u)" = 10001 && command -v ssh']
+                - interact:
+                    run: [sh, -c, 'printf "Password: "; read -r p; if [ "$p" = s3cret ]; then echo granted; else echo denied; exit 1; fi']
+                    answers: [{expect: 'Password: $', send: pw}]
+                    success: ['granted']
+                    fail: ['denied']
+          EOF
+          docker run --rm -e DEMO_PW=s3cret -v "$PWD/flows:/config:ro" autoflow:ci run smoke
+      - name: Push ${{ env.TAG }}-${{ matrix.arch }}
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag autoflow:ci "$IMAGE:$TAG-${{ matrix.arch }}"
+          docker push "$IMAGE:$TAG-${{ matrix.arch }}"
+
+  publish:
+    name: publish the multi-arch tag
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Join the two architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags=(-t "$IMAGE:$TAG")
+          # A release is also what :latest points at.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tags+=(-t "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
+          docker buildx imagetools inspect "$IMAGE:$TAG"

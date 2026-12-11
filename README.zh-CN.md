@@ -33,12 +33,17 @@ curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 
 ### 容器
 
-仓库里有一个 `Dockerfile`：在 `debian:trixie-slim` 上放 autoflow 二进制，带 shell 和 `ssh`，以非 root 用户运行，配置从 `/config` 读取。
+amd64 和 arm64 的镜像由 [.github/workflows/image.yml](.github/workflows/image.yml) 发布到 `ghcr.io/fqix/autoflow`：每次发版有 `:vX.Y.Z` 和 `:latest`，main 分支对应 `:main`。镜像在 `debian:trixie-slim` 上放 autoflow 二进制，带 shell 和 `ssh`，以非 root 用户运行，配置从 `/config` 读取。
+
+```bash
+docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run <flow>
+```
+
+用仓库里的 `Dockerfile` 自己构建：
 
 ```bash
 docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .
-docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED autoflow run <flow>
-docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # Go 阶段是交叉编译，不需要模拟
+docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # Go 阶段是交叉编译；只有很小的运行阶段需要模拟
 ```
 
 构建环境访问不了 `proxy.golang.org` 时，加 `--build-arg GOPROXY=direct`，或者填一个镜像代理的地址。

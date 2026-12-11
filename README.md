@@ -33,12 +33,17 @@ With Go 1.27+ you can also run `go install github.com/fqix/autoflow/cmd/autoflow
 
 ### Container
 
-The repository has a `Dockerfile`: the binary on `debian:trixie-slim` with a shell and `ssh`, running as a non-root user and reading its config from `/config`.
+Images for amd64 and arm64 are published to `ghcr.io/fqix/autoflow` by [.github/workflows/image.yml](.github/workflows/image.yml): `:vX.Y.Z` and `:latest` with each release, `:main` from the main branch. They hold the binary on `debian:trixie-slim` with a shell and `ssh`, run as a non-root user and read the config from `/config`.
+
+```bash
+docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run <flow>
+```
+
+To build it yourself from the `Dockerfile`:
 
 ```bash
 docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .
-docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED autoflow run <flow>
-docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # the Go stage cross-compiles, no emulation
+docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # the Go stage cross-compiles; only the small runtime stage is emulated
 ```
 
 Where the build cannot reach `proxy.golang.org`, add `--build-arg GOPROXY=direct` or the URL of a mirror.
