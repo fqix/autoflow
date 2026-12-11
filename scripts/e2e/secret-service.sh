@@ -83,6 +83,20 @@ check "a readable key file is refused" sh -c "chmod 644 kf && AUTOFLOW_OTP_KEY_F
 check "a step does not inherit the key" sh -c "rm -f done; AUTOFLOW_OTP_KEY=$KEY autoflow run -c cfg hello >/dev/null 2>&1; test -s done && ! grep -q afk1_ done"
 check "rotate" sh -c "AUTOFLOW_OTP_KEY=$KEY AUTOFLOW_OTP_KEY_NEW=$OTHER autoflow otp key rotate | grep -q 'now use master key'"
 check "the new key works, the old one does not" sh -c "AUTOFLOW_OTP_KEY=$OTHER autoflow otp code demo >/dev/null 2>&1 && ! AUTOFLOW_OTP_KEY=$KEY autoflow otp code demo >/dev/null 2>&1"
+# otp_key: the key comes from a secret of the config, and only when the config says so.
+printf %s "$OTHER" | secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY
+check "not read without otp_key" sh -c 'autoflow otp code demo >/dev/null 2>&1; a=$?; autoflow secrets check -c cfg mfa >/dev/null 2>&1; b=$?; [ $a = 2 ] && [ $b != 0 ]'
+cat > cfg/key.yaml <<'Y'
+secrets:
+  master: {keychain: {service: autoflow, account: AUTOFLOW_OTP_KEY}}
+otp_key: master
+Y
+check "otp_key: no variable needed" sh -c 'c=$(autoflow otp code demo -c cfg 2>/dev/null); [ ${#c} = 6 ]'
+check "status names the configured secret" sh -c 'autoflow otp key status -c cfg | grep -q "otp_key (secret master) provides that key"'
+check "flow otp source with otp_key" sh -c 'autoflow secrets check -c cfg mfa | grep -q "length 6"'
+check "the environment still comes first" sh -c "AUTOFLOW_OTP_KEY=$KEY autoflow otp code demo -c cfg 2>&1 | grep -q 'does not match'"
+printf %s "$KEY" | secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY
+check "another key from otp_key is refused" sh -c 'autoflow otp code demo -c cfg 2>&1 | grep -q "otp_key (secret master) is another one"'
 
 echo "📊 secret service: ${ok} passed / ${bad} failed"
 [ $bad = 0 ]

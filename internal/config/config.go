@@ -26,6 +26,9 @@ type Config struct {
 	Flows   map[string]*Flow  `yaml:"flows"`
 	// Inventory groups batch targets: group name → targets (e.g. ssh aliases, kube contexts).
 	Inventory map[string][]string `yaml:"inventory"`
+	// OTPKey names the secret that provides the OTP master key (see secret.MasterKey), for
+	// when it is not in the environment. Nothing is read unless this is set.
+	OTPKey string `yaml:"otp_key"`
 	// Keep and Notify configured `autoflow keep`, which was removed. They are still read so
 	// that lint can say so instead of the YAML decoder reporting an unknown field.
 	Keep   yaml.Node `yaml:"keep"`
@@ -510,6 +513,13 @@ func (c *Config) merge(o *Config, file string) error {
 		}
 		c.Secrets[k] = v
 		c.origin["secret/"+k] = file
+	}
+	if o.OTPKey != "" {
+		if prev, ok := c.origin["otp_key/"]; ok {
+			return fmt.Errorf("otp_key is defined in both %s and %s", prev, file)
+		}
+		c.OTPKey = o.OTPKey
+		c.origin["otp_key/"] = file
 	}
 	if !o.Keep.IsZero() {
 		c.Keep = o.Keep

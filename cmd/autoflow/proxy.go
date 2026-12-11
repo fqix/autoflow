@@ -60,7 +60,7 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 	if !o.dryRun {
 		// Like ssh's own prompts, the master key is asked for on the terminal, not on stdin
 		// (the stream). Done before the login lock is taken, so nobody waits behind a prompt.
-		if err := o.needMasterKey(ctx, otpKeychains(cfg, cfg.FlowSecrets(name)), false); err != nil {
+		if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.FlowSecrets(name)), false, stderr); err != nil {
 			fmt.Fprintf(stderr, "❌ autoflow proxy %s: %v\n", name, err)
 			return exitUsage
 		}

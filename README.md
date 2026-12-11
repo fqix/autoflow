@@ -72,6 +72,8 @@ secrets:                      # exactly one source per secret
   tok:  {command: "gopass show -o x"}                    # stdout, trailing newline removed
   tp:   {otp: {name: teleport}}                          # an account managed by `autoflow otp`
 
+otp_key: tok                  # optional: the secret that provides the OTP master key (see "Master key"); nothing is read without it
+
 inventory:                    # batch target groups (ssh aliases, kube contexts, ...)
   dev: [host-a, host-b]
 
@@ -186,11 +188,30 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 ```
 
 - The key comes from `AUTOFLOW_OTP_KEY` or, when that is not set, from the file named by `AUTOFLOW_OTP_KEY_FILE`, which must not be readable by group or others (a Kubernetes secret mounted with `defaultMode: 0400`, a systemd credential). autoflow never stores the key.
-- When neither variable is set and the accounts a command needs are protected, autoflow asks for the key on the terminal (`/dev/tty`, no echo) before it does anything else: before a flow starts, never in the middle of a login. It gives up after one minute without input, and a key that is not the store's is refused at once. A key that is about to become the store's key (`otp key migrate` on plain accounts, the new key of `rotate`) is asked for twice. A flow that sends no OTP, `--dry-run` and `otp key status` do not ask. Without a terminal (CI, a service) nothing is asked and the command fails, naming the two variables.
+- When the key is in neither variable, the config names no secret for it (`otp_key`, see below) and the accounts a command needs are protected, autoflow asks for the key on the terminal (`/dev/tty`, no echo) before it does anything else: before a flow starts, never in the middle of a login. It gives up after one minute without input, and a key that is not the store's is refused at once. A key that is about to become the store's key (`otp key migrate` on plain accounts, the new key of `rotate`) is asked for twice. A flow that sends no OTP, `--dry-run` and `otp key status` do not ask. Without a terminal (CI, a service) nothing is asked and the command fails, naming the two variables.
 - Give it per command, from a password manager, as above. Do not `export` it in a shell profile: every process started from that shell would have it, which is exactly what the key is there to prevent. autoflow takes `AUTOFLOW_OTP_KEY` out of its own environment when it starts, so steps, `command` secrets and ssh under `autoflow proxy` do not inherit it. While autoflow runs, other processes of the same user can still see the environment it was started with (`ps eww`); the file variant avoids that.
 - After `migrate`, a command that cannot get the key fails with exit code 2, and a wrong key is reported as a wrong key: the store records the key's id, a value derived from the key that does not reveal it. An encrypted value copied onto another account does not decrypt. Issuer, account name and the other parameters shown by `otp list` stay readable next to each item; `otp list --codes` takes them from the encrypted account and says so when the two differ.
 - `rotate` re-encrypts every account with the key in `AUTOFLOW_OTP_KEY_NEW` (or `AUTOFLOW_OTP_KEY_NEW_FILE`) and can be run again after an interruption. There is no way back to plain storage and no recovery without the key: lose it, and every account has to be enrolled again.
 - A store that was never migrated keeps working without a key. For ssh through `ProxyCommand autoflow proxy`, start ssh with the variable set, or use `AUTOFLOW_OTP_KEY_FILE` where you cannot (VS Code Remote-SSH).
+
+The key can also come from a secret of the config: name that secret with the top-level `otp_key`. autoflow asks it after the two variables and before the terminal. Without `otp_key` nothing is read. Any source that holds a value works (`keychain`, `command`, `env`):
+
+```yaml
+secrets:
+  otp-master: {keychain: {service: autoflow, account: AUTOFLOW_OTP_KEY}}   # macOS keychain / Linux Secret Service
+  # otp-master: {command: "pass show autoflow/otp-key"}                    # or the CLI of a password manager
+otp_key: otp-master
+```
+
+```bash
+security add-generic-password -s autoflow -a AUTOFLOW_OTP_KEY -w                                # macOS: -w at the end makes security ask for the value
+secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY   # Linux: asks "Password:" when stdin is a terminal
+autoflow otp key status                                                                         # says whether the configured key is the right one
+```
+
+The `autoflow otp` commands read the config for this one setting (`-c` as usual). A config that is missing or does not lint, and a source that has no key, are noted and skipped, and the terminal is asked; a source that gives another key, or takes more than a minute, is an error.
+
+Know what this gives up: `otp_key` is a convenience, not a barrier. A keychain item added as above is handed out without asking (`security` reads it silently, and the Secret Service gives the items of an unlocked collection to any program in your session), so with the key next to the accounts every process running as you can get codes again, by running autoflow or by reading both items; what is left is that the seeds are not stored in the clear. A source that asks you each time keeps the protection. On macOS, add `-T ""` when creating the item and no application is trusted with it: macOS then asks for the keychain password each time autoflow reads the key (answer "Allow", not "Always Allow"). gnome-keyring has no such per-item setting; on Linux use a `command` source with a password manager that asks each time (`pass` with a short gpg-agent cache, for example).
 
 ## Advanced flows
 

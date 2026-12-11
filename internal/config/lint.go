@@ -48,6 +48,15 @@ func Lint(c *Config) []error {
 	for _, name := range c.FlowNames() {
 		lintFlow(c, name, c.Flows[name], add)
 	}
+	if c.OTPKey != "" {
+		s, ok := c.Secrets[c.OTPKey]
+		switch src := s.Source(); {
+		case !ok:
+			add("otp_key: refers to unknown secret %q", c.OTPKey)
+		case src == "otp" || src == "totp" || src == "cotp":
+			add("otp_key: secret %q is a %s source, which produces codes; the master key needs a keychain, command or env source", c.OTPKey, src)
+		}
+	}
 	const removed = "%s: autoflow keep was removed, so this section has no effect; delete it (sessions are renewed on demand by autoflow run and autoflow proxy)"
 	if !c.Keep.IsZero() {
 		add(removed, "keep")

@@ -25,6 +25,13 @@ secrets:
   # vpn_otp:  {totp: {seed: vpn_seed, digits: 6, period: 30, algorithm: sha1}}
   # Other sources: {command: "gopass show -o vpn"}, {env: SOME_VAR}
 
+# Once the OTP accounts are encrypted (autoflow otp key migrate), the master key comes from
+# AUTOFLOW_OTP_KEY or is asked for on the terminal. To take it from a secret instead, name the
+# secret here; a source that asks you each time keeps the point of having a key.
+# secrets:
+#   otp_master: {keychain: {service: autoflow, account: AUTOFLOW_OTP_KEY}}   # or {command: "pass show autoflow/otp-key"}
+# otp_key: otp_master
+
 flows:
   teleport:
     desc: Teleport tsh login (password + OTP)

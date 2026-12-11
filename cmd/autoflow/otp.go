@@ -46,8 +46,9 @@ const otpUsage = `Usage:
   autoflow otp key rotate           re-encrypt with a new key, given in AUTOFLOW_OTP_KEY_NEW(_FILE)
   autoflow otp key status           whether the accounts are protected and the key at hand is the right one
   Master key: AUTOFLOW_OTP_KEY=<key>, or AUTOFLOW_OTP_KEY_FILE=<file with mode 0600>; with neither,
-  it is asked for on the terminal (hidden, gives up after 1 minute). The key is taken out of the
-  environment of everything autoflow starts.
+  the secret that the config (-c) names as otp_key, if it names one; else it is asked for on the
+  terminal (hidden, gives up after 1 minute). The key is taken out of the environment of
+  everything autoflow starts.
   Common: --keychain <path> uses a specific macOS keychain file (default: login keychain)
 Storage: macOS keychain, or the Secret Service (secret-tool) on Linux.
 Use an account in a flow: secrets: {x: {otp: {name: <name>}}}
@@ -63,11 +64,13 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	sub, args := o.args[0], o.args[1:]
+	// The otp commands do not need the config, except to learn where the master key is kept.
+	o.otpCfg, o.otpCfgNote = otpConfig(o.config)
 	switch sub {
 	case "add", "list", "ls", "code", "rm", "delete", "import", "import-cotp":
 		// These work on the accounts: ask for the master key now if they are protected and
 		// it was not given. otp key decides that per action.
-		if err := o.needMasterKey(ctx, []string{o.keychain}, false); err != nil {
+		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, false, stderr); err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitUsage
 		}

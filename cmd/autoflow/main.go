@@ -79,7 +79,9 @@ Batch (run and check):
 OTP master key (optional; see autoflow otp):
   AUTOFLOW_OTP_KEY=<key> or AUTOFLOW_OTP_KEY_FILE=<file>   needed by every otp command and every flow that
                                                            uses an OTP account, once the accounts are encrypted;
-                                                           without them it is asked for on the terminal (1 minute)
+                                                           without them it comes from the secret the config names
+                                                           as otp_key, if any, else it is asked for on the terminal
+                                                           (1 minute)
 
 Common options:
   -c <path>           config file or directory (default $AUTOFLOW_CONFIG, else ~/.config/autoflow)
@@ -124,6 +126,8 @@ type opts struct {
 	otpKey      *secret.MasterKey // from AUTOFLOW_OTP_KEY / AUTOFLOW_OTP_KEY_FILE
 	otpKeySrc   string            // the variable otpKey came from
 	otpKeyNew   *secret.MasterKey // from AUTOFLOW_OTP_KEY_NEW(_FILE), for otp key rotate
+	otpCfg      *config.Config    // otp commands: the config, if it could be loaded (for otp_key)
+	otpCfgNote  string            // otp commands: why it could not
 	keychain    string
 	yes         bool
 	codes       bool
@@ -257,7 +261,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 					names = append(names, n)
 				}
 			}
-			if err := o.needMasterKey(ctx, otpKeychains(cfg, cfg.ExpandSecrets(names)), false); err != nil {
+			if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.ExpandSecrets(names)), false, stderr); err != nil {
 				fmt.Fprintln(stderr, "❌", err)
 				return exitUsage
 			}
@@ -271,7 +275,7 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		if cmd == "run" && !o.dryRun {
 			// Only a real run sends secrets: ask for the master key now if the flow's OTP
 			// accounts are protected and it was not given.
-			if err := o.needMasterKey(ctx, otpKeychains(cfg, cfg.FlowSecrets(o.args[0])), false); err != nil {
+			if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.FlowSecrets(o.args[0])), false, stderr); err != nil {
 				fmt.Fprintln(stderr, "❌", err)
 				return exitUsage
 			}

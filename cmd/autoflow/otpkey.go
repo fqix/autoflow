@@ -14,8 +14,9 @@ import (
 	"github.com/fqix/autoflow/internal/term"
 )
 
-// masterKeyWait is how long the terminal prompt for a master key waits for input.
-const masterKeyWait = time.Minute
+// masterKeyWait is how long the terminal prompt for a master key waits for input, and how
+// long the secret named by otp_key may take to provide the key. Tests shorten it.
+var masterKeyWait = time.Minute
 
 // errNoTerminal means there is no terminal to ask on.
 var errNoTerminal = errors.New("no terminal")
@@ -30,6 +31,55 @@ var askMasterKey = func(prompt string) ([]byte, error) {
 	}
 	defer func() { _ = tty.Close() }()
 	return term.ReadSecretLineTimeout(tty, tty, prompt, masterKeyWait)
+}
+
+// otpConfig loads the config for the otp commands, which only want its otp_key. They have
+// to work without a config and with a broken one, so a problem is not an error: it comes
+// back as a note, shown only if the key turns out to be needed from the config.
+func otpConfig(path string) (*config.Config, string) {
+	if _, err := os.Stat(path); err != nil {
+		if path != config.DefaultPath() {
+			// Asked for with -c: say that it is not there, rather than quietly not using it.
+			return nil, fmt.Sprintf("the config cannot be used to find the master key: %v", err)
+		}
+		return nil, ""
+	}
+	cfg, err := loadLinted(path)
+	if err != nil {
+		return nil, fmt.Sprintf("the config cannot be used to find the master key (%s): %v", path, err)
+	}
+	return cfg, ""
+}
+
+// readConfiguredKey returns the key from the secret the config names as otp_key, and what
+// to call that source. A config that names none gives nothing. A source that has no key or
+// cannot be asked is not fatal either: note says why, and the terminal is next. The source
+// may want the user's consent first (a macOS keychain item created with -T "", a password
+// manager), so it gets as long as the terminal prompt would wait.
+func readConfiguredKey(ctx context.Context, cfg *config.Config) (k *secret.MasterKey, src, note string, err error) {
+	if cfg == nil || cfg.OTPKey == "" {
+		return nil, "", "", nil
+	}
+	src = "otp_key (secret " + cfg.OTPKey + ")"
+	lctx, cancel := context.WithTimeout(ctx, masterKeyWait)
+	defer cancel()
+	text, rerr := secret.NewResolver(cfg.Secrets).Resolve(lctx, cfg.OTPKey)
+	defer secret.Wipe(text)
+	if v := cfg.Secrets[cfg.OTPKey].Env; v != "" {
+		// Like AUTOFLOW_OTP_KEY itself, a variable that holds the key must not be inherited
+		// by what autoflow starts.
+		_ = os.Unsetenv(v)
+	}
+	switch {
+	case lctx.Err() == context.DeadlineExceeded:
+		return nil, src, "", fmt.Errorf("%s did not provide the master key within %s", src, masterKeyWait)
+	case rerr != nil:
+		return nil, src, fmt.Sprintf("%s gave no master key: %v", src, rerr), nil
+	}
+	if k, err = secret.ParseMasterKey(text); err != nil {
+		return nil, src, "", fmt.Errorf("%s: %w", src, err)
+	}
+	return k, src, "", nil
 }
 
 // readTypedKey turns what askMasterKey returned into a key. No terminal gives (nil, nil):
@@ -71,10 +121,11 @@ func readNewTypedKey(what string) (*secret.MasterKey, error) {
 
 // needMasterKey makes sure the key is at hand before a command that will need it. When it
 // did not come from the environment and the accounts in one of the keychains are protected
-// (or always is set: the command is about the key itself), it is asked for on the terminal
-// and checked against the store right away. Asking happens here, before anything runs, so
-// that a login never waits on it halfway through.
-func (o *opts) needMasterKey(ctx context.Context, keychains []string, always bool) error {
+// (or always is set: the command is about the key itself), it is taken from the secret the
+// config names as otp_key, if it names one, else asked for on the terminal, and checked
+// against the accounts right away. All of this happens here, before anything runs, so that
+// a login never waits on it halfway through. cfg may be nil.
+func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains []string, always bool, stderr io.Writer) error {
 	if o.otpKey != nil {
 		return nil
 	}
@@ -89,19 +140,29 @@ func (o *opts) needMasterKey(ctx context.Context, keychains []string, always boo
 	if id == "" && !always {
 		return nil
 	}
-	ask := readTypedKey
-	if id == "" {
-		ask = readNewTypedKey // it becomes the store's key
+	k, src, note, err := readConfiguredKey(ctx, cfg)
+	if cfg == nil {
+		note = o.otpCfgNote
 	}
-	k, err := ask("OTP master key")
+	if err == nil && k == nil {
+		if note != "" {
+			fmt.Fprintln(stderr, "🟡", note)
+		}
+		ask := readTypedKey
+		if id == "" {
+			ask = readNewTypedKey // it becomes the accounts' key, and nothing can confirm it yet
+		}
+		k, err = ask("OTP master key")
+		src = "the terminal"
+	}
 	if err != nil || k == nil {
 		return err
 	}
 	if id != "" && k.ID() != id {
 		k.Wipe()
-		return secret.ErrOTPKeyMismatch
+		return fmt.Errorf("%w: the key from %s is another one", secret.ErrOTPKeyMismatch, src)
 	}
-	o.otpKey, o.otpKeySrc = k, "the terminal"
+	o.otpKey, o.otpKeySrc = k, src
 	return nil
 }
 
@@ -189,7 +250,7 @@ func cmdOTPKey(ctx context.Context, store secret.OTPStore, args []string, o *opt
 	case "status":
 		return otpKeyStatus(ctx, store, o, stdout, stderr)
 	case "migrate":
-		if err := o.needMasterKey(ctx, []string{o.keychain}, true); err != nil {
+		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, true, stderr); err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitUsage
 		}
@@ -210,7 +271,7 @@ func cmdOTPKey(ctx context.Context, store secret.OTPStore, args []string, o *opt
 		fmt.Fprintf(stdout, "✅ the OTP accounts are protected by master key %s: every otp command and every flow that uses an account now needs it\n", store.Key.ID())
 		return exitOK
 	case "rotate":
-		if err := o.needMasterKey(ctx, []string{o.keychain}, true); err != nil {
+		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, true, stderr); err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitUsage
 		}
@@ -270,6 +331,19 @@ func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, s
 		fmt.Fprintln(stderr, "❌", err)
 		return exitFailed
 	}
+	if store.Key == nil && st.StoreKeyID != "" {
+		// No prompt here, but a key the config knows where to get counts as being at hand.
+		k, src, note, err := readConfiguredKey(ctx, o.otpCfg)
+		switch {
+		case err != nil:
+			fmt.Fprintln(stderr, "❌", err)
+			return exitUsage
+		case k != nil:
+			store.Key, o.otpKeySrc = k, src
+		case note != "" || o.otpCfgNote != "":
+			fmt.Fprintln(stderr, "🟡", note+o.otpCfgNote)
+		}
+	}
 	ok := true
 	if st.StoreKeyID == "" {
 		fmt.Fprintln(stdout, "⏩ the OTP accounts are not protected by a master key")
@@ -279,7 +353,7 @@ func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, s
 	switch {
 	case store.Key == nil && st.StoreKeyID == "":
 	case store.Key == nil:
-		fmt.Fprintf(stdout, "❌ no master key at hand: set %s or %s\n", secret.MasterKeyEnv, secret.MasterKeyFileEnv)
+		fmt.Fprintf(stdout, "❌ no master key at hand: set %s or %s, or name the secret that holds it with otp_key in the config\n", secret.MasterKeyEnv, secret.MasterKeyFileEnv)
 		ok = false
 	case st.StoreKeyID == "":
 		fmt.Fprintf(stdout, "🟡 %s provides key %s, but the accounts are not encrypted yet: run `autoflow otp key migrate`\n", o.otpKeySrc, store.Key.ID())

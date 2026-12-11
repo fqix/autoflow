@@ -97,8 +97,12 @@ Things that span several files and are easy to break:
   `AUTOFLOW_OTP_KEY` / `AUTOFLOW_OTP_KEY_FILE`, read once in `realMain` (`opts.loadMasterKeys`),
   which also removes the variable from the environment so that no child inherits it. It travels
   as `OTPStore.Key` and `Resolver.OTPKey`: code that builds either must pass it on (`newResolver`
-  does). A command that will need the key calls `opts.needMasterKey` first, which asks on
-  `/dev/tty` (one minute) when the environment gave none; it is asked before a flow starts,
+  does). A command that will need the key calls `opts.needMasterKey` first: when the
+  environment gave none it resolves the secret the config names as `otp_key` (nothing is read
+  without it), else asks on `/dev/tty` (`askMasterKey`), each for at most a minute. For this
+  one setting the `otp` commands load the config too, leniently (`otpConfig`). The tests point
+  `AUTOFLOW_CONFIG` at nothing and replace `askMasterKey`, so they never reach the developer's
+  real key or terminal; it is asked before a flow starts,
   never from inside the resolver, where a prompt would eat a step's timeout. Reading a seed verifies the key by decrypting; any other store operation must call
   `guard`. `internal/secret/masterkey.go` has the format, `otpkeyops.go` migrate / rotate / status.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)

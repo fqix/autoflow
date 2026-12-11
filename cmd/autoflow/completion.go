@@ -96,7 +96,7 @@ var compCommandFlags = map[string][]string{
 	"check":   {"p", "targets", "target-param", "parallel", "fail-fast", "json", "c"},
 	"run":     {"p", "dry-run", "force", "targets", "target-param", "parallel", "fail-fast", "json", "c"},
 	"proxy":   {"p", "v", "dry-run", "state-dir", "c"},
-	"otp":     {"codes", "json", "qr", "issuer", "account", "algorithm", "digits", "period", "force", "yes", "dry-run", "keychain", "cotp-master"},
+	"otp":     {"codes", "json", "qr", "issuer", "account", "algorithm", "digits", "period", "force", "yes", "dry-run", "keychain", "cotp-master", "c"},
 	"browser": {"with-deps"},
 }
 

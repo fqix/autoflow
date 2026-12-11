@@ -72,6 +72,8 @@ secrets:                      # 每个 secret 只能有一种来源
   tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
   tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号
 
+otp_key: tok                  # 可选：提供 OTP 主密钥的 secret（见「主密钥」）；不写就什么都不读
+
 inventory:                    # 批量目标分组（ssh 别名、kube context 等）
   dev: [host-a, host-b]
 
@@ -186,11 +188,30 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 ```
 
 - 密钥从 `AUTOFLOW_OTP_KEY` 读取；没有设置时，从 `AUTOFLOW_OTP_KEY_FILE` 指向的文件读取，该文件不能被同组或其他用户读取（例如用 `defaultMode: 0400` 挂载的 Kubernetes secret、systemd credential）。autoflow 自己从不保存密钥。
-- 两个变量都没设置、而命令要用的账号已受保护时，autoflow 会先在终端上提示输入密钥（走 `/dev/tty`，不回显），然后才做别的事：提示出现在 flow 开始之前，不会卡在登录中途。1 分钟内没有输入就直接报错；输入的不是这个密钥库的密钥也会立刻拒绝。即将成为密钥库密钥的那一把（对明文账号执行 `otp key migrate`、`rotate` 的新密钥）要输入两次。不发送 OTP 的 flow、`--dry-run` 和 `otp key status` 不会提示。没有终端时（CI、后台服务）不提示，命令直接失败并指出这两个变量。
+- 两个变量都没设置、配置里也没有用 `otp_key` 指定密钥来源（见下文）、而命令要用的账号已受保护时，autoflow 会先在终端上提示输入密钥（走 `/dev/tty`，不回显），然后才做别的事：提示出现在 flow 开始之前，不会卡在登录中途。1 分钟内没有输入就直接报错；输入的不是这个密钥库的密钥也会立刻拒绝。即将成为密钥库密钥的那一把（对明文账号执行 `otp key migrate`、`rotate` 的新密钥）要输入两次。不发送 OTP 的 flow、`--dry-run` 和 `otp key status` 不会提示。没有终端时（CI、后台服务）不提示，命令直接失败并指出这两个变量。
 - 像上面那样由密码管理器按次注入。不要在 shell 配置里 `export`：那样从这个 shell 启动的所有进程都拿得到密钥，正是主密钥要防止的情况。autoflow 启动时会把 `AUTOFLOW_OTP_KEY` 从自身环境里去掉，所以步骤命令、`command` 密钥源和 `autoflow proxy` 下的 ssh 都不会继承它。autoflow 运行期间，同一用户的其他进程仍能看到它启动时的环境（`ps eww`）；用文件方式可以避开这一点。
 - `migrate` 之后，拿不到密钥的命令以退出码 2 失败；密钥不对时会明确报「密钥不匹配」：密钥库里记录了密钥标识，它由密钥派生，但无法反推出密钥。把一个账号的密文拷到另一个账号下也解不开。`otp list` 显示的签发方、账号名等参数仍以明文放在条目旁边；`otp list --codes` 以解密出来的为准，两者不一致时会提示。
 - `rotate` 用 `AUTOFLOW_OTP_KEY_NEW`（或 `AUTOFLOW_OTP_KEY_NEW_FILE`）里的新密钥重新加密全部账号，中断后可以重新执行。没有恢复成明文存放的办法，丢了密钥也无法找回：密钥一丢，所有账号都要重新绑定。
 - 从未迁移过的密钥库不需要密钥，照常工作。ssh 经过 `ProxyCommand autoflow proxy` 时，带着变量启动 ssh；做不到的场合（VS Code Remote-SSH）用 `AUTOFLOW_OTP_KEY_FILE`。
+
+密钥也可以来自配置里的一个 secret：用顶层的 `otp_key` 指定它的名字。autoflow 会在两个环境变量之后、终端提示之前向它取密钥。不写 `otp_key` 就什么都不读。任何能给出值的密钥源都可以用（`keychain`、`command`、`env`）：
+
+```yaml
+secrets:
+  otp-master: {keychain: {service: autoflow, account: AUTOFLOW_OTP_KEY}}   # macOS 钥匙串 / Linux Secret Service
+  # otp-master: {command: "pass show autoflow/otp-key"}                    # 或者密码管理器的命令行
+otp_key: otp-master
+```
+
+```bash
+security add-generic-password -s autoflow -a AUTOFLOW_OTP_KEY -w                                # macOS：把 -w 放在最后，security 会提示输入值
+secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY   # Linux：stdin 是终端时会提示 "Password:"
+autoflow otp key status                                                                         # 显示配置指定的密钥是否正确
+```
+
+`autoflow otp` 系列命令会为这一个设置读取配置（照常用 `-c` 指定）。配置不存在或没通过 lint、密钥源里没有密钥时，会给出提示并跳过，转而在终端询问；密钥源给出的是另一把密钥、或超过 1 分钟没有结果时，直接报错。
+
+要清楚这样做放弃了什么：`otp_key` 是为了方便，不是一道防线。按上面方式添加的钥匙串条目不经询问就能读到（`security` 会静默读取，Secret Service 也会把已解锁集合里的条目交给会话里的任何程序），密钥和账号放在一起之后，任何以你身份运行的进程又都能拿到验证码了，无论是运行 autoflow 还是把两个条目都读出来；剩下的好处只是种子不再以明文存放。每次都要你确认的密钥源才能保住保护效果。macOS 上创建条目时加 `-T ""` 就不信任任何应用：之后 autoflow 每次读取密钥，macOS 都会要求输入钥匙串密码（选「允许」，不要选「始终允许」）。gnome-keyring 没有这种按条目的设置；Linux 上用 `command` 密钥源接一个每次都询问的密码管理器（例如把 gpg-agent 缓存时间设短的 `pass`）。
 
 ## 编排进阶
 

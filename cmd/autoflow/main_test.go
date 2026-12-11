@@ -22,9 +22,14 @@ import (
 	"github.com/fqix/autoflow/internal/term"
 )
 
-// The tests never ask on the real terminal: by default there is none, and a test that wants
-// the prompt replaces askMasterKey itself (see typeKey).
-func init() { askMasterKey = func(string) ([]byte, error) { return nil, errNoTerminal } }
+// The tests never ask on the real terminal and never read the developer's own config (whose
+// otp_key would lead to the real master key): by default there is no terminal, and the
+// default config path points at nothing. A test that wants the prompt replaces askMasterKey
+// (see typeKey); one that wants a config passes -c.
+func init() {
+	askMasterKey = func(string) ([]byte, error) { return nil, errNoTerminal }
+	_ = os.Setenv("AUTOFLOW_CONFIG", filepath.Join(os.TempDir(), "autoflow-tests-no-such-config"))
+}
 
 // typeKey makes the master key prompt answer with text (or fail with err) until the test
 // ends, and returns a counter of how often it was shown.
@@ -869,6 +874,95 @@ flows:
 	code, out, errs = runKey(t, key, "otp", "key", "rotate", "--keychain", kc)
 	if code != exitOK || *asked != 2 || !strings.Contains(out, "✅ re-encrypted teleport") {
 		t.Fatalf("rotate with a typed new key: %d asked=%d %q %q", code, *asked, out, errs)
+	}
+}
+
+// The key is looked for in the environment first, then in the secret the config names as
+// otp_key (only if it names one), and only then asked for on the terminal.
+func TestCLIOTPMasterKeyFromConfig(t *testing.T) {
+	kc := newTestKeychain(t)
+	key, other := newKeyText(t), newKeyText(t)
+	withStdin(t, "otpauth://totp/Teleport:alice?"+"secret="+cliSeed+"&issuer=Teleport\n")
+	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitOK {
+		t.Fatalf("add: %d %s", code, errs)
+	}
+	cfg := writeConfig(t, `
+secrets:
+  master: {env: TEST_MASTER}
+  mfa: {otp: {name: teleport, keychain: `+kc+`}}
+otp_key: master
+flows: {a: {steps: [{run: "true"}]}}
+`)
+	byCommand := writeConfig(t, `
+secrets: {master: {command: 'printf %s "$TEST_MASTER"'}}
+otp_key: master
+flows: {a: {steps: [{run: "true"}]}}
+`)
+	slow := writeConfig(t, "secrets: {master: {command: 'sleep 5'}}\notp_key: master\nflows: {a: {steps: [{run: \"true\"}]}}\n")
+	broken := writeConfig(t, "flows: {a: {steps: [{run: \"true\"}]}}\notp_key: nope\n")
+	asked := typeKey(t, key, nil)
+	t.Setenv("TEST_MASTER", key)
+
+	// Migrating with the configured key: it is the saved copy, so nothing is typed.
+	code, out, errs := run("otp", "key", "migrate", "--keychain", kc, "-c", cfg)
+	if code != exitOK || *asked != 0 || !strings.Contains(out, "✅ encrypted teleport") {
+		t.Fatalf("migrate with the configured key: %d asked=%d %q %q", code, *asked, out, errs)
+	}
+	// With the config, the key comes from the secret it names, for otp commands and for flows.
+	for _, args := range [][]string{{"otp", "code", "teleport", "--keychain", kc, "-c", cfg}, {"otp", "code", "teleport", "--keychain", kc, "-c", byCommand}, {"secrets", "check", "mfa", "-c", cfg}} {
+		t.Setenv("TEST_MASTER", key)
+		if code, out, errs := run(args...); code != exitOK || *asked != 0 || strings.Contains(out+errs, key) {
+			t.Fatalf("%v with the configured key: %d asked=%d %q %q", args, code, *asked, out, errs)
+		}
+		// A variable that held the key (the env source) is gone once it was read.
+		if args[len(args)-1] == cfg && os.Getenv("TEST_MASTER") != "" {
+			t.Fatalf("%v left the key in the environment", args)
+		}
+	}
+	t.Setenv("TEST_MASTER", key)
+	code, out, _ = run("otp", "key", "status", "--keychain", kc, "-c", cfg)
+	if code != exitOK || !strings.Contains(out, "otp_key (secret master) provides that key") {
+		t.Fatalf("status with the configured key: %d %q", code, out)
+	}
+	// Without otp_key nothing is read: the same key in the same place is not found, and the
+	// terminal is asked.
+	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc); code != exitOK || *asked != 1 {
+		t.Fatalf("without otp_key the terminal is asked: %d asked=%d %q", code, *asked, errs)
+	}
+	// The environment comes first.
+	t.Setenv("TEST_MASTER", other)
+	if code, _, errs := runKey(t, key, "otp", "code", "teleport", "--keychain", kc, "-c", cfg); code != exitOK || *asked != 1 {
+		t.Fatalf("the environment wins: %d asked=%d %q", code, *asked, errs)
+	}
+
+	// A configured key that is not the accounts' key, or is no key, is an error, not a reason
+	// to ask.
+	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc, "-c", cfg); code != exitUsage || *asked != 1 || !strings.Contains(errs, "does not match") || !strings.Contains(errs, "otp_key (secret master)") {
+		t.Fatalf("another key from the config: %d asked=%d %q", code, *asked, errs)
+	}
+	t.Setenv("TEST_MASTER", "hunter2")
+	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc, "-c", cfg); code != exitUsage || *asked != 1 || !strings.Contains(errs, "otp_key (secret master): not a valid OTP master key") || strings.Contains(errs, "hunter2") {
+		t.Fatalf("no key from the config: %d asked=%d %q", code, *asked, errs)
+	}
+	// A source that has nothing says so, and the terminal is next.
+	t.Setenv("TEST_MASTER", "")
+	code, _, errs = run("otp", "code", "teleport", "--keychain", kc, "-c", cfg)
+	if code != exitOK || *asked != 2 || !strings.Contains(errs, "🟡 otp_key (secret master) gave no master key") {
+		t.Fatalf("an empty source: %d asked=%d %q", code, *asked, errs)
+	}
+	// So does a config that cannot be used, or is not where -c says: the otp commands still work.
+	for i, c := range []string{broken, filepath.Join(t.TempDir(), "typo.yaml")} {
+		code, _, errs = run("otp", "code", "teleport", "--keychain", kc, "-c", c)
+		if code != exitOK || *asked != 3+i || !strings.Contains(errs, "🟡 the config cannot be used to find the master key") {
+			t.Fatalf("an unusable config %s: %d asked=%d %q", c, code, *asked, errs)
+		}
+	}
+	// A source that does not answer in time is an error: nothing is asked afterwards.
+	oldWait := masterKeyWait
+	masterKeyWait = 200 * time.Millisecond
+	t.Cleanup(func() { masterKeyWait = oldWait })
+	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc, "-c", slow); code != exitUsage || *asked != 4 || !strings.Contains(errs, "otp_key (secret master) did not provide the master key within 200ms") {
+		t.Fatalf("a source that does not answer: %d asked=%d %q", code, *asked, errs)
 	}
 }
 

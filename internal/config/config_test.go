@@ -153,6 +153,39 @@ flows:
 	}
 }
 
+func TestOTPKeyOption(t *testing.T) {
+	const flows = "flows: {a: {steps: [{run: x}]}}\n"
+	for name, c := range map[string]struct{ doc, want string }{
+		"keychain": {"secrets: {m: {keychain: {service: autoflow, account: K}}}\notp_key: m\n", ""},
+		"command":  {"secrets: {m: {command: 'pass show k'}}\notp_key: m\n", ""},
+		"env":      {"secrets: {m: {env: K}}\notp_key: m\n", ""},
+		"unset":    {"secrets: {m: {env: K}}\n", ""},
+		"unknown":  {"otp_key: nope\n", `otp_key: refers to unknown secret "nope"`},
+		"otp":      {"secrets: {m: {otp: {name: x}}}\notp_key: m\n", "is a otp source"},
+		"totp":     {"secrets: {s: {env: S}, m: {totp: {seed: s}}}\notp_key: m\n", "is a totp source"},
+	} {
+		cfg, err := Parse([]byte(c.doc+flows), "t.yaml")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		errs := Lint(cfg)
+		if c.want == "" && len(errs) != 0 || c.want != "" && (len(errs) != 1 || !strings.Contains(errs[0].Error(), c.want)) {
+			t.Errorf("%s: lint = %v, want %q", name, errs, c.want)
+		}
+	}
+	// One place only, like every other name.
+	dir := t.TempDir()
+	for file, doc := range map[string]string{"a.yaml": "secrets: {m: {env: K}}\notp_key: m\n" + flows, "b.yaml": "otp_key: m\n"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "otp_key is defined in both") {
+		t.Fatalf("otp_key in two files: %v", err)
+	}
+}
+
 // keep and notify configured the removed `autoflow keep`. A config that still has them loads
 // (from one file or several) and lint names the section instead of an unknown-field error.
 func TestRemovedKeepSections(t *testing.T) {
