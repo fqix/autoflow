@@ -44,6 +44,7 @@ type Secret struct {
 	Cotp     *CotpRef     `yaml:"cotp"`
 	TOTP     *TOTPRef     `yaml:"totp"`
 	OTP      *OTPRef      `yaml:"otp"`
+	Pass     *PassRef     `yaml:"pass"`
 	Command  string       `yaml:"command"`
 	Env      string       `yaml:"env"`
 }
@@ -65,6 +66,12 @@ type CotpRef struct {
 // OTPRef uses an OTP account managed by `autoflow otp` (stored in the macOS keychain).
 // Keychain optionally names a keychain file; empty means the default keychain.
 type OTPRef struct {
+	Name     string `yaml:"name"`
+	Keychain string `yaml:"keychain"`
+}
+
+// PassRef uses the password of an entry managed by `autoflow pass`. Keychain is as in OTPRef.
+type PassRef struct {
 	Name     string `yaml:"name"`
 	Keychain string `yaml:"keychain"`
 }
@@ -91,6 +98,9 @@ func (s Secret) Source() string {
 	}
 	if s.OTP != nil {
 		kinds = append(kinds, "otp")
+	}
+	if s.Pass != nil {
+		kinds = append(kinds, "pass")
 	}
 	if s.Command != "" {
 		kinds = append(kinds, "command")

@@ -34,6 +34,10 @@ const (
 // sealedPrefix + unpadded base64 of nonce || ciphertext || tag (AES-256-GCM).
 const sealedPrefix = "autoflow-otp-v1:"
 
+// passSealedPrefix starts the stored value of a password entry, in the same encoding. A
+// password is never stored without a master key, so there is no plain form.
+const passSealedPrefix = "autoflow-pass-v1:"
+
 // ErrBadMasterKey means the text is not a master key. It never includes the text.
 var ErrBadMasterKey = errors.New("not a valid OTP master key (expected " + masterKeyPrefix + "... as printed by `autoflow otp key new`)")
 
@@ -112,11 +116,25 @@ func (k *MasterKey) ID() string {
 	return hex.EncodeToString(d[:8])
 }
 
-// aead returns the cipher for one account. Each account has its own key, derived from the
-// master key and the account name, and the name is authenticated as well: a value moved to
-// another account does not open.
-func (k *MasterKey) aead(name string) (cipher.AEAD, []byte) {
-	key := k.derive("autoflow-otp/v1/account/" + name)
+// The two kinds of entry a master key protects. Each has its own key derivation, additional
+// data and stored prefix, so a value of one kind never opens as the other: an OTP account
+// moved into the password entry of the same name must not be typed at a password prompt.
+var (
+	otpDomain  = sealDomain{prefix: sealedPrefix, info: "autoflow-otp/v1/account/", aad: "autoflow-otp/v1\x00"}
+	passDomain = sealDomain{prefix: passSealedPrefix, info: "autoflow-pass/v1/entry/", aad: "autoflow-pass/v1\x00"}
+)
+
+type sealDomain struct {
+	prefix string // starts the stored value
+	info   string // HKDF info, followed by the entry name
+	aad    string // additional data, followed by the entry name
+}
+
+// aead returns the cipher for one entry. Each entry has its own key, derived from the
+// master key and the entry name, and the name is authenticated as well: a value moved to
+// another entry does not open.
+func (k *MasterKey) aead(d sealDomain, name string) (cipher.AEAD, []byte) {
+	key := k.derive(d.info + name)
 	defer Wipe(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -126,33 +144,30 @@ func (k *MasterKey) aead(name string) (cipher.AEAD, []byte) {
 	if err != nil {
 		panic("gcm: " + err.Error())
 	}
-	return gcm, []byte("autoflow-otp/v1\x00" + name)
+	return gcm, []byte(d.aad + name)
 }
 
-// Seal encrypts plain for the account name.
-func (k *MasterKey) Seal(name string, plain []byte) ([]byte, error) {
-	gcm, aad := k.aead(name)
+func (k *MasterKey) seal(d sealDomain, name string, plain []byte) ([]byte, error) {
+	gcm, aad := k.aead(d, name)
 	buf := make([]byte, gcm.NonceSize(), gcm.NonceSize()+len(plain)+gcm.Overhead())
 	if _, err := rand.Read(buf); err != nil {
 		return nil, err
 	}
 	buf = gcm.Seal(buf, buf[:gcm.NonceSize()], plain, aad)
-	out := make([]byte, len(sealedPrefix)+base64.RawStdEncoding.EncodedLen(len(buf)))
-	copy(out, sealedPrefix)
-	base64.RawStdEncoding.Encode(out[len(sealedPrefix):], buf)
+	out := make([]byte, len(d.prefix)+base64.RawStdEncoding.EncodedLen(len(buf)))
+	copy(out, d.prefix)
+	base64.RawStdEncoding.Encode(out[len(d.prefix):], buf)
 	return out, nil
 }
 
-// Open decrypts a value sealed for the account name. It fails for another key, another
-// account, or data that was changed. Callers must Wipe the result.
-func (k *MasterKey) Open(name string, sealed []byte) ([]byte, error) {
-	if !IsSealed(sealed) {
+func (k *MasterKey) open(d sealDomain, name string, sealed []byte) ([]byte, error) {
+	if !d.is(sealed) {
 		return nil, errOpen
 	}
-	body := bytes.TrimSpace(sealed)[len(sealedPrefix):]
+	body := bytes.TrimSpace(sealed)[len(d.prefix):]
 	buf := make([]byte, base64.RawStdEncoding.DecodedLen(len(body)))
 	n, err := base64.RawStdEncoding.Decode(buf, body)
-	gcm, aad := k.aead(name)
+	gcm, aad := k.aead(d, name)
 	if err != nil || n < gcm.NonceSize()+gcm.Overhead() {
 		return nil, errOpen
 	}
@@ -164,7 +179,33 @@ func (k *MasterKey) Open(name string, sealed []byte) ([]byte, error) {
 	return plain, nil
 }
 
-// IsSealed reports whether a stored value is encrypted with a master key.
-func IsSealed(v []byte) bool {
-	return bytes.HasPrefix(bytes.TrimSpace(v), []byte(sealedPrefix))
+func (d sealDomain) is(v []byte) bool {
+	return bytes.HasPrefix(bytes.TrimSpace(v), []byte(d.prefix))
 }
+
+// Seal encrypts plain for the OTP account name.
+func (k *MasterKey) Seal(name string, plain []byte) ([]byte, error) {
+	return k.seal(otpDomain, name, plain)
+}
+
+// Open decrypts a value sealed for the OTP account name. It fails for another key, another
+// account, or data that was changed. Callers must Wipe the result.
+func (k *MasterKey) Open(name string, sealed []byte) ([]byte, error) {
+	return k.open(otpDomain, name, sealed)
+}
+
+// SealPass encrypts a password for the entry name.
+func (k *MasterKey) SealPass(name string, plain []byte) ([]byte, error) {
+	return k.seal(passDomain, name, plain)
+}
+
+// OpenPass decrypts a password sealed for the entry name; see Open.
+func (k *MasterKey) OpenPass(name string, sealed []byte) ([]byte, error) {
+	return k.open(passDomain, name, sealed)
+}
+
+// IsSealed reports whether a stored value is an OTP account encrypted with a master key.
+func IsSealed(v []byte) bool { return otpDomain.is(v) }
+
+// IsSealedPass reports whether a stored value is a password encrypted with a master key.
+func IsSealedPass(v []byte) bool { return passDomain.is(v) }

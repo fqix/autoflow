@@ -1,7 +1,9 @@
 package tmpl
 
 import (
+	"errors"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -54,5 +56,66 @@ func TestShellQuoteRoundTrip(t *testing.T) {
 		if err != nil || string(out) != s {
 			t.Errorf("quote(%q) -> sh printed %q, %v", s, out, err)
 		}
+	}
+}
+
+// {{.pass.<name>.user}} reads the entries a template names, and only those.
+func TestRenderPass(t *testing.T) {
+	var asked []string
+	d := Data{
+		Vars: map[string]string{"x": "1"},
+		Pass: func(name string) (map[string]string, error) {
+			asked = append(asked, name)
+			switch name {
+			case "teleport":
+				return map[string]string{"user": "alice", "url": "tp.example.com"}, nil
+			case "my-vpn.eu":
+				return map[string]string{"user": "bob"}, nil
+			}
+			return nil, errors.New("no such entry: " + name)
+		},
+	}
+	cases := map[string]string{
+		"--user={{.pass.teleport.user}}":                                 "--user=alice",
+		"{{.pass.teleport.user}}@{{.pass.teleport.url}}":                 "alice@tp.example.com",
+		`{{(index .pass "my-vpn.eu").user}}`:                             "bob",
+		`{{if .vars.x}}{{.pass.teleport.user}}{{end}}`:                   "alice",
+		`{{with .vars}}{{$.pass.teleport.user}}{{.x}}{{end}}`:            "alice1",
+		`{{range $k, $v := .vars}}{{$.pass.teleport.user}}{{end}}`:       "alice",
+		`{{upper .pass.teleport.user}} {{.pass.teleport.user | lower}}`:  "ALICE alice",
+		`{{define "u"}}{{.pass.teleport.user}}{{end}}{{template "u" .}}`: "alice",
+		"cat ~/.pass.txt {{.vars.x}}":                                    "cat ~/.pass.txt 1", // text is not a reference
+	}
+	for in, want := range cases {
+		got, err := Render(in, d)
+		if err != nil || got != want {
+			t.Errorf("Render(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	asked = nil
+	if _, err := Render("{{.vars.x}} plain", d); err != nil || len(asked) != 0 {
+		t.Errorf("a template without .pass looked up %v (%v)", asked, err)
+	}
+	for _, bad := range []string{
+		"{{.pass.nope.user}}",               // no such entry
+		"{{.pass.my-vpn.eu.user}}",          // read as .pass.my minus ...
+		`{{.pass.my-vpn.eu.url}}`,           //
+		`{{(index .pass "my-vpn.eu").url}}`, // the field is not set: an error, not ""
+		"{{.pass.teleport.password}}",       // never a field
+		"{{index .pass .vars.x}}",           // the name must be written out
+	} {
+		if got, err := Render(bad, d); err == nil {
+			t.Errorf("Render(%q) = %q, should fail", bad, got)
+		}
+	}
+	if _, err := Render("{{.pass.teleport.user}}", Data{}); err == nil {
+		t.Error("rendering .pass without a lookup should fail")
+	}
+	if Check("{{index .pass .vars.x}}") == nil || Check(`{{(index .pass "a-b").user}}`) != nil {
+		t.Error("Check should refuse a computed entry name")
+	}
+	refs, err := PassRefs(`{{.pass.b.user}} {{(index .pass "a-1").url}} {{.pass.b.url}} {{with .vars}}{{.pass.c.user}}{{$.pass.d.user}}{{end}}`)
+	if err != nil || strings.Join(refs, ",") != "a-1,b,d" {
+		t.Errorf("PassRefs = %v, %v", refs, err)
 	}
 }

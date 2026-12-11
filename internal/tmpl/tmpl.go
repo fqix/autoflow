@@ -1,14 +1,18 @@
 // Package tmpl renders the Go text/template strings used in the config.
 //
-// Template data is limited to vars, params and reg (registered step results). Secrets never enter
-// templates; they are only sent through interact answers, so they never reach argv or logs.
+// Template data is limited to vars, params, reg (registered step results), steps and pass (the
+// user name and URL of a stored login). Secrets never enter templates; they are only sent
+// through interact answers, so they never reach argv or logs.
 package tmpl
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"text/template"
+	tparse "text/template/parse"
 )
 
 // Data is what templates can see.
@@ -22,6 +26,10 @@ type Data struct {
 	Fail map[string]string
 	// Secret holds outputs of sensitive registers, for interact send_reg only; templates cannot see it.
 	Secret map[string][]byte
+	// Pass returns the non-secret fields (user, url) of a password entry, for
+	// {{.pass.<name>.user}}. It is called for the entries a template names, when the template
+	// is rendered. nil means entries cannot be read. The password itself is never a field.
+	Pass func(name string) (map[string]string, error)
 }
 
 // Reg is a registered step result.
@@ -63,11 +71,119 @@ func parse(s string) (*template.Template, error) {
 
 // Check only validates template syntax.
 func Check(s string) error {
-	if !strings.Contains(s, "{{") {
-		return nil
-	}
-	_, err := parse(s)
+	_, err := PassRefs(s)
 	return err
+}
+
+// PassRefs returns the names of the password entries a template reads, sorted:
+// {{.pass.<name>.user}}, or {{(index .pass "<name>").user}} for a name with '.' or '-'.
+// The name has to be written out, so that the entries a flow reads are known before it runs;
+// an entry reached another way (through a variable that holds .pass) is not seen and not loaded.
+func PassRefs(s string) ([]string, error) {
+	if !strings.Contains(s, "{{") {
+		return nil, nil
+	}
+	t, err := parse(s)
+	if err != nil {
+		return nil, err
+	}
+	return passRefs(t)
+}
+
+func passRefs(t *template.Template) ([]string, error) {
+	var names []string
+	var bad error
+	var walk func(n tparse.Node, root bool)
+	// root says that "." is still the template data: inside with / range it is not, and
+	// there only $.pass reads an entry.
+	walk = func(n tparse.Node, root bool) {
+		switch n := n.(type) {
+		case *tparse.ListNode:
+			if n != nil {
+				for _, c := range n.Nodes {
+					walk(c, root)
+				}
+			}
+		case *tparse.ActionNode:
+			walk(n.Pipe, root)
+		case *tparse.IfNode:
+			walk(n.Pipe, root)
+			walk(n.List, root)
+			walk(n.ElseList, root)
+		case *tparse.WithNode:
+			walk(n.Pipe, root)
+			walk(n.List, false)
+			walk(n.ElseList, root)
+		case *tparse.RangeNode:
+			walk(n.Pipe, root)
+			walk(n.List, false)
+			walk(n.ElseList, root)
+		case *tparse.TemplateNode:
+			walk(n.Pipe, root)
+		case *tparse.PipeNode:
+			if n != nil {
+				for _, c := range n.Cmds {
+					walk(c, root)
+				}
+			}
+		case *tparse.CommandNode:
+			if len(n.Args) >= 2 && isIdent(n.Args[0], "index") && isPassRoot(n.Args[1], root) {
+				lit, ok := (tparse.Node)(nil), false
+				if len(n.Args) >= 3 {
+					lit, ok = n.Args[2], n.Args[2].Type() == tparse.NodeString
+				}
+				if ok {
+					names = append(names, lit.(*tparse.StringNode).Text)
+				} else {
+					bad = errors.New(`index .pass needs the entry name as a quoted string, e.g. (index .pass "my-login").user`)
+				}
+				for _, a := range n.Args[2:] {
+					walk(a, root)
+				}
+				return
+			}
+			for _, a := range n.Args {
+				walk(a, root)
+			}
+		case *tparse.ChainNode:
+			walk(n.Node, root)
+		case *tparse.FieldNode:
+			if root && len(n.Ident) >= 2 && n.Ident[0] == "pass" {
+				names = append(names, n.Ident[1])
+			}
+		case *tparse.VariableNode:
+			if len(n.Ident) >= 3 && n.Ident[0] == "$" && n.Ident[1] == "pass" {
+				names = append(names, n.Ident[2])
+			}
+		}
+	}
+	// {{define}} blocks are separate trees; they are usually called with the template data.
+	for _, tt := range t.Templates() {
+		if tt.Tree != nil {
+			walk(tt.Root, true)
+		}
+	}
+	if bad != nil {
+		return nil, bad
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+func isIdent(n tparse.Node, name string) bool {
+	id, ok := n.(*tparse.IdentifierNode)
+	return ok && id.Ident == name
+}
+
+// isPassRoot reports whether n is .pass (with "." the template data) or $.pass.
+func isPassRoot(n tparse.Node, root bool) bool {
+	switch n := n.(type) {
+	case *tparse.FieldNode:
+		return root && len(n.Ident) == 1 && n.Ident[0] == "pass"
+	case *tparse.VariableNode:
+		return len(n.Ident) == 2 && n.Ident[0] == "$" && n.Ident[1] == "pass"
+	}
+	return false
 }
 
 // Render renders a template; strings without {{ are returned as is.
@@ -91,12 +207,26 @@ func Render(s string, d Data) (string, error) {
 	for id, v := range d.Steps {
 		steps[id] = map[string]any{"outputs": orEmpty(v.Outputs), "outcome": v.Outcome, "rc": v.Rc}
 	}
+	names, err := passRefs(t)
+	if err != nil {
+		return "", fmt.Errorf("render %q: %w", s, err)
+	}
+	pass := make(map[string]map[string]string, len(names))
+	for _, n := range names {
+		if d.Pass == nil {
+			return "", fmt.Errorf("render %q: password entries cannot be read here", s)
+		}
+		if pass[n], err = d.Pass(n); err != nil {
+			return "", fmt.Errorf("render %q: %w", s, err)
+		}
+	}
 	data := map[string]any{
 		"vars":   orEmpty(d.Vars),
 		"params": orEmpty(d.Params),
 		"reg":    reg,
 		"steps":  steps,
 		"fail":   orEmpty(d.Fail),
+		"pass":   pass,
 	}
 	var b strings.Builder
 	if err := t.Execute(&b, data); err != nil {

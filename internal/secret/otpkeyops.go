@@ -15,9 +15,13 @@ const (
 	OTPFailed    = "failed"    // see Err
 )
 
-// OTPChange reports one account of a Migrate or Rotate.
+// KindPassword is OTPChange.Kind for a password entry.
+const KindPassword = "password"
+
+// OTPChange reports one account or password entry of a Migrate or Rotate.
 type OTPChange struct {
 	Name   string
+	Kind   string // "" for an OTP account, KindPassword for a password entry
 	Action string
 	Err    error // set when Action is OTPFailed; never contains a secret
 }
@@ -27,6 +31,7 @@ type OTPKeyStatus struct {
 	StoreKeyID string   // id of the master key the store is protected with; "" when unprotected
 	Sealed     []string // accounts marked as encrypted
 	Plain      []string // accounts still stored as plain links
+	Passwords  []string // password entries, which are always encrypted
 }
 
 // KeyStatus reads the protection state. It reads no secret, so it needs no master key; the
@@ -51,6 +56,13 @@ func (s OTPStore) KeyStatus(ctx context.Context) (OTPKeyStatus, error) {
 			st.Plain = append(st.Plain, m.Name)
 		}
 	}
+	pws, err := s.pass().list(ctx)
+	if err != nil {
+		return st, err
+	}
+	for _, m := range pws {
+		st.Passwords = append(st.Passwords, m.Name)
+	}
 	return st, nil
 }
 
@@ -59,7 +71,8 @@ var errNeedKey = errors.New("no master key: set " + MasterKeyEnv + " or " + Mast
 
 // Migrate protects the store with s.Key: it records the key's id and encrypts every account
 // that is still a plain otpauth:// link. It can be repeated; accounts that are already
-// encrypted are only checked. With dryRun nothing is written.
+// encrypted, and password entries, which always are, are only checked. With dryRun nothing
+// is written.
 func (s OTPStore) Migrate(ctx context.Context, dryRun bool) ([]OTPChange, error) {
 	if s.Key == nil {
 		return nil, errNeedKey
@@ -86,9 +99,16 @@ func (s OTPStore) Migrate(ctx context.Context, dryRun bool) ([]OTPChange, error)
 			return nil, err
 		}
 	}
+	pws, err := s.pass().list(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var res []OTPChange
 	for _, m := range list {
 		res = append(res, s.migrateOne(ctx, m.Name, dryRun))
+	}
+	for _, m := range pws {
+		res = append(res, s.pass().verifyOne(ctx, m.Name))
 	}
 	return res, nil
 }
@@ -122,9 +142,9 @@ func (s OTPStore) migrateOne(ctx context.Context, name string, dryRun bool) OTPC
 	return OTPChange{Name: name, Action: OTPEncrypted}
 }
 
-// Rotate re-encrypts every account from s.Key to next and then records next as the store's
-// key. It can be repeated after an interruption: accounts that already open with next are
-// left alone, and the recorded key only changes once every account does.
+// Rotate re-encrypts every account and every password entry from s.Key to next and then
+// records next as the store's key. It can be repeated after an interruption: what already
+// opens with next is left alone, and the recorded key only changes once everything does.
 func (s OTPStore) Rotate(ctx context.Context, next *MasterKey) ([]OTPChange, error) {
 	if s.Key == nil || next == nil {
 		return nil, errors.New("rotation needs the current key in " + MasterKeyEnv + " (or " + MasterKeyFileEnv + ") and the new one in " + MasterKeyNewEnv + " (or " + MasterKeyNewFileEnv + ")")
@@ -150,10 +170,19 @@ func (s OTPStore) Rotate(ctx context.Context, next *MasterKey) ([]OTPChange, err
 	if err != nil {
 		return nil, err
 	}
+	pws, err := s.pass().list(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var res []OTPChange
 	failed := false
 	for _, m := range list {
 		c := s.rotateOne(ctx, m.Name, next)
+		failed = failed || c.Action == OTPFailed
+		res = append(res, c)
+	}
+	for _, m := range pws {
+		c := s.pass().rotateOne(ctx, m.Name, next)
 		failed = failed || c.Action == OTPFailed
 		res = append(res, c)
 	}

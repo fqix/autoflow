@@ -3,7 +3,10 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
+
+	"github.com/fqix/autoflow/internal/tmpl"
 )
 
 // regRefRe finds register references in templates: {{.reg.NAME.out}}, {{.reg.NAME.rc}}.
@@ -262,4 +265,36 @@ func StepIDRefs(s Step) []string {
 		}
 	}
 	return refs
+}
+
+// PassRefs lists the password entries the flow's templates read ({{.pass.<name>...}}),
+// sorted, so that the runner can look them up before the first step. A template in a field
+// that is not listed here still works: the entry is then read when the template is rendered.
+func (f *Flow) PassRefs() []string {
+	var texts []string
+	for _, g := range f.Guards {
+		texts = append(texts, g.SSHDirect)
+	}
+	if c := f.Check; c != nil {
+		texts = append(append(texts, c.Run.Shell), c.Run.Argv...)
+		if b := c.Browser; b != nil {
+			texts = append(texts, b.State, b.Goto)
+		}
+	}
+	for _, s := range append(append([]Step{}, f.Steps...), f.OnFail...) {
+		texts = append(texts, stepTexts(s)...)
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, t := range texts {
+		refs, _ := tmpl.PassRefs(t) // a template that does not parse is lint's to report
+		for _, n := range refs {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names
 }

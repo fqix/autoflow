@@ -31,6 +31,9 @@ func setTermios(fd uintptr, t *syscall.Termios) error {
 	return nil
 }
 
+// IsTerminal reports whether f is a terminal.
+func IsTerminal(f *os.File) bool { return isTerminal(f) }
+
 // isTerminal reports whether f is a terminal.
 func isTerminal(f *os.File) bool {
 	_, err := getTermios(f.Fd())

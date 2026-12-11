@@ -55,6 +55,8 @@ func Lint(c *Config) []error {
 			add("otp_key: refers to unknown secret %q", c.OTPKey)
 		case src == "otp" || src == "totp" || src == "cotp":
 			add("otp_key: secret %q is a %s source, which produces codes; the master key needs a keychain, command or env source", c.OTPKey, src)
+		case src == "pass":
+			add("otp_key: secret %q is a pass source, which the master key itself protects; the master key needs a keychain, command or env source", c.OTPKey)
 		}
 	}
 	const removed = "%s: autoflow keep was removed, so this section has no effect; delete it (sessions are renewed on demand by autoflow run and autoflow proxy)"
@@ -106,7 +108,7 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 	}
 	switch s.Source() {
 	case "":
-		add("%s: set exactly one source (keychain / cotp / totp / otp / command / env)", where)
+		add("%s: set exactly one source (keychain / cotp / totp / otp / pass / command / env)", where)
 	case "keychain":
 		if s.Keychain.Service == "" {
 			add("%s: keychain.service must not be empty", where)
@@ -116,6 +118,12 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 			add("%s: otp.name must not be empty (see autoflow otp list)", where)
 		} else if !otpNameRe.MatchString(s.OTP.Name) {
 			add("%s: otp.name %q is invalid: start with a letter; use letters, digits, ., _ and -", where, s.OTP.Name)
+		}
+	case "pass":
+		if s.Pass.Name == "" {
+			add("%s: pass.name must not be empty (see autoflow pass list)", where)
+		} else if !otpNameRe.MatchString(s.Pass.Name) {
+			add("%s: pass.name %q is invalid: start with a letter; use letters, digits, ., _ and -", where, s.Pass.Name)
 		}
 	case "cotp":
 		if s.Cotp.Issuer == "" {

@@ -120,7 +120,7 @@ func (r *Runner) Inspect(ctx context.Context, name string, params map[string]str
 	if err != nil {
 		return State{}, err
 	}
-	ok, why, out, err := r.checkRaw(ctx, f, r.data(p, nil))
+	ok, why, out, err := r.checkRaw(ctx, f, r.data(ctx, p, nil))
 	if err != nil {
 		return State{}, err
 	}
@@ -153,11 +153,29 @@ func (r *Runner) Check(ctx context.Context, name string, params map[string]strin
 	if err != nil {
 		return false, "", err
 	}
-	return r.check(ctx, f, r.data(p, nil))
+	return r.check(ctx, f, r.data(ctx, p, nil))
 }
 
-func (r *Runner) data(params map[string]string, reg map[string]tmpl.Reg) tmpl.Data {
-	return tmpl.Data{Vars: r.Cfg.Vars, Params: params, Reg: reg}
+func (r *Runner) data(ctx context.Context, params map[string]string, reg map[string]tmpl.Reg) tmpl.Data {
+	return tmpl.Data{Vars: r.Cfg.Vars, Params: params, Reg: reg, Pass: func(name string) (map[string]string, error) {
+		return r.passFields(ctx, name)
+	}}
+}
+
+// passFields is what {{.pass.<name>...}} reads. An entry that does not exist is a mistake
+// in the config, like a missing var.
+func (r *Runner) passFields(ctx context.Context, name string) (map[string]string, error) {
+	if r.Secrets == nil {
+		return nil, fmt.Errorf("%w: password entry %q cannot be read here", ErrUsage, name)
+	}
+	f, err := r.Secrets.PassFields(ctx, name)
+	if errors.Is(err, secret.ErrPassNotFound) {
+		return nil, fmt.Errorf("%w: template reads .pass.%s, but no such password entry is stored (see autoflow pass list)", ErrUsage, name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("password entry %q: %w", name, err)
+	}
+	return f, nil
 }
 
 func (r *Runner) logf(depth int, format string, a ...any) {
@@ -177,7 +195,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	if err != nil {
 		return Outcome{}, err
 	}
-	data := r.data(params, map[string]tmpl.Reg{})
+	data := r.data(ctx, params, map[string]tmpl.Reg{})
 	data.Secret = map[string][]byte{}
 	data.Steps = initSteps(f.Steps)
 	defer func() {
@@ -213,6 +231,15 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 			return Outcome{Skipped: true, Reason: why}, nil
 		}
 		r.logf(depth, "⏳ not satisfied (%s), running", why)
+	}
+
+	// The logins the templates read are looked up before the first step, so that a missing
+	// one stops the flow here and not between two steps of a login. Not earlier: a flow whose
+	// check passes is skipped without needing the secret store, as it is for its secrets.
+	for _, n := range f.PassRefs() {
+		if _, err := r.passFields(ctx, n); err != nil {
+			return Outcome{}, fmt.Errorf("flow %s: %w", name, err)
+		}
 	}
 
 	if r.DryRun && len(f.OnFail) > 0 {

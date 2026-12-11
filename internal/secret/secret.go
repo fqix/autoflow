@@ -1,4 +1,5 @@
-// Package secret fetches secrets from the keychain, cotp, TOTP, a command or an env var.
+// Package secret fetches secrets from the keychain, cotp, TOTP, the stores behind
+// `autoflow otp` and `autoflow pass`, a command or an env var.
 //
 // Values are returned as []byte; callers Wipe them after use. Error messages never contain secret values.
 package secret
@@ -9,8 +10,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +35,13 @@ type Resolver struct {
 	Getenv  func(string) string
 	Sleep   func(context.Context, time.Duration) error
 	GOOS    string // platform secret store to use; defaults to runtime.GOOS
+	// RunStderr is as in OTPStore; PassFields needs it on Linux. Defaults to ExecStderr.
+	RunStderr func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// Ledger, if set, extends OTP replay protection across processes (see OTPLedger).
 	// A ledger that cannot be read or written is skipped, leaving the in-process guard.
 	Ledger *OTPLedger
-	// OTPKey is the master key of the accounts behind otp sources, or nil (see MasterKey).
+	// OTPKey is the master key of the accounts behind otp sources and of the entries behind
+	// pass sources, or nil (see MasterKey).
 	OTPKey *MasterKey
 
 	// OTP replay protection: each OTP secret is resolved serially and never returns the previous code again.
@@ -43,6 +49,9 @@ type Resolver struct {
 	otpMu   sync.Mutex
 	otpLock map[string]*sync.Mutex
 	lastOTP map[string][32]byte // hashes only, never the codes
+
+	passMu     sync.Mutex
+	passFields map[string]map[string]string // PassFields results, by entry name
 }
 
 // NewResolver uses the real command runner, clock and environment.
@@ -112,6 +121,34 @@ func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// PassFields returns the non-secret fields (user, url) of the password entry called name,
+// for templates ({{.pass.<name>.user}}). It reads no secret and needs no master key, and an
+// entry is looked up once per Resolver. The entry is searched in the keychain of the pass
+// secret that names it, if the config has one, else in the default keychain.
+func (r *Resolver) PassFields(ctx context.Context, name string) (map[string]string, error) {
+	r.passMu.Lock()
+	defer r.passMu.Unlock()
+	if f, ok := r.passFields[name]; ok {
+		return f, nil
+	}
+	keychain := ""
+	for _, n := range slices.Sorted(maps.Keys(r.Secrets)) { // sorted: the same choice on every run
+		if s := r.Secrets[n]; s.Pass != nil && s.Pass.Name == name {
+			keychain = s.Pass.Keychain
+			break
+		}
+	}
+	m, err := PassStore{Run: r.Run, RunStderr: r.RunStderr, GOOS: r.GOOS, Keychain: keychain}.Meta(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if r.passFields == nil {
+		r.passFields = map[string]map[string]string{}
+	}
+	r.passFields[name] = m.Fields()
+	return r.passFields[name], nil
 }
 
 // otpIdentity identifies the OTP account behind a secret, independent of the secret's name.
@@ -208,6 +245,8 @@ func (r *Resolver) fetch(ctx context.Context, s config.Secret, depth int) ([]byt
 		}
 		defer Wipe(k.Secret)
 		return TOTP(k.Secret, r.Now(), k.Period, k.Digits, k.Algorithm)
+	case "pass":
+		return PassStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.Pass.Keychain, Key: r.OTPKey}.Get(ctx, s.Pass.Name)
 	case "command":
 		out, err := r.Run(ctx, nil, "/bin/sh", "-c", s.Command)
 		if err != nil {

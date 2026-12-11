@@ -1,13 +1,10 @@
 package secret
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -26,7 +23,7 @@ var ErrOTPNotFound = errors.New("OTP account not found")
 // else by matching the key id recorded in the store.
 var (
 	// ErrOTPLocked means the store is protected and no master key was given.
-	ErrOTPLocked = errors.New("the OTP accounts are protected by a master key: set " + MasterKeyEnv + " or " + MasterKeyFileEnv)
+	ErrOTPLocked = errors.New("the OTP accounts and passwords are protected by a master key: set " + MasterKeyEnv + " or " + MasterKeyFileEnv)
 	// ErrOTPKeyMismatch means the master key is not the one the store was protected with.
 	ErrOTPKeyMismatch = errors.New("the OTP master key does not match the stored accounts")
 	// ErrOTPUnprotected means a master key was given for accounts that are not encrypted yet.
@@ -58,6 +55,16 @@ type OTPStore struct {
 }
 
 func (s OTPStore) ring() Keyring { return Keyring{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain} }
+
+// items is where the accounts live in the secret store.
+func (s OTPStore) items() items {
+	return items{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, RunStderr: s.RunStderr, service: OTPService}
+}
+
+// pass is the password entries that share this store's master key.
+func (s OTPStore) pass() PassStore {
+	return PassStore(s)
+}
 
 // KeyID returns the id of the master key the store is protected with, or "" for a store
 // that holds plain otpauth:// links.
@@ -149,61 +156,9 @@ func (s OTPStore) put(ctx context.Context, name string, k OTPKey, key *MasterKey
 	return nil
 }
 
-// write stores value as the item of account, with meta next to it (macOS: the item comment,
-// Linux: the "meta" attribute).
+// write stores value as the item of account, with meta next to it (see items).
 func (s OTPStore) write(ctx context.Context, account, label, meta string, value []byte, exists bool, scrub func(string) string) error {
-	r := s.ring()
-	if r.goos() == "linux" {
-		// secret-tool store replaces an item only when every attribute matches, so a changed
-		// "meta" adds a second item. Store first and then remove the stale items, so a failed
-		// store never loses the account that was there.
-		var stale []string
-		if exists {
-			items, err := s.linuxItems(ctx, account)
-			if err != nil {
-				return err
-			}
-			for _, it := range items {
-				if old := it["meta"]; old != "" && old != meta {
-					stale = append(stale, old)
-				}
-			}
-		}
-		_, err := s.Run(ctx, value, "secret-tool", "store", "--label", label,
-			"service", OTPService, "account", account, "meta", meta)
-		if err != nil {
-			return fmt.Errorf("secret-tool store: %s", scrub(err.Error()))
-		}
-		for _, old := range stale {
-			if _, err := s.Run(ctx, nil, "secret-tool", "clear", "service", OTPService, "account", account, "meta", old); err != nil {
-				return fmt.Errorf("saved %q, but removing its previous entry failed: %w", account, err)
-			}
-		}
-		return nil
-	}
-	var cmd bytes.Buffer
-	words := []string{"add-generic-password", "-U", "-s", quoteSec(OTPService), "-a", quoteSec(account),
-		"-l", quoteSec(label), "-j", quoteSec(meta), "-w", quoteSec(string(value))}
-	for _, kc := range r.kc() {
-		words = append(words, quoteSec(kc))
-	}
-	for i, w := range words {
-		if i > 0 {
-			cmd.WriteByte(' ')
-		}
-		cmd.WriteString(w)
-	}
-	cmd.WriteByte('\n')
-	defer Wipe(cmd.Bytes())
-	out, err := s.Run(ctx, cmd.Bytes(), "security", "-i")
-	if err != nil {
-		return fmt.Errorf("keychain write: %s", scrub(err.Error()))
-	}
-	// security -i exits 0 even when a command fails; errors are reported in its output.
-	if msg := strings.TrimSpace(string(out)); strings.Contains(msg, "returned -") || strings.Contains(msg, "security:") {
-		return fmt.Errorf("keychain write failed: %s", scrub(firstLineStr(msg)))
-	}
-	return nil
+	return s.items().write(ctx, account, label, meta, value, exists, scrub)
 }
 
 // setKeyID records id as the store's master key.
@@ -262,32 +217,14 @@ func (s OTPStore) openError(ctx context.Context, name string) error {
 	return fmt.Errorf("OTP account %q cannot be decrypted: its data was changed, or it was encrypted with another key", name)
 }
 
-// exists checks for the account. On macOS this does not read the value; secret-tool has no
-// attribute-only lookup, so on Linux the value is read and wiped immediately.
+// exists checks for the account (see items.exists).
 func (s OTPStore) exists(ctx context.Context, name string) (bool, error) {
-	r := s.ring()
-	if r.goos() == "linux" {
-		v, err := r.Get(ctx, OTPService, name)
-		Wipe(v)
-		if errors.Is(err, ErrNotFound) {
-			return false, nil
-		}
-		return err == nil, err
-	}
-	args := append([]string{"find-generic-password", "-s", OTPService, "-a", name}, r.kc()...)
-	if _, err := s.Run(ctx, nil, "security", args...); err != nil {
-		if isNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("keychain lookup: %w", err)
-	}
-	return true, nil
+	return s.items().exists(ctx, name)
 }
 
 // Delete removes the account.
 func (s OTPStore) Delete(ctx context.Context, name string) error {
-	r := s.ring()
-	if err := r.check(); err != nil {
+	if err := s.ring().check(); err != nil {
 		return err
 	}
 	if err := s.guard(ctx); err != nil {
@@ -300,21 +237,7 @@ func (s OTPStore) Delete(ctx context.Context, name string) error {
 	if !exists {
 		return fmt.Errorf("%w: %s", ErrOTPNotFound, name)
 	}
-	if r.goos() == "linux" {
-		return s.deleteLinux(ctx, name)
-	}
-	args := append([]string{"delete-generic-password", "-s", OTPService, "-a", name}, r.kc()...)
-	if _, err := s.Run(ctx, nil, "security", args...); err != nil {
-		return fmt.Errorf("keychain delete: %w", err)
-	}
-	return nil
-}
-
-func (s OTPStore) deleteLinux(ctx context.Context, name string) error {
-	if _, err := s.Run(ctx, nil, "secret-tool", "clear", "service", OTPService, "account", name); err != nil {
-		return fmt.Errorf("secret-tool clear: %w", err)
-	}
-	return nil
+	return s.items().remove(ctx, name)
 }
 
 // List returns the non-secret metadata of every account, sorted by name.
@@ -330,64 +253,14 @@ func (s OTPStore) List(ctx context.Context) ([]OTPMeta, error) {
 
 // list is List without the master key check.
 func (s OTPStore) list(ctx context.Context) ([]OTPMeta, error) {
-	r := s.ring()
-	if err := r.check(); err != nil {
+	its, err := s.items().list(ctx, ValidOTPName)
+	if err != nil {
 		return nil, err
 	}
 	var res []OTPMeta
-	if r.goos() == "linux" {
-		// secret-tool search prints labels and secrets on stdout and the attribute lines
-		// on stderr. Only stderr is read; stdout goes to /dev/null, so no secret is loaded.
-		runStderr := s.RunStderr
-		if runStderr == nil {
-			runStderr = ExecStderr
-		}
-		out, err := runStderr(ctx, "secret-tool", "search", "--all", "service", OTPService)
-		if err != nil {
-			if exitCode(err) == 1 {
-				return nil, nil // nothing found (older versions exit 1)
-			}
-			return nil, fmt.Errorf("secret-tool search: %w", err)
-		}
-		for _, it := range parseSecretToolAttrs(out) {
-			if it["service"] == OTPService && ValidOTPName(it["account"]) {
-				res = append(res, decodeMeta(it["account"], it["meta"]))
-			}
-		}
-	} else {
-		// dump-keychain prints attributes only, never secret values.
-		out, err := s.Run(ctx, nil, "security", append([]string{"dump-keychain"}, r.kc()...)...)
-		if err != nil {
-			return nil, fmt.Errorf("keychain list: %w", err)
-		}
-		var svce, acct, icmt string
-		flush := func() {
-			if svce == OTPService && ValidOTPName(acct) {
-				res = append(res, decodeMeta(acct, icmt))
-			}
-			svce, acct, icmt = "", "", ""
-		}
-		sc := bufio.NewScanner(bytes.NewReader(out))
-		sc.Buffer(make([]byte, 1<<20), 1<<20)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			switch {
-			case strings.HasPrefix(line, "keychain:"):
-				flush()
-			case strings.HasPrefix(line, `"svce"<blob>=`):
-				svce = blobValue(line)
-			case strings.HasPrefix(line, `"acct"<blob>=`):
-				acct = blobValue(line)
-			case strings.HasPrefix(line, `"icmt"<blob>=`):
-				icmt = blobValue(line)
-			}
-		}
-		flush()
-		if err := sc.Err(); err != nil {
-			return nil, fmt.Errorf("parse dump-keychain output: %w", err)
-		}
+	for _, it := range its {
+		res = append(res, decodeMeta(it.Name, it.Meta))
 	}
-	sort.Slice(res, func(i, j int) bool { return res[i].Name < res[j].Name })
 	return res, nil
 }
 
@@ -430,22 +303,6 @@ func firstLineStr(s string) string {
 		return before
 	}
 	return s
-}
-
-// linuxItems returns the attributes of every item stored for the account.
-func (s OTPStore) linuxItems(ctx context.Context, name string) ([]map[string]string, error) {
-	runStderr := s.RunStderr
-	if runStderr == nil {
-		runStderr = ExecStderr
-	}
-	out, err := runStderr(ctx, "secret-tool", "search", "--all", "service", OTPService, "account", name)
-	if err != nil {
-		if exitCode(err) == 1 {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("secret-tool search: %w", err)
-	}
-	return parseSecretToolAttrs(out), nil
 }
 
 // parseSecretToolAttrs reads the "attribute.KEY = VALUE" lines secret-tool search prints for
