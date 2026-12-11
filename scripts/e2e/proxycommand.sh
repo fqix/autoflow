@@ -70,9 +70,9 @@ Host target target-cm
   UserKnownHostsFile /dev/null
   LogLevel ERROR
 Host target
-  ProxyCommand autoflow proxy jump -c $W/af.yaml --state $W/state/keep.json -p via=bastion -p target=%h:%p
+  ProxyCommand autoflow proxy jump -c $W/af.yaml --state-dir $W/state -p via=bastion -p target=%h:%p
 Host target-cm
-  ProxyCommand autoflow proxy jump -c $W/af.yaml --state $W/state/keep.json -p via=bastion-cm -p target=%h:%p
+  ProxyCommand autoflow proxy jump -c $W/af.yaml --state-dir $W/state -p via=bastion-cm -p target=%h:%p
 C
 cat > "$W/af.yaml" <<C
 version: 1
@@ -112,7 +112,7 @@ check "3 parallel connections (login lock + cross-process OTP ledger)" sh -c "
 check "ControlMaster: the second connection needs no login" sh -c "
 	$S target-cm 'echo cm1' | grep -q cm1 && t0=\$(date +%s) && $S target-cm 'echo cm2' | grep -q cm2 && [ \$(( \$(date +%s) - t0 )) -lt 5 ]"
 check "-v logs on stderr only; stdout stays the clean stream" sh -c "
-	$S -o ProxyCommand='autoflow proxy jump -v -c $W/af.yaml --state $W/state/keep.json -p target=%h:%p' target 'echo v-ok' 2>$W/verr | grep -q v-ok &&
+	$S -o ProxyCommand='autoflow proxy jump -v -c $W/af.yaml --state-dir $W/state -p target=%h:%p' target 'echo v-ok' 2>$W/verr | grep -q v-ok &&
 	grep -q 'answered secret bastion_otp' $W/verr && ! grep -q -e bastion-pw -e $SEED $W/verr"
 check "wrong OTP fails with a reason and no retry" sh -c "
 	BASTION_SEED=GEZDGNBVGY3TQOJQ $S target true 2>$W/errw; rc=\$?
