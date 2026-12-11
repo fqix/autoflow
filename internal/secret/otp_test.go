@@ -37,6 +37,15 @@ func TestParseOTPURI(t *testing.T) {
 	if err != nil || string(back.Secret) != demoSeed || back.Issuer != "Label" || back.Account != "bob" {
 		t.Fatalf("round trip: %+v %v", back, err)
 	}
+	// Control characters in the label or issuer never reach the terminal.
+	k, err = ParseOTPURI("otpauth://totp/Evil%1b%5B2J:al%0Aice?secret=" + demoSeed)
+	if err != nil || k.Issuer != "Evil [2J" || k.Account != "al ice" {
+		t.Fatalf("control characters in the label: %q %q %v", k.Issuer, k.Account, err)
+	}
+	k, err = ParseOTPURI("otpauth://totp/x?issuer=A%0D%0AB&secret=" + demoSeed)
+	if err != nil || k.Issuer != "A  B" {
+		t.Fatalf("control characters in the issuer: %q %v", k.Issuer, err)
+	}
 	for name, bad := range map[string]string{
 		"hotp":     "otpauth://hotp/x?secret=" + demoSeed + "&counter=1",
 		"scheme":   "https://totp/x?secret=" + demoSeed,

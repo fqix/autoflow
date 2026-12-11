@@ -67,7 +67,7 @@ Usage:
                                         then passes the stream through (flow's last step has proxy: true)
   autoflow browser install [--with-deps] | status
                                         download / check the Chromium used by browser steps (web logins)
-  autoflow otp add|list|code|rm|import-cotp
+  autoflow otp add|list|code|rm|import|import-cotp
                                         manage OTP accounts in the OS secret store (replaces cotp)
   autoflow completion bash|zsh|fish     print a shell completion script (flows, parameters, targets, options)
   autoflow version
@@ -168,8 +168,8 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs.StringVar(&o.keychain, "keychain", "", "otp: macOS keychain file (default: login keychain)")
 	fs.BoolVar(&o.yes, "yes", false, "otp rm: confirm the deletion")
 	fs.BoolVar(&o.codes, "codes", false, "otp list: also show each account's current code")
-	fs.StringVar(&o.qr, "qr", "", "otp add: import a QR code from an image path, clipboard or screen")
-	fs.StringVar(&o.issuer, "issuer", "", "otp add: issuer for a bare seed; import-cotp: filter by issuer (glob)")
+	fs.StringVar(&o.qr, "qr", "", "otp add / import: read QR codes from an image path, clipboard or screen")
+	fs.StringVar(&o.issuer, "issuer", "", "otp add: issuer for a bare seed; import / import-cotp: filter by issuer (glob)")
 	fs.StringVar(&o.account, "account", "", "otp add: account name for a bare seed")
 	fs.StringVar(&o.algorithm, "algorithm", "", "otp add: algorithm for a bare seed (SHA1/SHA256/SHA512)")
 	fs.IntVar(&o.digits, "digits", 0, "otp add: digits for a bare seed")

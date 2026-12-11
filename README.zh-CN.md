@@ -174,14 +174,17 @@ autoflow otp list                         # 只显示名字和参数，不显示
 autoflow otp list --codes                 # 同上，另外显示每个账号的当前验证码和剩余有效秒数
 autoflow otp code teleport                # 当前验证码输出到 stdout，剩余秒数输出到 stderr
 autoflow otp rm vpn --yes                 # 删除（不可恢复）
+autoflow otp import --qr screen --dry-run                  # 预览 Google Authenticator 导出二维码里的全部账号
+autoflow otp import --qr ~/Desktop/export.png              # 全部导入，按签发方命名
 autoflow otp import-cotp --dry-run        # 预览把 cotp 里的账号全部迁移过来
 autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的账号
 ```
 
 - `add` 不接受把密钥写在参数里：只从不回显的终端或管道读取，再通过 stdin 写入密钥库（macOS 用 `security -i`，Linux 用 `secret-tool store`），密钥不会出现在命令行参数和 `ps` 里。保存后会显示当前验证码，方便和手机核对。
-- 二维码在 macOS 上用自带的 CoreImage 识别（通过 `osascript` 调用），不用安装任何工具；Linux 上用 `zbarimg` 识别，缺少工具时报错信息会写明要装什么。PNG、JPEG、小尺寸截图都能识别。`clipboard` 和 `screen` 的图片只放在私有临时目录里，识别完立即删除。macOS 上 `screen` 提示没有图片时，给终端开启「屏幕录制」权限。文件名恰好是 `clipboard` 或 `screen` 时写成 `./clipboard`。Google Authenticator 的批量导出二维码（`otpauth-migration://`）暂不支持。
+- 二维码在 macOS 上用自带的 CoreImage 识别（通过 `osascript` 调用），不用安装任何工具；Linux 上用 `zbarimg` 识别，缺少工具时报错信息会写明要装什么。PNG、JPEG、小尺寸截图都能识别。`clipboard` 和 `screen` 的图片只放在私有临时目录里，识别完立即删除。macOS 上 `screen` 提示没有图片时，给终端开启「屏幕录制」权限。文件名恰好是 `clipboard` 或 `screen` 时写成 `./clipboard`。`add --qr` 要求二维码里恰好一个账号：普通的 `otpauth://` 二维码，或只含一个账号的 Google Authenticator 导出二维码（`otpauth-migration://`）。
+- `import --qr` 把图片里的账号全部存下来：Google Authenticator 的导出二维码（应用里：转移账号 → 导出账号）和普通的 `otpauth://` 二维码都可以，一张图里放得下几个就识别几个。账号多时应用会把导出拆成多个二维码，autoflow 会提示读到的是第几个（"export code 1 of 3"），逐个导入即可。账号按签发方命名（`github`）；同一批里签发方重复或名字已被占用时，用「签发方-账号」（`github-alice`）。已经存过的账号（签发方和账号都相同）沿用原来的名字：提示已存在并保持不动，加 `--force` 才覆盖，所以重复导入不会产生重复账号，也不会覆盖别的账号。`--issuer <glob>` 筛选账号，`--dry-run` 预览命名。HOTP 账号和 MD5 算法会跳过并提示。导入后用 `autoflow otp list --codes` 和手机核对。
 - `list` 只读取和密钥放在一起的参数。`list --codes` 还会读取每个账号的密钥来计算验证码（加 `--json` 时多出 `code` 和 `left` 两个字段，`left` 是剩余有效秒数），并把验证码输出到 stdout，只在自己的终端里用；某个账号算不出验证码时显示 `-`，命令以 1 退出。
-- `import-cotp` 用密钥库里的主密码（`--cotp-master`，默认 `cotp-master`）执行 `cotp export --otp-uri --path /dev/stdout`，导出的明文只在内存里，不写文件。同名账号已存在时跳过，加 `--force` 才覆盖。
+- `import-cotp` 用密钥库里的主密码（`--cotp-master`，默认 `cotp-master`）执行 `cotp export --otp-uri --path /dev/stdout`，导出的明文只在内存里，不写文件。命名规则和已有账号的处理与 `import --qr` 相同。
 - 在 flow 里引用：`secrets: {x: {otp: {name: teleport}}}`，同样受下文的 OTP 防重放保护。
 - `--keychain <路径>`（仅 macOS）可以指定钥匙串文件，不用默认钥匙串（测试就是用临时钥匙串这样做的）。
 

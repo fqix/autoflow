@@ -57,7 +57,7 @@ var compSubcommands = map[string][]cand{
 	"secrets":    {{"check", "verify each secret source"}},
 	"service":    {{"print", "print the service definition"}, {"install", "write the service definition"}, {"uninstall", "remove the service definition"}},
 	"launchd":    {{"print", "print the service definition"}, {"install", "write the service definition"}, {"uninstall", "remove the service definition"}},
-	"otp":        {{"add", "add an account"}, {"list", "list accounts"}, {"code", "print the current code"}, {"rm", "delete an account"}, {"import-cotp", "import accounts from cotp"}},
+	"otp":        {{"add", "add an account"}, {"list", "list accounts"}, {"code", "print the current code"}, {"rm", "delete an account"}, {"import", "import every account in QR codes"}, {"import-cotp", "import accounts from cotp"}},
 	"browser":    {{"install", "download the Playwright driver and Chromium"}, {"status", "check that the browser starts"}},
 	"completion": {{"bash", ""}, {"zsh", ""}, {"fish", ""}},
 }

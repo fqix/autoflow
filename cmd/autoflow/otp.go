@@ -29,6 +29,10 @@ const otpUsage = `Usage:
         Without --qr it prompts on the terminal without echo, or reads a pipe:
           pbpaste | autoflow otp add teleport
         For a bare Base32 seed you can add --issuer --account --digits --period --algorithm
+        A Google Authenticator export code (otpauth-migration://) works if it carries one account
+  autoflow otp import --qr <image|clipboard|screen> [--issuer <glob>] [--dry-run] [--force]
+                                    import every account in the QR codes: Google Authenticator
+                                    export codes and plain otpauth:// codes; names come from the issuer
   autoflow otp list [--json]        list accounts (parameters only, never the seed)
         --codes           also show each account's current code and the seconds it stays valid
   autoflow otp code <name>          print the current code on stdout, seconds left on stderr
@@ -114,6 +118,12 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "🧹 deleted OTP account %s\n", args[0])
 		return exitOK
+	case "import":
+		if len(args) != 0 || o.qr == "" {
+			fmt.Fprint(stderr, otpUsage)
+			return exitUsage
+		}
+		return otpImportQR(ctx, store, o, stdout, stderr)
 	case "import-cotp":
 		if len(args) != 0 {
 			fmt.Fprint(stderr, otpUsage)
@@ -211,12 +221,18 @@ func otpAdd(ctx context.Context, store secret.OTPStore, name string, o *opts, st
 		fmt.Fprintln(stderr, "❌ read input:", err)
 		return exitUsage
 	}
-	if bytes.HasPrefix(bytes.ToLower(bytes.TrimSpace(raw)), []byte("otpauth://")) &&
+	migration := secret.IsOTPMigration(raw)
+	if (migration || bytes.HasPrefix(bytes.ToLower(bytes.TrimSpace(raw)), []byte("otpauth://"))) &&
 		(o.issuer != "" || o.account != "" || o.algorithm != "" || o.digits != 0 || o.period != 0) {
 		fmt.Fprintln(stderr, "❌ --issuer / --account / --algorithm / --digits / --period only apply to a bare Base32 seed; an otpauth:// link already carries them")
 		return exitUsage
 	}
-	k, err := secret.ParseOTPInput(raw, secret.OTPKey{Issuer: o.issuer, Account: o.account, Algorithm: o.algorithm, Digits: o.digits, Period: o.period})
+	var k secret.OTPKey
+	if migration {
+		k, err = otpSingleMigration(raw)
+	} else {
+		k, err = secret.ParseOTPInput(raw, secret.OTPKey{Issuer: o.issuer, Account: o.account, Algorithm: o.algorithm, Digits: o.digits, Period: o.period})
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "❌", err)
 		return exitUsage
@@ -278,12 +294,7 @@ func otpImportCotp(ctx context.Context, store secret.OTPStore, o *opts, stdout, 
 		fmt.Fprintln(stderr, "❌ cannot parse the cotp export output (content not shown)")
 		return exitFailed
 	}
-	type item struct {
-		name string
-		key  secret.OTPKey
-	}
-	var items []item
-	used := map[string]int{}
+	var keys []secret.OTPKey
 	for i, u := range doc.Items {
 		k, err := secret.ParseOTPURI(u)
 		doc.Items[i] = ""
@@ -291,38 +302,130 @@ func otpImportCotp(ctx context.Context, store secret.OTPStore, o *opts, stdout, 
 			fmt.Fprintf(stderr, "🟡 skipping account %d: %v\n", i+1, err)
 			continue
 		}
+		keys = append(keys, k)
+	}
+	return otpImportKeys(ctx, store, keys, "cotp accounts", o, stdout, stderr)
+}
+
+// otpSingleMigration returns the account of a Google Authenticator export code that carries
+// exactly one, for `otp add <name>`.
+func otpSingleMigration(raw []byte) (secret.OTPKey, error) {
+	m, err := secret.ParseOTPMigration(raw)
+	if err != nil {
+		return secret.OTPKey{}, err
+	}
+	switch n := len(m.Keys) + len(m.Skipped); {
+	case n != 1:
+		m.Wipe()
+		return secret.OTPKey{}, fmt.Errorf("this Google Authenticator export code carries %d accounts; import them all with `autoflow otp import --qr <image|clipboard|screen>`", n)
+	case len(m.Keys) == 0:
+		return secret.OTPKey{}, errors.New(m.Skipped[0])
+	}
+	return m.Keys[0], nil
+}
+
+// otpImportQR is `otp import --qr`: every account in the QR codes of one image, both plain
+// otpauth:// codes and Google Authenticator export codes.
+func otpImportQR(ctx context.Context, store secret.OTPStore, o *opts, stdout, stderr io.Writer) int {
+	links, err := qr.NewDecoder(secret.ExecRunner).OTPLinks(ctx, o.qr)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌ read input:", err)
+		return exitUsage
+	}
+	var keys []secret.OTPKey
+	broken := false
+	for i, link := range links {
+		if secret.IsOTPMigration(link) {
+			m, err := secret.ParseOTPMigration(link)
+			if err != nil {
+				fmt.Fprintf(stderr, "❌ QR code %d: %v\n", i+1, err)
+				broken = true
+			}
+			for _, line := range m.Skipped {
+				fmt.Fprintln(stderr, "🟡 skipping", line)
+			}
+			if m.BatchSize > 1 && m.BatchIndex >= 0 && m.BatchIndex < m.BatchSize {
+				fmt.Fprintf(stderr, "💡 this is export code %d of %d: import the other codes the same way\n", m.BatchIndex+1, m.BatchSize)
+			}
+			keys = append(keys, m.Keys...)
+		} else if k, err := secret.ParseOTPURI(string(link)); err != nil {
+			fmt.Fprintf(stderr, "❌ QR code %d: %v\n", i+1, err)
+			broken = true
+		} else {
+			keys = append(keys, k)
+		}
+		secret.Wipe(link)
+	}
+	code := otpImportKeys(ctx, store, keys, "accounts in the QR code", o, stdout, stderr)
+	if broken && code == exitOK {
+		return exitFailed
+	}
+	return code
+}
+
+// otpImportKeys names a batch of accounts and stores them; import-cotp and import --qr share
+// it. It owns keys and wipes them. An account that is already stored (same issuer and
+// account) keeps its name, so it is reported as existing unless --force. Any other account is
+// named after its issuer, or after issuer and account when the issuer repeats in the batch or
+// its name is taken, and never replaces a stored account that is not the same one.
+func otpImportKeys(ctx context.Context, store secret.OTPStore, keys []secret.OTPKey, what string, o *opts, stdout, stderr io.Writer) int {
+	defer func() {
+		for _, k := range keys {
+			secret.Wipe(k.Secret)
+		}
+	}()
+	type item struct {
+		name string
+		key  secret.OTPKey
+	}
+	var items []item
+	used := map[string]int{}
+	for _, k := range keys {
 		if o.issuer != "" {
 			if ok, _ := path.Match(strings.ToLower(o.issuer), strings.ToLower(k.Issuer)); !ok {
-				secret.Wipe(k.Secret)
 				continue
 			}
 		}
 		items = append(items, item{key: k})
 		used[slug(k.Issuer)]++
 	}
-	defer func() {
-		for _, it := range items {
-			secret.Wipe(it.key.Secret)
+	if len(items) == 0 {
+		fmt.Fprintln(stdout, "⏩ no matching", what)
+		return exitOK
+	}
+	stored, err := store.List(ctx)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitFailed
+	}
+	id := func(issuer, account string) string { return issuer + "\x00" + account }
+	taken := map[string]bool{}  // names in the store
+	same := map[string]string{} // issuer+account -> the name it is stored under
+	for _, m := range stored {
+		taken[m.Name] = true
+		if m.Issuer != "" || m.Account != "" {
+			if _, dup := same[id(m.Issuer, m.Account)]; !dup {
+				same[id(m.Issuer, m.Account)] = m.Name
+			}
 		}
-	}()
+	}
 	seen := map[string]bool{}
 	for i := range items {
 		k := items[i].key
-		name := slug(k.Issuer)
-		if k.Issuer == "" || used[name] > 1 {
-			name = slug(k.Issuer + "-" + k.Account)
-		}
-		for base, n := name, 2; seen[name]; n++ {
-			name = fmt.Sprintf("%s-%d", base, n)
+		name, known := same[id(k.Issuer, k.Account)]
+		if !known || seen[name] {
+			name = slug(k.Issuer)
+			if k.Issuer == "" || used[name] > 1 || taken[name] {
+				name = slug(k.Issuer + "-" + k.Account)
+			}
+			for base, n := name, 2; seen[name] || taken[name]; n++ {
+				name = fmt.Sprintf("%s-%d", base, n)
+			}
 		}
 		seen[name] = true
 		items[i].name = name
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
-	if len(items) == 0 {
-		fmt.Fprintln(stdout, "⏩ no matching cotp accounts")
-		return exitOK
-	}
 	failed := 0
 	for _, it := range items {
 		desc := fmt.Sprintf("%s <- %s / %s (%s, %d digits, %ds)", it.name, orDash(it.key.Issuer), orDash(it.key.Account), it.key.Algorithm, it.key.Digits, it.key.Period)

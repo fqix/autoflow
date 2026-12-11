@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // OTPKey is a TOTP account: the base32 seed plus the parameters needed to compute codes.
@@ -85,14 +86,9 @@ func ParseOTPURI(s string) (OTPKey, error) {
 	}
 	q := u.Query()
 	k := OTPKey{Secret: []byte(normalizeSeed(q.Get("secret"))), Algorithm: q.Get("algorithm")}
-	label := strings.TrimPrefix(u.Path, "/")
-	if issuer, account, ok := strings.Cut(label, ":"); ok {
-		k.Issuer, k.Account = strings.TrimSpace(issuer), strings.TrimSpace(account)
-	} else {
-		k.Account = strings.TrimSpace(label)
-	}
+	k.Issuer, k.Account = splitLabel(strings.TrimPrefix(u.Path, "/"))
 	if iss := q.Get("issuer"); iss != "" {
-		k.Issuer = iss // the issuer parameter wins over the label prefix
+		k.Issuer = cleanLabel(iss) // the issuer parameter wins over the label prefix
 	}
 	if d := q.Get("digits"); d != "" {
 		if k.Digits, err = strconv.Atoi(d); err != nil {
@@ -105,6 +101,27 @@ func ParseOTPURI(s string) (OTPKey, error) {
 		}
 	}
 	return k.normalize()
+}
+
+// splitLabel splits an account label of the form "Issuer:account"; without a colon the
+// whole label is the account.
+func splitLabel(label string) (issuer, account string) {
+	if issuer, account, ok := strings.Cut(label, ":"); ok {
+		return cleanLabel(issuer), cleanLabel(account)
+	}
+	return "", cleanLabel(label)
+}
+
+// cleanLabel trims s and replaces control characters with spaces. Issuer and account come
+// from QR codes and links and are printed on the terminal, where an escape sequence or a
+// line break could forge output.
+func cleanLabel(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s))
 }
 
 // normalize fills defaults and validates; the seed must decode as base32.

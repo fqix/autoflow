@@ -282,42 +282,47 @@ func splitLines(out []byte) [][]byte {
 	return res
 }
 
-// OTPAuth returns the single otpauth:// payload in source. It reports a clear error when the
-// image has no QR code, holds a Google Authenticator migration code, or has several accounts.
-func (d Decoder) OTPAuth(ctx context.Context, source string) ([]byte, error) {
+// OTPLinks returns every OTP payload in source: otpauth:// links and Google Authenticator
+// export codes (otpauth-migration://, each carrying several accounts). Other QR codes in the
+// image are ignored. Callers should wipe the returned slices.
+func (d Decoder) OTPLinks(ctx context.Context, source string) ([][]byte, error) {
 	payloads, err := d.Payloads(ctx, source)
 	if err != nil {
 		return nil, err
 	}
 	var found [][]byte
-	migration := false
 	for _, p := range payloads {
 		lower := bytes.ToLower(p)
-		switch {
-		case bytes.HasPrefix(lower, []byte("otpauth://")):
+		if bytes.HasPrefix(lower, []byte("otpauth://")) || bytes.HasPrefix(lower, []byte("otpauth-migration://")) {
 			found = append(found, p)
-		case bytes.HasPrefix(lower, []byte("otpauth-migration://")):
-			migration = true
-			wipe(p)
-		default:
+		} else {
 			wipe(p)
 		}
 	}
 	switch {
-	case len(found) == 1:
-		return found[0], nil
-	case len(found) > 1:
-		for _, p := range found {
-			wipe(p)
-		}
-		return nil, fmt.Errorf("the image has %d otpauth QR codes; capture or crop it to just one", len(found))
-	case migration:
-		return nil, errors.New("this is a Google Authenticator bulk export code (otpauth-migration://), which is not supported yet; show each account's own QR code in the app instead")
+	case len(found) > 0:
+		return found, nil
 	case len(payloads) == 0:
 		return nil, errors.New("no QR code found in the image")
 	default:
 		return nil, errors.New("the QR code is not an otpauth:// link")
 	}
+}
+
+// OTPAuth returns the single OTP payload in source (see OTPLinks for the two kinds). It
+// reports a clear error when the image has no QR code or more than one OTP code.
+func (d Decoder) OTPAuth(ctx context.Context, source string) ([]byte, error) {
+	found, err := d.OTPLinks(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	for _, p := range found {
+		wipe(p)
+	}
+	return nil, fmt.Errorf("the image has %d otpauth QR codes; capture or crop it to just one, or import them all with `autoflow otp import --qr`", len(found))
 }
 
 func wipe(b []byte) {

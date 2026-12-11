@@ -97,7 +97,7 @@ func TestComplete(t *testing.T) {
 		{"number option has no candidates", []string{"run", "--parallel", ""}, compWords, ""},
 		{"secrets subcommand", []string{"secrets", ""}, compWords, "check"},
 		{"secret names skip given", []string{"secrets", "check", "pw", ""}, compWords, "tok"},
-		{"otp subcommands", []string{"otp", "i"}, compWords, "import-cotp"},
+		{"otp subcommands", []string{"otp", "i"}, compWords, "import import-cotp"},
 		{"algorithm", []string{"otp", "add", "x", "--algorithm", "SHA2"}, compWords, "SHA256"},
 		{"completion shells", []string{"completion", ""}, compWords, "bash zsh fish"},
 		{"broken config", []string{"run", "-c", "broken", ""}, compWords, ""},

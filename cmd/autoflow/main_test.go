@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -505,6 +508,130 @@ func TestCLIOTPAddFromQRImage(t *testing.T) {
 	code, out, errs := run("otp", "add", "demo", "--qr", img, "--keychain", kc)
 	if code != exitOK || !strings.Contains(out, "saved demo (Demo / alice") || strings.Contains(out+errs, cliSeed) {
 		t.Fatalf("import from QR image: %d\n%s%s", code, out, errs)
+	}
+}
+
+// migrationQR writes a QR image of a Google Authenticator export code. Each account is
+// {raw secret, name, issuer, type}: type 2 is TOTP, 1 is HOTP. batch is {index, size}.
+func migrationQR(t *testing.T, batch [2]uint64, accounts ...[4]string) string {
+	t.Helper()
+	field := func(b []byte, num int, body []byte) []byte {
+		b = binary.AppendUvarint(binary.AppendUvarint(b, uint64(num)<<3|2), uint64(len(body)))
+		return append(b, body...)
+	}
+	var payload []byte
+	for _, a := range accounts {
+		e := field(field(field(nil, 1, []byte(a[0])), 2, []byte(a[1])), 3, []byte(a[2]))
+		payload = field(payload, 1, append(e, 6<<3, a[3][0]-'0'))
+	}
+	payload = append(payload, 2<<3, 1, 3<<3, byte(batch[1]), 4<<3, byte(batch[0]))
+	img := filepath.Join(t.TempDir(), "qr.png")
+	link := "otpauth-migration://offline?data=" + url.QueryEscape(base64.StdEncoding.EncodeToString(payload))
+	if out, err := exec.Command("qrencode", "-o", img, link).CombinedOutput(); err != nil {
+		t.Fatalf("qrencode: %v %s", err, out)
+	}
+	return img
+}
+
+func TestCLIOTPImportQR(t *testing.T) {
+	kc := newTestKeychain(t)
+	if _, err := exec.LookPath("qrencode"); err != nil {
+		t.Skip("qrencode not installed")
+	}
+	// The raw bytes behind cliSeed and GEZDGNBVGY3TQOJQ.
+	const rawA, rawB, seedB = "Hello!\xde\xad\xbe\xef", "1234567890", "GEZDGNBVGY3TQOJQ"
+	noSeed := func(s string) {
+		t.Helper()
+		if strings.Contains(s, cliSeed) || strings.Contains(s, seedB) || strings.Contains(s, "Hello!") || strings.Contains(s, rawB) {
+			t.Fatalf("the seed must not appear in the output:\n%s", s)
+		}
+	}
+	first := migrationQR(t, [2]uint64{0, 2},
+		[4]string{rawA, "Teleport:alice", "Teleport", "2"}, [4]string{rawB, "GitHub:a", "GitHub", "2"},
+		[4]string{rawA, "GitHub:b", "GitHub", "2"}, [4]string{rawB, "Old:counter", "Old", "1"})
+
+	if code, _, errs := run("otp", "import", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "otp import --qr") {
+		t.Fatalf("import without --qr should print the usage: %d %s", code, errs)
+	}
+	code, out, errs := run("otp", "import", "--qr", first, "--keychain", kc, "--dry-run")
+	if code != exitOK || strings.Count(out, "would import") != 3 || !strings.Contains(out, "teleport <- Teleport / alice (SHA1, 6 digits, 30s)") ||
+		!strings.Contains(out, "github-a <- GitHub / a") || !strings.Contains(out, "github-b <- GitHub / b") ||
+		!strings.Contains(errs, "skipping account 4 (Old / counter): only totp is supported") || !strings.Contains(errs, "export code 1 of 2") {
+		t.Fatalf("dry-run: %d\n%s%s", code, out, errs)
+	}
+	noSeed(out + errs)
+	if _, out, _ := run("otp", "list", "--keychain", kc); !strings.Contains(out, "no OTP accounts yet") {
+		t.Fatal("dry-run should write nothing")
+	}
+	code, out, errs = run("otp", "import", "--qr", first, "--keychain", kc)
+	if code != exitOK || strings.Count(out, "✅ imported") != 3 {
+		t.Fatalf("import: %d\n%s%s", code, out, errs)
+	}
+	noSeed(out + errs)
+
+	// The imported seed is the one the code carried: same code as the same seed added as a link.
+	withStdin(t, "otpauth://totp/Ref:r?"+"secret="+cliSeed+"\n")
+	if code, _, errs := run("otp", "add", "ref", "--keychain", kc); code != exitOK {
+		t.Fatalf("add ref: %d %s", code, errs)
+	}
+	var codes []struct{ Name, Code string }
+	_, out, _ = run("otp", "list", "--codes", "--json", "--keychain", kc)
+	if err := json.Unmarshal([]byte(out), &codes); err != nil {
+		t.Fatalf("list --codes --json: %v\n%s", err, out)
+	}
+	byName := map[string]string{}
+	for _, c := range codes {
+		byName[c.Name] = c.Code
+	}
+	if len(byName["teleport"]) != 6 || byName["teleport"] != byName["ref"] || byName["github-b"] != byName["ref"] || byName["github-a"] == byName["ref"] {
+		t.Fatalf("codes: %v", byName)
+	}
+
+	// A later code of the same export: an account that is already stored keeps its name and is
+	// not replaced; another account of a stored issuer gets a longer name instead of that one.
+	second := migrationQR(t, [2]uint64{1, 2},
+		[4]string{rawB, "Teleport:alice", "Teleport", "2"}, [4]string{rawB, "Teleport:bob", "Teleport", "2"})
+	code, out, errs = run("otp", "import", "--qr", second, "--keychain", kc)
+	if code != exitFailed || !strings.Contains(out, "❌ teleport <- Teleport / alice") || !strings.Contains(out, "already exists") ||
+		!strings.Contains(out, "✅ imported teleport-bob <- Teleport / bob") {
+		t.Fatalf("second code: %d\n%s%s", code, out, errs)
+	}
+	code, out, errs = run("otp", "import", "--qr", second, "--keychain", kc, "--force", "--issuer", "tele*")
+	if code != exitOK || !strings.Contains(out, "✅ imported teleport <- Teleport / alice") || !strings.Contains(out, "✅ imported teleport-bob <- Teleport / bob") {
+		t.Fatalf("--force: %d\n%s%s", code, out, errs)
+	}
+	_, out, _ = run("otp", "list", "--json", "--keychain", kc)
+	if n := strings.Count(out, `"name"`); n != 5 {
+		t.Fatalf("want teleport, teleport-bob, github-a, github-b and ref, got %d:\n%s", n, out)
+	}
+
+	// otp add takes an export code with exactly one account, under the name given.
+	solo := migrationQR(t, [2]uint64{0, 1}, [4]string{rawA, "Solo:me", "Solo", "2"})
+	code, out, errs = run("otp", "add", "mine", "--qr", solo, "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "saved mine (Solo / me, SHA1, 6 digits, 30s)") {
+		t.Fatalf("add from a single-account export code: %d\n%s%s", code, out, errs)
+	}
+	noSeed(out + errs)
+	code, _, errs = run("otp", "add", "many", "--qr", first, "--keychain", kc)
+	if code != exitUsage || !strings.Contains(errs, "carries 4 accounts") || !strings.Contains(errs, "otp import --qr") {
+		t.Fatalf("add from a multi-account export code: %d %s", code, errs)
+	}
+	hotp := migrationQR(t, [2]uint64{0, 1}, [4]string{rawA, "Old:counter", "Old", "1"})
+	if code, _, errs := run("otp", "add", "old", "--qr", hotp, "--keychain", kc); code != exitUsage || !strings.Contains(errs, "only totp is supported") {
+		t.Fatalf("add from an HOTP export code: %d %s", code, errs)
+	}
+
+	// Plain otpauth:// codes are imported the same way.
+	plain := filepath.Join(t.TempDir(), "plain.png")
+	if out, err := exec.Command("qrencode", "-o", plain, "otpauth://totp/Demo:alice?"+"secret="+cliSeed+"&issuer=Demo").CombinedOutput(); err != nil {
+		t.Fatalf("qrencode: %v %s", err, out)
+	}
+	code, out, errs = run("otp", "import", "--qr", plain, "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "✅ imported demo <- Demo / alice") {
+		t.Fatalf("plain code: %d\n%s%s", code, out, errs)
+	}
+	if code, out, _ := run("otp", "import", "--qr", plain, "--keychain", kc, "--issuer", "nope"); code != exitOK || !strings.Contains(out, "no matching accounts in the QR code") {
+		t.Fatalf("no match: %d %s", code, out)
 	}
 }
 

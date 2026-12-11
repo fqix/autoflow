@@ -117,19 +117,22 @@ func TestOTPAuthSelection(t *testing.T) {
 	var calls []string
 	mk := func(osa string) Decoder { return Decoder{Run: fakeRunner(osa, true, &calls), GOOS: "darwin"} }
 	ctx := context.Background()
+	const migration = "otpauth-migration://offline?data=abc"
 	cases := map[string]struct {
-		osa, wantErr string
+		osa, want, wantErr string
 	}{
-		"one":       {"https://x\n" + uri("A:a", seed) + "\n", ""},
-		"two":       {uri("A:a", seed) + "\n" + uri("B:b", seed), "2 otpauth QR codes"},
-		"migration": {"otpauth-migration://offline?data=abc", "otpauth-migration"},
-		"none":      {"", "no QR code found"},
-		"noimage":   {"ERR:NO_IMAGE", "clipboard holds no image"},
+		"one":       {"https://x\n" + uri("A:a", seed) + "\n", uri("A:a", seed), ""},
+		"migration": {migration, migration, ""},
+		"two":       {uri("A:a", seed) + "\n" + uri("B:b", seed), "", "2 otpauth QR codes"},
+		"mixed":     {uri("A:a", seed) + "\n" + migration, "", "otp import --qr"},
+		"other":     {"https://x", "", "not an otpauth:// link"},
+		"none":      {"", "", "no QR code found"},
+		"noimage":   {"ERR:NO_IMAGE", "", "clipboard holds no image"},
 	}
 	for name, c := range cases {
 		got, err := mk(c.osa).OTPAuth(ctx, Clipboard)
 		if c.wantErr == "" {
-			if err != nil || string(got) != uri("A:a", seed) {
+			if err != nil || string(got) != c.want {
 				t.Errorf("%s: %q %v", name, got, err)
 			}
 			continue
@@ -140,6 +143,11 @@ func TestOTPAuthSelection(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), seed) {
 			t.Errorf("%s: the error must not contain the seed", name)
 		}
+	}
+	// OTPLinks keeps every OTP code, of both kinds, and drops the rest.
+	links, err := mk("https://x\n"+uri("A:a", seed)+"\n"+migration+"\n"+uri("B:b", seed)).OTPLinks(ctx, Clipboard)
+	if err != nil || len(links) != 3 || string(links[0]) != uri("A:a", seed) || string(links[1]) != migration || string(links[2]) != uri("B:b", seed) {
+		t.Errorf("OTPLinks: %q %v", links, err)
 	}
 }
 
