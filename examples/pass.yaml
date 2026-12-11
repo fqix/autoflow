@@ -1,0 +1,37 @@
+# Passwords kept by autoflow itself: `autoflow pass` stores them encrypted with the OTP master
+# key, next to the OTP account of the same name, and templates read the entry's user name.
+# autoflow 自己保管密码：`autoflow pass` 用 OTP 主密钥加密保存，和同名的 OTP 账号放在一起，
+# 模板可以读取条目里的用户名。
+#
+#   autoflow otp key new | pass insert -m autoflow/otp-key     # once: create the master key / 只需一次：生成主密钥
+#   export AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key)      # for this shell only / 只在当前 shell 里
+#   autoflow otp key migrate                                   # protect the store / 启用保护
+#   autoflow pass add corp-sso --user alice --url https://sso.corp.example.com
+#   autoflow otp add corp-sso --qr screen
+#   autoflow pass list
+#   autoflow run corp-sso-login --dry-run
+#   autoflow pass export --out ~/autoflow-backup.json          # encrypted backup / 密文备份
+version: 1
+
+vars:
+  corp_sso_host: sso.corp.example.com
+
+secrets:
+  corp_sso_pw:  {pass: {name: corp-sso}}
+  corp_sso_otp: {otp: {name: corp-sso}}
+
+flows:
+  corp-sso-login:
+    desc: log in to the corporate SSO CLI with the stored user name, password and OTP / 用保存的用户名、密码和 OTP 登录
+    check:
+      run: [corp-sso, status, "--host={{.vars.corp_sso_host}}"]
+      ok: 'logged in'
+    steps:
+      - interact:
+          # The entry name has a '-', so it is read with index. / 名字里有 '-'，用 index 读取。
+          run: [corp-sso, login, "--host={{.vars.corp_sso_host}}", '--user={{(index .pass "corp-sso").user}}']
+          answers:
+            - {expect: '(?i)password:\s*$', send: corp_sso_pw}
+            - {expect: '(?i)verification code:\s*$', send: corp_sso_otp}
+          success: ['(?i)login successful']
+          fail: ['(?i)invalid (password|code)']

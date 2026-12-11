@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -60,11 +60,7 @@ func runProxy(t *testing.T, cfg string, payload string, args ...string) (int, st
 	}()
 	var out, errb lockedBuf
 	state := filepath.Join(t.TempDir(), "state")
-	o, err := parse("proxy", append(args, "-c", cfg, "--state-dir", state), &errb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code := cmdProxy(o, inR, &out, &errb)
+	code := Main("dev", append(append([]string{"proxy"}, args...), "-c", cfg, "--state-dir", state), inR, &out, &errb)
 	return code, out.String(), errb.String()
 }
 

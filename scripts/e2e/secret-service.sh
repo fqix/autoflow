@@ -98,5 +98,25 @@ check "the environment still comes first" sh -c "AUTOFLOW_OTP_KEY=$KEY autoflow 
 printf %s "$KEY" | secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY
 check "another key from otp_key is refused" sh -c 'autoflow otp code demo -c cfg 2>&1 | grep -q "otp_key (secret master) is another one"'
 
+echo "--- passwords (the store's key is $OTHER by now)"
+P='p@ss "w\ord'
+check "pass add from a pipe" sh -c "printf '%s\n' '$P' | AUTOFLOW_OTP_KEY=$OTHER autoflow pass add demo --user alice 2>&1 | grep -q 'saved the password of demo'"
+check "the stored password is ciphertext" sh -c "secret-tool lookup service autoflow-pass account demo | grep -q '^autoflow-pass-v1:'"
+check "pass show" sh -c "[ \"\$(AUTOFLOW_OTP_KEY=$OTHER autoflow pass show demo)\" = '$P' ]"
+check "pass show without the key: exit 2" sh -c 'autoflow pass show demo >/dev/null 2>e; [ $? = 2 ] && grep -q "protected by a master key" e'
+check "pass list joins the OTP account" sh -c "AUTOFLOW_OTP_KEY=$OTHER autoflow pass list | grep -Eq '^\| demo +\| alice +\| - +\| yes +\| yes +\|'"
+check "pass edit keeps one item" sh -c "AUTOFLOW_OTP_KEY=$OTHER autoflow pass edit demo --user bob >/dev/null && [ \"\$(secret-tool search --all service autoflow-pass account demo 2>&1 >/dev/null | grep -c '^attribute.account = demo')\" = 1 ]"
+cat > cfg/pass.yaml <<'Y'
+secrets:
+  demopw: {pass: {name: demo}}
+flows:
+  who: {steps: [{run: 'echo user={{.pass.demo.user}} > who'}]}
+Y
+check "flow pass source" sh -c "AUTOFLOW_OTP_KEY=$OTHER autoflow secrets check -c cfg demopw | grep -q 'pass, length 11'"
+check "a template reads the user name without the key" sh -c 'rm -f who; autoflow run -c cfg/pass.yaml who >/dev/null 2>&1; grep -qx "user=bob" who'
+check "export stays encrypted" sh -c "AUTOFLOW_OTP_KEY=$OTHER autoflow pass export --out exp.json 2>/dev/null && [ \"\$(stat -c %a exp.json)\" = 600 ] && grep -q 'autoflow-pass-v1:' exp.json && ! grep -q $S exp.json"
+check "rm, then import brings it back" sh -c "AUTOFLOW_OTP_KEY=$OTHER autoflow pass rm demo --yes >/dev/null && AUTOFLOW_OTP_KEY=$OTHER autoflow pass import exp.json | grep -q 'imported password demo' && [ \"\$(AUTOFLOW_OTP_KEY=$OTHER autoflow pass show demo)\" = '$P' ]"
+check "rotate takes the password along" sh -c "AUTOFLOW_OTP_KEY=$OTHER AUTOFLOW_OTP_KEY_NEW=$KEY autoflow otp key rotate | grep -q 're-encrypted password demo' && [ \"\$(AUTOFLOW_OTP_KEY=$KEY autoflow pass show demo)\" = '$P' ]"
+
 echo "📊 secret service: ${ok} passed / ${bad} failed"
 [ $bad = 0 ]

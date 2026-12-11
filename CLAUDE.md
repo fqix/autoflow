@@ -6,12 +6,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 autoflow is a single Go binary (`github.com/fqix/autoflow`, Go 1.27, macOS and Linux only) for
 config-driven terminal automation: it runs commands in a pty and answers prompts from YAML,
-orchestrates multi-step flows, runs them across many targets, acts as an ssh `ProxyCommand`
-and drives web logins through Playwright.
+orchestrates multi-step flows, runs them across many targets, acts as an ssh `ProxyCommand`,
+drives web logins through Playwright and keeps OTP accounts and passwords in the OS secret store.
 
 `README.md` is the user-facing reference for the config schema, commands and exit codes;
 `README.zh-CN.md` is its translation. A behaviour change is not done until both READMEs, the
-`usage` string in `cmd/autoflow/main.go` and, where it helps, a file in `examples/` are updated.
+command's help in `internal/cli` (the `Short` / `Long` / `Example` of its cobra command and the
+descriptions of its options) and, where it helps, a file in `examples/` are updated.
 
 ## Commands
 
@@ -53,18 +54,31 @@ given a keyring password it starts a session bus and gnome-keyring before it exe
 
 ## Architecture
 
-Request path for `autoflow run`: `cmd/autoflow/main.go` `realMain` → `config.Load` (merges a
-file or a directory of YAML) → `config.Lint` → `flow.Runner`. `otp`, `proxy` and `browser` branch off
-before that shared load: `proxy` calls `loadLinted` itself, the others do not read the config
-at all. `completion` and the hidden
-`__complete` (called by the completion scripts) are handled even earlier, before option parsing;
-`__complete` reads the config with `config.Load` only, without lint.
+Request path for `autoflow run`: `cmd/autoflow/main.go` (only `main`, and the `version` that
+release builds inject) → `cli.Main` → the cobra tree (`newRootCmd` in `internal/cli/root.go`) →
+`newRunCmd` → `app.loadConfig` (`config.Load`, which merges a file or a directory of YAML, then
+`config.Lint`) → `flow.Runner`. `otp`, `pass`, `proxy` and `browser` do not use `loadConfig`:
+`proxy` calls `loadLinted` itself, `otp` and `pass` load the config leniently for `otp_key` only
+(`app.otpStore`), `browser` does not read it.
+
+`internal/cli` follows the usual cobra layout: one `new...Cmd(a *app)` constructor per command,
+which declares that command's options, its argument count (`cobra.ExactArgs`, ...) and its help.
+The `app` holds the streams and the one `opts` the options are read into. A handler reports its
+own errors and returns an exit code; `RunE` wraps it with `exit(code)`, an `exitError` that
+`Main` turns back into the process's exit code. Any other error is cobra's (unknown command or
+option, wrong number of arguments): `Main` prints it and exits 2. A command that only holds
+subcommands goes through `group`, so that a mistyped subcommand is an error and not a help
+page with exit code 0 (`TestCommandsHaveHelp` checks this). Shell completion is cobra's
+(`completion <shell>` and the hidden `__complete`); `completion.go` only adds what the config
+knows (flows, `-p` names and values, targets, secret names) as `ValidArgsFunction` /
+`RegisterFlagCompletionFunc` callbacks.
 
 | Package | Role |
 |---|---|
+| `internal/cli` | The command line: the cobra command tree, option parsing, completion callbacks, master key handling (`otpkey.go`) and the `otp` / `pass` / `proxy` / `browser` commands. Tests drive it through `Main`. |
 | `internal/config` | YAML types, loading/merging (`KnownFields` on, so unknown keys fail), and all static validation (`lint.go`, `dag.go`). Executes nothing. |
-| `internal/tmpl` | `text/template` rendering over `Data{Vars, Params, Reg, Steps, Fail}`; a missing key is an error. `Data.Secret` rides along but templates cannot read it. |
-| `internal/secret` | `Resolver` for the secret sources (keychain, cotp, totp, otp, command, env), the platform `Keyring`, `OTPStore` behind `autoflow otp`, and the cross-process `OTPLedger`. |
+| `internal/tmpl` | `text/template` rendering over `Data{Vars, Params, Reg, Steps, Fail, Pass}`; a missing key is an error. `Data.Secret` rides along but templates cannot read it. `Pass` is a lookup, called for the entries a template names (`PassRefs` walks the parse tree). |
+| `internal/secret` | `Resolver` for the secret sources (keychain, cotp, totp, otp, pass, command, env), the platform `Keyring`, `OTPStore` behind `autoflow otp`, `PassStore` behind `autoflow pass` (both on `items`), export / import, and the cross-process `OTPLedger`. |
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
@@ -84,7 +98,7 @@ Things that span several files and are easy to break:
   sentinel in the chain.
 - **Lint is the gate; the runtime assumes a linted config.** Every command that uses
   the config lints it first. The one
-  exception is shell completion (`cmd/autoflow/completion.go`): it only looks up names and has to
+  exception is shell completion (`internal/cli/completion.go`): it only looks up names and has to
   work while the config is being edited, so it must not rely on anything lint guarantees. Adding a config field usually touches:
   the struct in `config/config.go`, `config/lint.go`, the reference collectors in `config/dag.go`
   (`stepTexts`, `StepIDRefs`, `stepRegRefs` — a template-bearing field missing there escapes the
@@ -111,6 +125,15 @@ Things that span several files and are easy to break:
   real key or terminal; it is asked before a flow starts,
   never from inside the resolver, where a prompt would eat a step's timeout. Reading a seed verifies the key by decrypting; any other store operation must call
   `guard`. `internal/secret/masterkey.go` has the format, `otpkeyops.go` migrate / rotate / status.
+- **Passwords are never stored in the clear.** `PassStore` refuses to write into a store that has
+  no master key (`ErrPassNeedsKey`), so a password entry is always ciphertext; OTP accounts may
+  still be plain. The two kinds are sealed in separate domains (`sealDomain` in `masterkey.go`):
+  the same name and key must not let an OTP link open as a password, which would be typed at a
+  prompt. `Migrate`, `Rotate` and `KeyStatus` cover both kinds; a new kind of entry has to be
+  added there too, or a rotation locks it out. The user name and URL of an entry are metadata,
+  stored in the clear: `PassStore.Meta` reads them without the key, which is what
+  `{{.pass.<name>.user}}` and `--dry-run` rely on. `pass export` writes ciphertext unless
+  `--plain`; nothing else may print a password except `pass show` and `pass gen` on stdout.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
   was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
   `config.Lint` still recognise the old commands and the `keep` / `notify` config sections, only
@@ -122,9 +145,9 @@ Things that span several files and are easy to break:
 
 ## Testing conventions
 
-- The test binary doubles as a fake interactive program: `TestMain` in `cmd/autoflow`,
+- The test binary doubles as a fake interactive program: `TestMain` in `internal/cli`,
   `internal/flow` and `internal/term` checks `AUTOFLOW_FAKE` and acts as one instead of running
-  tests. The modes differ per package (`cmd/autoflow` only has `repeat`; see `fake` / `fakeMain`
+  tests. The modes differ per package (`internal/cli` only has `repeat`; see `fake` / `fakeMain`
   in that package's test file). Test configs refer to the binary as `$FAKE` and to a temp dir as `$DIR`.
 - Flow tests write inline YAML and go through `config.Parse` → `config.Lint` → `Runner`
   (`newEnv(t).runner(doc)` in `internal/flow/runner_test.go`), so they also exercise lint.
@@ -139,6 +162,6 @@ Things that span several files and are easy to break:
   `README.zh-CN.md` and the bilingual `examples/README.md`). Progress lines start with a
   single-codepoint status emoji (`⏳ ✅ ❌ 🟡 ⏩ 🔁` and a few others); reuse the existing ones
   with the same meaning, since tests assert on log output.
-- Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`); raw mode is done
+- Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`); raw mode is done
   with termios ioctls from the standard library rather than `golang.org/x/term`.
 - Commit messages follow Conventional Commits (`feat:`, `docs:`, `ci:`, `refactor:`), in English.

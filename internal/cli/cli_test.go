@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bufio"
@@ -69,7 +69,7 @@ func squash(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func run(args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	code := realMain(args, &out, &errb)
+	code := Main("dev", args, os.Stdin, &out, &errb)
 	return code, out.String(), errb.String()
 }
 
@@ -109,6 +109,7 @@ func TestCLIExitCodes(t *testing.T) {
 		{[]string{"run", "bad", "-c", cfg}, exitFailed},
 		{[]string{"run", "ok", "-c", cfg, "-p", "host=zzz"}, exitUsage},
 		{[]string{"run", "nope", "-c", cfg}, exitUsage},
+		{[]string{"run", "ok", "-c", cfg, "-p", "host=a", "-p", "host=a"}, exitUsage},
 		{[]string{"run", "-c", cfg}, exitUsage},
 		{[]string{"secrets", "check", "-c", cfg}, exitOK},
 		{[]string{"lint", "-c", "/nonexistent/x.yaml"}, exitUsage},
@@ -529,8 +530,8 @@ func TestCLIOTPImportQR(t *testing.T) {
 		[4]string{rawA, "Teleport:alice", "Teleport", "2"}, [4]string{rawB, "GitHub:a", "GitHub", "2"},
 		[4]string{rawA, "GitHub:b", "GitHub", "2"}, [4]string{rawB, "Old:counter", "Old", "1"})
 
-	if code, _, errs := run("otp", "import", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "otp import --qr") {
-		t.Fatalf("import without --qr should print the usage: %d %s", code, errs)
+	if code, _, errs := run("otp", "import", "--keychain", kc); code != exitUsage || !strings.Contains(errs, `required flag(s) "qr" not set`) || !strings.Contains(errs, "autoflow otp import --help") {
+		t.Fatalf("import without --qr should name the missing option: %d %s", code, errs)
 	}
 	code, out, errs := run("otp", "import", "--qr", first, "--keychain", kc, "--dry-run")
 	if code != exitOK || strings.Count(out, "would import") != 3 || !strings.Contains(out, "teleport <- Teleport / alice (SHA1, 6 digits, 30s)") ||
@@ -810,7 +811,7 @@ flows:
 		}
 	}
 	// A mistyped action says so without asking, protected or not.
-	if code, _, errs := run("otp", "lst", "--keychain", kc); code != exitUsage || *asked != 0 || !strings.Contains(errs, "unknown action") {
+	if code, _, errs := run("otp", "lst", "--keychain", kc); code != exitUsage || *asked != 0 || !strings.Contains(errs, `unknown command "lst" for "autoflow otp"`) {
 		t.Fatalf("an unknown action: %d asked=%d %q", code, *asked, errs)
 	}
 	// otp key migrate is about the key itself: it asks even though nothing is protected yet,

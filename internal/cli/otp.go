@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -14,149 +14,256 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/fqix/autoflow/internal/qr"
 	"github.com/fqix/autoflow/internal/secret"
 	"github.com/fqix/autoflow/internal/term"
 )
 
-const otpUsage = `Usage:
-  autoflow otp add <name> [--qr <image|clipboard|screen>] [--force]
-                                    import an otpauth:// link or Base32 seed into the OS secret store
-        --qr <image>      decode a QR code image (macOS: built-in CoreImage; Linux: zbarimg)
-        --qr clipboard    decode the image on the clipboard (e.g. a screenshot copied there)
-        --qr screen       select a screen region; the capture stays in a private temp dir
-                          and is deleted right after decoding
-        Without --qr it prompts on the terminal without echo, or reads a pipe:
-          pbpaste | autoflow otp add teleport
-        For a bare Base32 seed you can add --issuer --account --digits --period --algorithm
-        A Google Authenticator export code (otpauth-migration://) works if it carries one account
-  autoflow otp import --qr <image|clipboard|screen> [--issuer <glob>] [--dry-run] [--force]
-                                    import every account in the QR codes: Google Authenticator
-                                    export codes and plain otpauth:// codes; names come from the issuer
-  autoflow otp list [--json]        list accounts (parameters only, never the seed)
-        --codes           also show each account's current code and the seconds it stays valid
-  autoflow otp code <name>          print the current code on stdout, seconds left on stderr
-  autoflow otp rm <name> --yes      delete an account (irreversible)
-  autoflow otp import-cotp [--issuer <glob>] [--dry-run] [--force]
-                                    import from cotp; the plaintext export stays in memory
-  autoflow otp key new              print a new master key (shown once: keep it in a password manager)
-  autoflow otp key migrate [--dry-run]
-                                    encrypt the stored accounts with the master key; from then on every
-                                    otp command and every flow that uses an account needs the key
-  autoflow otp key rotate           re-encrypt with a new key, given in AUTOFLOW_OTP_KEY_NEW(_FILE)
-  autoflow otp key status           whether the accounts are protected and the key at hand is the right one
-  Master key: AUTOFLOW_OTP_KEY=<key>, or AUTOFLOW_OTP_KEY_FILE=<file with mode 0600>; with neither,
-  the secret that the config (-c) names as otp_key, if it names one; else it is asked for on the
-  terminal (hidden, gives up after 1 minute). The key is taken out of the environment of
-  everything autoflow starts.
-  Common: --keychain <path> uses a specific macOS keychain file (default: login keychain)
-Storage: macOS keychain, or the Secret Service (secret-tool) on Linux.
-Use an account in a flow: secrets: {x: {otp: {name: <name>}}}
-`
-
 // otpStdin is the input for otp add; replaceable in tests.
 var otpStdin = os.Stdin
 
-func cmdOTP(o *opts, stdout, stderr io.Writer) int {
-	if len(o.args) == 0 {
-		fmt.Fprint(stderr, otpUsage)
-		return exitUsage
-	}
-	ctx := context.Background()
-	sub, args := o.args[0], o.args[1:]
-	// The otp commands do not need the config, except to learn where the master key is kept.
+const otpLong = `Manage TOTP accounts in the OS secret store: the macOS keychain, or the Secret Service
+(secret-tool) on Linux. Use an account in a flow with  secrets: {x: {otp: {name: <name>}}}.
+
+By default an account is stored as a plain otpauth:// link. A master key (autoflow otp key)
+keeps the store encrypted; it is then needed by every otp command and every flow that uses an
+account: AUTOFLOW_OTP_KEY=<key>, or AUTOFLOW_OTP_KEY_FILE=<file with mode 0600>; with neither,
+the secret that the config (-c) names as otp_key, if it names one; else it is asked for on the
+terminal (hidden, gives up after 1 minute). The key is taken out of the environment of
+everything autoflow starts.`
+
+// How a command wants the master key before it touches the store.
+const (
+	keyAsIs        = iota // whatever was given; the command reports a missing key itself
+	keyIfProtected        // ask for it when the accounts are protected
+	keyAlways             // ask for it even when nothing is protected yet: the command is about the key
+)
+
+// otpStore returns the store behind the otp and pass commands. They do not need the config,
+// except to learn where the master key is kept (otp_key), so it is loaded leniently here.
+func (a *app) otpStore(ctx context.Context, key int) (secret.OTPStore, error) {
+	o := a.o
 	o.otpCfg, o.otpCfgNote = otpConfig(o.config)
-	switch sub {
-	case "add", "list", "ls", "code", "rm", "delete", "import", "import-cotp":
-		// These work on the accounts: ask for the master key now if they are protected and
-		// it was not given. otp key decides that per action.
-		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, false, stderr); err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitUsage
+	if key != keyAsIs {
+		// Asked for now, before anything is read or written.
+		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, key == keyAlways, a.stderr); err != nil {
+			fmt.Fprintln(a.stderr, "❌", err)
+			return secret.OTPStore{}, exit(exitUsage)
 		}
 	}
-	store := secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain, Key: o.otpKey}
-	switch sub {
-	case "add":
-		if len(args) != 1 {
-			fmt.Fprint(stderr, otpUsage)
-			return exitUsage
-		}
-		return otpAdd(ctx, store, args[0], o, stdout, stderr)
-	case "list", "ls":
-		list, err := store.List(ctx)
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return otpErrCode(err)
-		}
-		if o.codes {
-			return otpListCodes(ctx, store, list, o.json, stdout, stderr)
-		}
-		if o.json {
-			enc := json.NewEncoder(stdout)
-			enc.SetIndent("", "  ")
-			if list == nil {
-				list = []secret.OTPMeta{} // print [] rather than null
+	return secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain, Key: o.otpKey}, nil
+}
+
+// keychainFlag declares --keychain for a group of commands.
+func (a *app) keychainFlag(c *cobra.Command) {
+	c.PersistentFlags().StringVar(&a.o.keychain, "keychain", "", "macOS keychain file (default: login keychain)")
+}
+
+func newOTPCmd(a *app) *cobra.Command {
+	c := &cobra.Command{Use: "otp", Short: "manage OTP accounts in the OS secret store", Long: otpLong}
+	group(a, c)
+	a.keychainFlag(c)
+	c.AddCommand(newOTPAddCmd(a), newOTPListCmd(a), newOTPCodeCmd(a), newOTPRmCmd(a), newOTPImportCmd(a), newOTPImportCotpCmd(a), newOTPKeyCmd(a))
+	return c
+}
+
+func (a *app) qrFlag(c *cobra.Command) {
+	c.Flags().StringVar(&a.o.qr, "qr", "", "read QR codes from an image path, the clipboard (clipboard) or a screen region (screen)")
+}
+
+func newOTPAddCmd(a *app) *cobra.Command {
+	o := a.o
+	c := &cobra.Command{
+		Use:   "add <name>",
+		Short: "import an otpauth:// link or Base32 seed",
+		Long: `Import an otpauth:// link or a Base32 seed. Without --qr it is asked for on the terminal
+without echo, or read from a pipe; it is never taken from the command line. A Google
+Authenticator export code (otpauth-migration://) works if it carries one account. After
+saving, the current code is shown, to compare with the authenticator app.
+
+--qr <image> decodes a QR code image (macOS: built-in CoreImage; Linux: zbarimg), --qr clipboard
+the image on the clipboard, --qr screen a screen region; that capture stays in a private temp
+directory and is deleted right after decoding.`,
+		Example: `  autoflow otp add teleport --qr screen
+  pbpaste | autoflow otp add teleport
+  autoflow otp add vpn --issuer VPN --digits 8`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			ctx := context.Background()
+			store, err := a.otpStore(ctx, keyIfProtected)
+			if err != nil {
+				return err
 			}
-			_ = enc.Encode(list)
-			return exitOK
-		}
-		if len(list) == 0 {
-			fmt.Fprintln(stdout, "⏩ no OTP accounts yet (autoflow otp add <name>)")
-			return exitOK
-		}
-		rows := make([][]string, 0, len(list))
-		for _, m := range list {
-			rows = append(rows, []string{m.Name, m.Issuer, m.Account, m.Algorithm, fmt.Sprint(m.Digits), fmt.Sprintf("%ds", m.Period)})
-		}
-		term.WriteTable(stdout, []string{"Name", "Issuer", "Account", "Algorithm", "Digits", "Period"}, rows)
-		return exitOK
-	case "code":
-		if len(args) != 1 {
-			fmt.Fprint(stderr, otpUsage)
-			return exitUsage
-		}
-		code, left, err := store.Code(ctx, args[0], time.Now())
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return otpErrCode(err)
-		}
-		fmt.Fprintln(stdout, code)
-		fmt.Fprintf(stderr, "(%ds left)\n", left)
-		return exitOK
-	case "rm", "delete":
-		if len(args) != 1 {
-			fmt.Fprint(stderr, otpUsage)
-			return exitUsage
-		}
-		if !o.yes {
-			fmt.Fprintf(stderr, "❌ deleting cannot be undone (unless you have another backup); add --yes to delete %s\n", args[0])
-			return exitUsage
-		}
-		if err := store.Delete(ctx, args[0]); err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return otpErrCode(err)
-		}
-		fmt.Fprintf(stdout, "🧹 deleted OTP account %s\n", args[0])
-		return exitOK
-	case "import":
-		if len(args) != 0 || o.qr == "" {
-			fmt.Fprint(stderr, otpUsage)
-			return exitUsage
-		}
-		return otpImportQR(ctx, store, o, stdout, stderr)
-	case "import-cotp":
-		if len(args) != 0 {
-			fmt.Fprint(stderr, otpUsage)
-			return exitUsage
-		}
-		return otpImportCotp(ctx, store, o, stdout, stderr)
-	case "key":
-		return cmdOTPKey(ctx, store, args, o, stdout, stderr)
-	default:
-		fmt.Fprintf(stderr, "❌ unknown action %q\n\n%s", sub, otpUsage)
-		return exitUsage
+			return exit(otpAdd(ctx, store, args[0], o, a.stdout, a.stderr))
+		},
 	}
+	a.qrFlag(c)
+	fs := c.Flags()
+	fs.BoolVar(&o.force, "force", false, "replace an existing account")
+	fs.StringVar(&o.issuer, "issuer", "", "issuer, for a bare seed")
+	fs.StringVar(&o.account, "account", "", "account name, for a bare seed")
+	fs.StringVar(&o.algorithm, "algorithm", "", "algorithm, for a bare seed: SHA1, SHA256 or SHA512")
+	fs.IntVar(&o.digits, "digits", 0, "digits, for a bare seed")
+	fs.IntVar(&o.period, "period", 0, "period in seconds, for a bare seed")
+	_ = c.RegisterFlagCompletionFunc("algorithm", cobra.FixedCompletions([]string{"SHA1", "SHA256", "SHA512"}, cobra.ShellCompDirectiveNoFileComp))
+	noFileCompletion(c, "issuer", "account", "digits", "period")
+	return c
+}
+
+func newOTPListCmd(a *app) *cobra.Command {
+	o := a.o
+	c := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "list accounts (parameters only, never the seed)",
+		Args:    cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			ctx := context.Background()
+			store, err := a.otpStore(ctx, keyIfProtected)
+			if err != nil {
+				return err
+			}
+			return exit(otpList(ctx, store, o, a.stdout, a.stderr))
+		},
+	}
+	c.Flags().BoolVar(&o.json, "json", false, "print JSON")
+	c.Flags().BoolVar(&o.codes, "codes", false, "also show each account's current code and the seconds it stays valid")
+	return c
+}
+
+func otpList(ctx context.Context, store secret.OTPStore, o *opts, stdout, stderr io.Writer) int {
+	list, err := store.List(ctx)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return otpErrCode(err)
+	}
+	if o.codes {
+		return otpListCodes(ctx, store, list, o.json, stdout, stderr)
+	}
+	if o.json {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if list == nil {
+			list = []secret.OTPMeta{} // print [] rather than null
+		}
+		_ = enc.Encode(list)
+		return exitOK
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(stdout, "⏩ no OTP accounts yet (autoflow otp add <name>)")
+		return exitOK
+	}
+	rows := make([][]string, 0, len(list))
+	for _, m := range list {
+		rows = append(rows, []string{m.Name, m.Issuer, m.Account, m.Algorithm, fmt.Sprint(m.Digits), fmt.Sprintf("%ds", m.Period)})
+	}
+	term.WriteTable(stdout, []string{"Name", "Issuer", "Account", "Algorithm", "Digits", "Period"}, rows)
+	return exitOK
+}
+
+func newOTPCodeCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "code <name>",
+		Short: "print the current code on stdout, the seconds left on stderr",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			ctx := context.Background()
+			store, err := a.otpStore(ctx, keyIfProtected)
+			if err != nil {
+				return err
+			}
+			code, left, err := store.Code(ctx, args[0], time.Now())
+			if err != nil {
+				fmt.Fprintln(a.stderr, "❌", err)
+				return exit(otpErrCode(err))
+			}
+			fmt.Fprintln(a.stdout, code)
+			fmt.Fprintf(a.stderr, "(%ds left)\n", left)
+			return nil
+		},
+	}
+}
+
+func newOTPRmCmd(a *app) *cobra.Command {
+	c := &cobra.Command{
+		Use:     "rm <name>",
+		Aliases: []string{"delete"},
+		Short:   "delete an account (irreversible)",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			ctx := context.Background()
+			store, err := a.otpStore(ctx, keyIfProtected)
+			if err != nil {
+				return err
+			}
+			if !a.o.yes {
+				fmt.Fprintf(a.stderr, "❌ deleting cannot be undone (unless you have another backup); add --yes to delete %s\n", args[0])
+				return exit(exitUsage)
+			}
+			if err := store.Delete(ctx, args[0]); err != nil {
+				fmt.Fprintln(a.stderr, "❌", err)
+				return exit(otpErrCode(err))
+			}
+			fmt.Fprintf(a.stdout, "🧹 deleted OTP account %s\n", args[0])
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&a.o.yes, "yes", false, "confirm the deletion")
+	return c
+}
+
+// importFlags declares what the commands that import several accounts share.
+func (a *app) importFlags(c *cobra.Command) {
+	fs := c.Flags()
+	fs.StringVar(&a.o.issuer, "issuer", "", "only accounts whose issuer matches this glob")
+	fs.BoolVar(&a.o.dryRun, "dry-run", false, "show what would be imported")
+	fs.BoolVar(&a.o.force, "force", false, "replace accounts that are stored already")
+	noFileCompletion(c, "issuer")
+}
+
+func newOTPImportCmd(a *app) *cobra.Command {
+	c := &cobra.Command{
+		Use:   "import --qr <image|clipboard|screen>",
+		Short: "import every account in QR codes",
+		Long: `Import every account in the QR codes: Google Authenticator export codes and plain
+otpauth:// codes. Names come from the issuer. An account that is stored already keeps its
+name and is left alone unless --force, so importing twice is safe. HOTP and MD5 are skipped.`,
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			ctx := context.Background()
+			store, err := a.otpStore(ctx, keyIfProtected)
+			if err != nil {
+				return err
+			}
+			return exit(otpImportQR(ctx, store, a.o, a.stdout, a.stderr))
+		},
+	}
+	a.qrFlag(c)
+	_ = c.MarkFlagRequired("qr")
+	a.importFlags(c)
+	return c
+}
+
+func newOTPImportCotpCmd(a *app) *cobra.Command {
+	c := &cobra.Command{
+		Use:   "import-cotp",
+		Short: "import accounts from cotp (its plaintext export stays in memory)",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			ctx := context.Background()
+			store, err := a.otpStore(ctx, keyIfProtected)
+			if err != nil {
+				return err
+			}
+			return exit(otpImportCotp(ctx, store, a.o, a.stdout, a.stderr))
+		},
+	}
+	a.importFlags(c)
+	c.Flags().StringVar(&a.o.cotpMaster, "cotp-master", secret.DefaultCotpMasterService, "secret store service holding the cotp master password")
+	noFileCompletion(c, "cotp-master")
+	return c
 }
 
 // otpListCodes is `otp list --codes`: the list plus every account's current code. Unlike

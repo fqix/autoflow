@@ -53,7 +53,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 | 功能 | macOS | Linux |
 |---|---|---|
 | pty 引擎、编排、批量 | 内置 | 内置 |
-| `keychain` 来源和 `autoflow otp` 的存储 | 登录钥匙串，通过 `security` | Secret Service，通过 `secret-tool`（libsecret-tools；GNOME Keyring、KWallet、KeePassXC 均可） |
+| `keychain` 来源、`autoflow otp` 和 `autoflow pass` 的存储 | 登录钥匙串，通过 `security` | Secret Service，通过 `secret-tool`（libsecret-tools；GNOME Keyring、KWallet、KeePassXC 均可） |
 | `otp add --qr <图片>` | CoreImage，无需安装 | `zbarimg`（zbar-tools） |
 | `otp add --qr clipboard` | 内置 | `wl-paste`（Wayland）或 `xclip`（X11），加 `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`、`gnome-screenshot`、`spectacle` 或 ImageMagick `import`，加 `zbarimg` |
@@ -88,6 +88,7 @@ secrets:                      # 每个 secret 只能有一种来源
   vpn:  {totp: {seed: seed, digits: 6, period: 30, algorithm: sha1}}  # 内置 RFC 6238
   tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
   tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号
+  tpw:  {pass: {name: teleport}}                         # 由 autoflow pass 管理的密码（见「密码」）
 
 otp_key: tok                  # 可选：提供 OTP 主密钥的 secret（见「主密钥」）；不写就什么都不读
 
@@ -136,7 +137,7 @@ flows:
       - run: 'echo {{quote .fail.step}} 失败：{{quote .fail.error}} >> ~/autoflow-failures.log'   # 用 quote 防止 shell 注入
 ```
 
-模板是 Go `text/template`，引用不存在的 key 会报错。可用函数：`env`、`contains`、`hasPrefix`、`hasSuffix`、`trim`、`lower`、`upper`，以及 `quote`（生成 shell 单引号字面量，在字符串形式的命令里拼接参数时使用）。
+模板是 Go `text/template`，引用不存在的 key 会报错。可用数据：`.vars`、`.params`、`.reg`、`.steps`、`.fail`（仅 `on_fail`）和 `.pass`（已保存登录的用户名和网址，见[密码](#密码)）。可用函数：`env`、`contains`、`hasPrefix`、`hasSuffix`、`trim`、`lower`、`upper`，以及 `quote`（生成 shell 单引号字面量，在字符串形式的命令里拼接参数时使用）。
 
 ## 命令与退出码
 
@@ -150,9 +151,12 @@ flows:
 | `autoflow proxy <flow> [-p k=v] [-v]` | 作为 ssh ProxyCommand 运行，见下文 |
 | `autoflow browser install \| status` | 下载 / 检查 `browser` step 使用的 Chromium |
 | `autoflow otp ...` | 管理 TOTP 账号及其主密钥，见下文 |
-| `autoflow completion bash \| zsh \| fish` | 输出 shell 补全脚本 |
+| `autoflow pass ...` | 管理密码；导出 / 导入密码和 TOTP 账号，见下文 |
+| `autoflow completion bash \| zsh \| fish \| powershell` | 输出 shell 补全脚本 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
+
+每个命令和子命令都支持 `--help`，列出它接受的选项；给了命令不用的选项会报错。选项写在子命令之后（`autoflow otp list --json`），可以放在位置参数后面。长选项用两个横线（`--dry-run`）；`-c`、`-p`、`-v` 分别是 `--config`、`--param`、`--verbose` 的短写。
 
 ### Shell 补全
 
@@ -162,7 +166,7 @@ source <(autoflow completion zsh)                                     # zsh：�
 autoflow completion fish > ~/.config/fish/completions/autoflow.fish   # fish：执行一次
 ```
 
-按 Tab 可以补全子命令、选项、flow 名、`-p` 的参数名和取值、`--targets` 以及 secret 名，名字取自当前使用的配置（命令行前面的 `-c <路径>` 会生效）。bash 和 zsh 读不到同一行开头的 `AUTOFLOW_CONFIG=...` 前缀：先 export，或改用 `-c`。
+按 Tab 可以补全子命令、选项、flow 名、`-p` 的参数名和取值、`--targets` 以及 secret 名，名字取自当前使用的配置（命令行前面的 `-c <路径>` 会生效）。同一行里的 `AUTOFLOW_CONFIG=...` 前缀不会被看到：请先 export，或改用 `-c`。补全脚本由 cobra 生成（各 shell 的细节见 `autoflow completion <shell> --help`）；升级后，保存成文件的脚本需要重新生成。
 
 ## OTP 账号管理
 
@@ -224,6 +228,41 @@ secret-tool store --label 'autoflow OTP master key' service autoflow account AUT
 ```
 
 `otp_key` 是为了方便，不是一道防线：这样添加的钥匙串条目不经询问就能读到，任何以你身份运行的进程又都能拿到验证码了，剩下的好处只是种子不再以明文存放。每次都要你确认的来源才能保住保护效果：macOS 上创建条目时加 `-T ""`（之后每次读取都会要求输入钥匙串密码，选「允许」，不要选「始终允许」），Linux 上用 `command` 来源接一个会询问的密码管理器。
+
+## 密码
+
+`autoflow pass` 把密码和 OTP 账号放在同一个密钥库里，用同一把[主密钥](#主密钥)保护。同名的密码和 OTP 账号视为同一个登录。和 OTP 账号不同，密码从不以明文存放：没有启用主密钥的密钥库不接受密码（先 `autoflow otp key new`，再 `autoflow otp key migrate`）。
+
+```bash
+autoflow pass add teleport --user alice --url https://tp.example.com   # 不回显地输入两次；或：pbpaste | autoflow pass add teleport
+autoflow pass gen vpn --length 32 --no-symbols     # 生成随机密码并保存，只显示一次（默认 24 个字符）
+autoflow pass list                                 # 名字、用户名、网址，以及是否存了密码 / OTP 账号
+autoflow pass show teleport                        # 把密码输出到 stdout
+autoflow pass edit teleport --user bob             # 改用户名或网址，密码不变
+autoflow pass rm teleport --yes                    # 删除密码；OTP 账号保留（用 autoflow otp rm 删）
+autoflow pass export --out backup.json             # 把密码和 OTP 账号导出成 JSON，仍是密文（文件权限 0600）
+autoflow pass export teleport --plain              # 导出明文，用于迁到别的工具
+autoflow pass import backup.json --dry-run         # 预览；去掉 --dry-run 才写入，已有的条目保持不动，加 --force 才覆盖
+```
+
+```yaml
+secrets:
+  tp_pw:  {pass: {name: teleport}}
+  tp_otp: {otp:  {name: teleport}}
+flows:
+  teleport:
+    steps:
+      - interact:
+          run: [tsh, login, "--user={{.pass.teleport.user}}"]
+          answers:
+            - {expect: 'Enter password', send: tp_pw}
+            - {expect: 'Enter an OTP code', send: tp_otp}
+```
+
+- 模板用 `{{.pass.<名字>.user}}` 和 `{{.pass.<名字>.url}}` 读取条目的用户名和网址（名字里有 `.` 或 `-` 时写 `{{(index .pass "my-login").user}}`）。名字必须直接写出来，不能是算出来的，这样 flow 用到的条目在第一个 step 之前就会查好；条目或字段不存在是用法错误（退出码 2）。密码不是字段：它只能通过 `send` 离开密钥库。
+- 用户名和网址以明文放在条目旁边，读取不需要主密钥，所以 `--dry-run` 能显示它们。主密钥只保护密码。
+- 密文导出里是密钥库中原样的值：只有同一把主密钥能解开，而且只能用原来的名字。`--plain` 会解密，这个文件要当作密码本身来保管。导入时一律按目标密钥库自己的主密钥重新保存。
+- `autoflow otp key rotate` 会把密码和账号一起重新加密，`otp key status` 会统计密码数量。
 
 ## 编排进阶
 
@@ -382,7 +421,7 @@ autoflow check jms --targets dev --json              # 批量 check，结果 JSO
 - 命中 `fail`、同一提示超过 `max`（默认 1）次、或已经发送过秘密的步骤失败，都**不重试**：重试只会多消耗 OTP，增加锁号风险。
 - 同一个验证码不会发送两次，单次运行内和跨进程都是如此。
 - `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板。
-- 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密。
+- 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密，保存的[密码](#密码)则始终加密。
 
 ## License
 

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/secret"
@@ -175,14 +177,24 @@ func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains 
 	return nil
 }
 
-// otpKeychains returns the keychains of the OTP accounts behind the named secrets.
+// otpKeychains returns the keychains of the OTP accounts and password entries behind the
+// named secrets: the stores whose master key the secrets need.
 func otpKeychains(cfg *config.Config, secrets []string) []string {
 	var res []string
 	seen := map[string]bool{}
+	add := func(kc string) {
+		if !seen[kc] {
+			seen[kc] = true
+			res = append(res, kc)
+		}
+	}
 	for _, n := range secrets {
-		if s := cfg.Secrets[n]; s.OTP != nil && !seen[s.OTP.Keychain] {
-			seen[s.OTP.Keychain] = true
-			res = append(res, s.OTP.Keychain)
+		s := cfg.Secrets[n]
+		if s.OTP != nil {
+			add(s.OTP.Keychain)
+		}
+		if s.Pass != nil {
+			add(s.Pass.Keychain)
 		}
 	}
 	return res
@@ -232,99 +244,148 @@ func loadMasterKey(env, fileEnv string) (*secret.MasterKey, string, error) {
 	return k, source, nil
 }
 
-// cmdOTPKey is `autoflow otp key new|migrate|rotate|status`.
-func cmdOTPKey(ctx context.Context, store secret.OTPStore, args []string, o *opts, stdout, stderr io.Writer) int {
-	if len(args) != 1 {
-		fmt.Fprint(stderr, otpUsage)
-		return exitUsage
+func newOTPKeyCmd(a *app) *cobra.Command {
+	c := &cobra.Command{
+		Use:   "key",
+		Short: "master key: new, migrate, rotate, status",
+		Long: `The master key encrypts the OTP accounts (AES-256-GCM, one derived key per account) and
+every stored password. autoflow never stores it: keep it in a password manager and hand it
+over per command, in AUTOFLOW_OTP_KEY or AUTOFLOW_OTP_KEY_FILE. There is no way back to
+plain storage and no recovery: without the key, every account has to be enrolled again.`,
+		Example: `  autoflow otp key new | pass insert -m autoflow/otp-key
+  AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp key migrate --dry-run
+  AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow otp key rotate`,
 	}
-	switch args[0] {
-	case "new":
-		k, err := secret.NewMasterKey()
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitFailed
-		}
-		text := k.Text()
-		k.Wipe()
-		// The key alone on stdout, so it can be piped straight into a password manager.
-		_, err = fmt.Fprintf(stdout, "%s\n", text)
-		secret.Wipe(text)
-		if err != nil {
-			return exitFailed
-		}
-		fmt.Fprintln(stderr, "📝 this is the only time the key is shown: keep it in a password manager. Without it, the accounts it protects cannot be read.")
-		fmt.Fprintf(stderr, "👉 then encrypt the stored accounts with it: %s=<key> autoflow otp key migrate\n", secret.MasterKeyEnv)
-		return exitOK
-	case "status":
-		return otpKeyStatus(ctx, store, o, stdout, stderr)
-	case "migrate":
-		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, true, stderr); err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitUsage
-		}
-		store.Key = o.otpKey
-		changes, err := store.Migrate(ctx, o.dryRun)
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return otpErrCode(err)
-		}
-		if printOTPChanges(changes, stdout) > 0 {
-			fmt.Fprintln(stderr, "❌ some accounts are not encrypted; fix them and run `autoflow otp key migrate` again")
-			return exitFailed
-		}
-		if o.dryRun {
-			fmt.Fprintln(stdout, "(dry-run: nothing was written)")
-			return exitOK
-		}
-		fmt.Fprintf(stdout, "✅ the OTP accounts are protected by master key %s: every otp command and every flow that uses an account now needs it\n", store.Key.ID())
-		return exitOK
-	case "rotate":
-		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, true, stderr); err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitUsage
-		}
-		store.Key = o.otpKey
-		if o.otpKey != nil && o.otpKeyNew == nil {
-			var err error
-			if o.otpKeyNew, err = readNewTypedKey("New OTP master key"); err != nil {
-				fmt.Fprintln(stderr, "❌", err)
-				return exitUsage
-			}
-		}
-		changes, err := store.Rotate(ctx, o.otpKeyNew)
-		failed := printOTPChanges(changes, stdout)
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return otpErrCode(err)
-		}
-		if failed > 0 {
-			fmt.Fprintln(stderr, "❌ some accounts were not re-encrypted, so the current key stays in use; fix them and run `autoflow otp key rotate` again")
-			return exitFailed
-		}
-		fmt.Fprintf(stdout, "✅ the OTP accounts now use master key %s: set it as %s from now on\n", o.otpKeyNew.ID(), secret.MasterKeyEnv)
-		return exitOK
-	default:
-		fmt.Fprintf(stderr, "❌ unknown action %q\n\n%s", "key "+args[0], otpUsage)
-		return exitUsage
+	group(a, c)
+	migrate := &cobra.Command{
+		Use:   "migrate",
+		Short: "encrypt the stored accounts with the master key",
+		Long: `Encrypt the stored accounts with the master key and record the key's id. From then on
+every otp and pass command and every flow that uses an account or a stored password needs
+the key. It can be repeated: what is encrypted already is only checked.`,
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error { return exit(otpKeyMigrate(a)) },
 	}
+	migrate.Flags().BoolVar(&a.o.dryRun, "dry-run", false, "show which accounts would be encrypted")
+	c.AddCommand(
+		&cobra.Command{
+			Use:   "new",
+			Short: "print a new master key (shown once: keep it in a password manager)",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return exit(otpKeyNew(a.stdout, a.stderr)) },
+		},
+		migrate,
+		&cobra.Command{
+			Use:   "rotate",
+			Short: "re-encrypt with a new key, given in AUTOFLOW_OTP_KEY_NEW or AUTOFLOW_OTP_KEY_NEW_FILE",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return exit(otpKeyRotate(a)) },
+		},
+		&cobra.Command{
+			Use:   "status",
+			Short: "whether the accounts are protected and the key at hand is the right one",
+			Args:  cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				ctx := context.Background()
+				store, err := a.otpStore(ctx, keyAsIs)
+				if err != nil {
+					return err
+				}
+				return exit(otpKeyStatus(ctx, store, a.o, a.stdout, a.stderr))
+			},
+		},
+	)
+	return c
 }
 
-// printOTPChanges prints one line per account and returns how many failed.
+func otpKeyNew(stdout, stderr io.Writer) int {
+	k, err := secret.NewMasterKey()
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitFailed
+	}
+	text := k.Text()
+	k.Wipe()
+	// The key alone on stdout, so it can be piped straight into a password manager.
+	_, err = fmt.Fprintf(stdout, "%s\n", text)
+	secret.Wipe(text)
+	if err != nil {
+		return exitFailed
+	}
+	fmt.Fprintln(stderr, "📝 this is the only time the key is shown: keep it in a password manager. Without it, the accounts it protects cannot be read.")
+	fmt.Fprintf(stderr, "👉 then encrypt the stored accounts with it: %s=<key> autoflow otp key migrate\n", secret.MasterKeyEnv)
+	return exitOK
+}
+
+func otpKeyMigrate(a *app) int {
+	ctx, o, stdout, stderr := context.Background(), a.o, a.stdout, a.stderr
+	store, err := a.otpStore(ctx, keyAlways)
+	if err != nil {
+		return exitUsage
+	}
+	changes, err := store.Migrate(ctx, o.dryRun)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return otpErrCode(err)
+	}
+	if printOTPChanges(changes, stdout) > 0 {
+		fmt.Fprintln(stderr, "❌ some accounts are not encrypted; fix them and run `autoflow otp key migrate` again")
+		return exitFailed
+	}
+	if o.dryRun {
+		fmt.Fprintln(stdout, "(dry-run: nothing was written)")
+		return exitOK
+	}
+	fmt.Fprintf(stdout, "✅ the OTP accounts are protected by master key %s: every otp and pass command and every flow that uses an account or a stored password now needs it\n", store.Key.ID())
+	return exitOK
+}
+
+func otpKeyRotate(a *app) int {
+	ctx, o, stdout, stderr := context.Background(), a.o, a.stdout, a.stderr
+	store, err := a.otpStore(ctx, keyAlways)
+	if err != nil {
+		return exitUsage
+	}
+	if o.otpKey != nil && o.otpKeyNew == nil {
+		var err error
+		if o.otpKeyNew, err = readNewTypedKey("New OTP master key"); err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return exitUsage
+		}
+	}
+	changes, err := store.Rotate(ctx, o.otpKeyNew)
+	failed := printOTPChanges(changes, stdout)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return otpErrCode(err)
+	}
+	if failed > 0 {
+		fmt.Fprintln(stderr, "❌ some entries were not re-encrypted, so the current key stays in use; fix them and run `autoflow otp key rotate` again")
+		return exitFailed
+	}
+	fmt.Fprintf(stdout, "✅ the OTP accounts and passwords now use master key %s: set it as %s from now on\n", o.otpKeyNew.ID(), secret.MasterKeyEnv)
+	return exitOK
+}
+
+// printOTPChanges prints one line per account and password entry and returns how many failed.
 func printOTPChanges(changes []secret.OTPChange, stdout io.Writer) int {
 	failed := 0
 	for _, c := range changes {
+		name := c.Name
+		if c.Kind == secret.KindPassword {
+			name = "password " + c.Name
+		}
 		switch c.Action {
 		case secret.OTPEncrypted:
-			fmt.Fprintln(stdout, "✅ encrypted", c.Name)
+			fmt.Fprintln(stdout, "✅ encrypted", name)
 		case secret.OTPRotated:
-			fmt.Fprintln(stdout, "✅ re-encrypted", c.Name)
+			fmt.Fprintln(stdout, "✅ re-encrypted", name)
 		case secret.OTPUnchanged:
-			fmt.Fprintf(stdout, "⏩ %s is already encrypted with this key\n", c.Name)
+			fmt.Fprintf(stdout, "⏩ %s is already encrypted with this key\n", name)
 		case secret.OTPPlanned:
-			fmt.Fprintln(stdout, "📝 would encrypt", c.Name)
+			fmt.Fprintln(stdout, "📝 would encrypt", name)
 		default:
-			fmt.Fprintf(stdout, "❌ %s: %v\n", c.Name, c.Err)
+			fmt.Fprintf(stdout, "❌ %s: %v\n", name, c.Err)
 			failed++
 		}
 	}
@@ -374,6 +435,9 @@ func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, s
 		fmt.Fprintf(stdout, "✅ %s provides that key\n", o.otpKeySrc)
 	}
 	fmt.Fprintf(stdout, "📊 %d account(s) encrypted, %d not encrypted\n", len(st.Sealed), len(st.Plain))
+	if len(st.Passwords) > 0 {
+		fmt.Fprintf(stdout, "📊 %d password(s), always encrypted\n", len(st.Passwords))
+	}
 	if st.StoreKeyID != "" && len(st.Plain) > 0 {
 		fmt.Fprintf(stdout, "🟡 not encrypted: %s (run `autoflow otp key migrate`)\n", strings.Join(st.Plain, ", "))
 		ok = false

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/flow"
@@ -24,6 +26,29 @@ const (
 	proxyLogMax   = 64 << 10
 )
 
+func newProxyCmd(a *app) *cobra.Command {
+	c := &cobra.Command{
+		Use:   "proxy <flow>",
+		Short: "run as an ssh ProxyCommand",
+		Long: `Run a flow whose last step is a proxy step, as an ssh ProxyCommand: the flow answers the
+jump host's prompts, then the stream is passed through. stdin and stdout are the ssh stream;
+logs go to stderr, and without -v only when the run fails.`,
+		Example: `  Host *.corp
+    ProxyCommand autoflow proxy bastion -p target=%h:%p`,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeFlows(flowsToProxy),
+		RunE: func(_ *cobra.Command, args []string) error {
+			return exit(cmdProxy(a.o, args[0], a.stdin, a.stdout, a.stderr))
+		},
+	}
+	o, fs := a.o, c.Flags()
+	a.paramFlagVar(c)
+	fs.BoolVarP(&o.verbose, "verbose", "v", false, "print progress on stderr as it happens")
+	fs.BoolVar(&o.dryRun, "dry-run", false, "show the plan only")
+	a.stateDirFlag(c)
+	return c
+}
+
 // cmdProxy runs a flow whose last step is a proxy step, as an ssh ProxyCommand:
 //
 //	Host *.corp
@@ -32,12 +57,7 @@ const (
 // stdin / stdout are the ssh stream and go only to the proxy step; everything else (logs,
 // output of earlier steps, the program's stderr) goes to stderr. Without -v the logs are
 // held back and printed only if the run fails, so ssh / scp / rsync stay quiet.
-func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
-	if len(o.args) != 1 || o.targets != "" {
-		fmt.Fprintln(stderr, "❌ usage: autoflow proxy <flow> [-p k=v ...] [-v] (as ssh ProxyCommand)")
-		return exitUsage
-	}
-	name := o.args[0]
+func cmdProxy(o *opts, name string, stdin *os.File, stdout, stderr io.Writer) int {
 	cfg, err := loadLinted(o.config)
 	if err != nil {
 		fmt.Fprintln(stderr, "❌", err)
