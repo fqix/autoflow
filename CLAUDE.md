@@ -93,6 +93,14 @@ Things that span several files and are easy to break:
   targets log in once; OTP secrets are resolved one at a time per account identity and never
   return the same code twice, in-process and across processes via `otp-ledger.json`; `proxy`
   takes a per-flow file lock until the stream is up.
+- **A protected OTP store needs the master key on every path.** The key comes from
+  `AUTOFLOW_OTP_KEY` / `AUTOFLOW_OTP_KEY_FILE`, read once in `realMain` (`opts.loadMasterKeys`),
+  which also removes the variable from the environment so that no child inherits it. It travels
+  as `OTPStore.Key` and `Resolver.OTPKey`: code that builds either must pass it on (`newResolver`
+  does). A command that will need the key calls `opts.needMasterKey` first, which asks on
+  `/dev/tty` (one minute) when the environment gave none; it is asked before a flow starts,
+  never from inside the resolver, where a prompt would eat a step's timeout. Reading a seed verifies the key by decrypting; any other store operation must call
+  `guard`. `internal/secret/masterkey.go` has the format, `otpkeyops.go` migrate / rotate / status.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
   was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
   `config.Lint` still recognise the old commands and the `keep` / `notify` config sections, only

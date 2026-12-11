@@ -39,6 +39,15 @@ const otpUsage = `Usage:
   autoflow otp rm <name> --yes      delete an account (irreversible)
   autoflow otp import-cotp [--issuer <glob>] [--dry-run] [--force]
                                     import from cotp; the plaintext export stays in memory
+  autoflow otp key new              print a new master key (shown once: keep it in a password manager)
+  autoflow otp key migrate [--dry-run]
+                                    encrypt the stored accounts with the master key; from then on every
+                                    otp command and every flow that uses an account needs the key
+  autoflow otp key rotate           re-encrypt with a new key, given in AUTOFLOW_OTP_KEY_NEW(_FILE)
+  autoflow otp key status           whether the accounts are protected and the key at hand is the right one
+  Master key: AUTOFLOW_OTP_KEY=<key>, or AUTOFLOW_OTP_KEY_FILE=<file with mode 0600>; with neither,
+  it is asked for on the terminal (hidden, gives up after 1 minute). The key is taken out of the
+  environment of everything autoflow starts.
   Common: --keychain <path> uses a specific macOS keychain file (default: login keychain)
 Storage: macOS keychain, or the Secret Service (secret-tool) on Linux.
 Use an account in a flow: secrets: {x: {otp: {name: <name>}}}
@@ -53,8 +62,17 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	ctx := context.Background()
-	store := secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain}
 	sub, args := o.args[0], o.args[1:]
+	switch sub {
+	case "add", "list", "ls", "code", "rm", "delete", "import", "import-cotp":
+		// These work on the accounts: ask for the master key now if they are protected and
+		// it was not given. otp key decides that per action.
+		if err := o.needMasterKey(ctx, []string{o.keychain}, false); err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return exitUsage
+		}
+	}
+	store := secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain, Key: o.otpKey}
 	switch sub {
 	case "add":
 		if len(args) != 1 {
@@ -66,7 +84,7 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 		list, err := store.List(ctx)
 		if err != nil {
 			fmt.Fprintln(stderr, "❌", err)
-			return exitFailed
+			return otpErrCode(err)
 		}
 		if o.codes {
 			return otpListCodes(ctx, store, list, o.json, stdout, stderr)
@@ -130,6 +148,8 @@ func cmdOTP(o *opts, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		return otpImportCotp(ctx, store, o, stdout, stderr)
+	case "key":
+		return cmdOTPKey(ctx, store, args, o, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "❌ unknown action %q\n\n%s", sub, otpUsage)
 		return exitUsage
@@ -164,6 +184,12 @@ func otpListCodes(ctx context.Context, store secret.OTPStore, list []secret.OTPM
 		e := entry{OTPMeta: m}
 		err := errs[i]
 		if err == nil {
+			// The listed parameters are kept in the clear next to each value; the ones read
+			// with the seed are authoritative (and, with a master key, authenticated).
+			if got := keys[i].Meta(); got.Issuer != m.Issuer || got.Account != m.Account || got.Algorithm != m.Algorithm || got.Digits != m.Digits || got.Period != m.Period {
+				fmt.Fprintf(stderr, "🟡 %s: the parameters stored next to the account differ from the account itself; showing the account's\n", m.Name)
+				e.Issuer, e.Account, e.Algorithm, e.Digits, e.Period = got.Issuer, got.Account, got.Algorithm, got.Digits, got.Period
+			}
 			e.Code, e.Left, err = keys[i].CodeAt(now)
 		}
 		if err != nil {
@@ -197,8 +223,9 @@ func otpListCodes(ctx context.Context, store secret.OTPStore, list []secret.OTPM
 	return exitOK
 }
 
+// otpErrCode maps a missing account and a missing or wrong master key to a usage error.
 func otpErrCode(err error) int {
-	if errors.Is(err, secret.ErrOTPNotFound) {
+	if errors.Is(err, secret.ErrOTPNotFound) || otpKeyErr(err) {
 		return exitUsage
 	}
 	return exitFailed
@@ -240,7 +267,7 @@ func otpAdd(ctx context.Context, store secret.OTPStore, name string, o *opts, st
 	defer secret.Wipe(k.Secret)
 	if err := store.Add(ctx, name, k, o.force); err != nil {
 		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
+		return otpErrCode(err)
 	}
 	code, left, err := store.Code(ctx, name, time.Now())
 	if err != nil {
@@ -396,7 +423,7 @@ func otpImportKeys(ctx context.Context, store secret.OTPStore, keys []secret.OTP
 	stored, err := store.List(ctx)
 	if err != nil {
 		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
+		return otpErrCode(err)
 	}
 	id := func(issuer, account string) string { return issuer + "\x00" + account }
 	taken := map[string]bool{}  // names in the store

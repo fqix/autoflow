@@ -595,6 +595,70 @@ func (c *Config) handoffCount(name string, seen map[string]bool) int {
 	return n
 }
 
+// FlowSecrets returns the names of the secrets the flow can send, in the flow itself and in
+// every flow it ensures, together with the secrets those are built from (see ExpandSecrets).
+func (c *Config) FlowSecrets(name string) []string {
+	var names []string
+	c.flowSecrets(name, map[string]bool{}, &names)
+	return c.ExpandSecrets(names)
+}
+
+func (c *Config) flowSecrets(name string, seen map[string]bool, names *[]string) {
+	f, ok := c.Flows[name]
+	if !ok || seen[name] {
+		return
+	}
+	seen[name] = true
+	for _, s := range append(append([]Step{}, f.Steps...), f.OnFail...) {
+		if s.Interact != nil {
+			for _, a := range s.Interact.Answers {
+				if a.Send != "" {
+					*names = append(*names, a.Send)
+				}
+			}
+		}
+		if s.Browser != nil {
+			for _, a := range s.Browser.Actions {
+				if a.Fill != nil && a.Fill.Send != "" {
+					*names = append(*names, a.Fill.Send)
+				}
+			}
+		}
+		if s.Ensure != nil {
+			c.flowSecrets(s.Ensure.Flow, seen, names)
+		}
+	}
+}
+
+// ExpandSecrets returns names plus the secrets they are computed from (a totp source's
+// seed, a cotp source's master password), each once and sorted.
+func (c *Config) ExpandSecrets(names []string) []string {
+	seen := map[string]bool{}
+	var add func(string)
+	add = func(n string) {
+		if n == "" || seen[n] {
+			return
+		}
+		seen[n] = true
+		s := c.Secrets[n]
+		if s.TOTP != nil {
+			add(s.TOTP.Seed)
+		}
+		if s.Cotp != nil {
+			add(s.Cotp.Master)
+		}
+	}
+	for _, n := range names {
+		add(n)
+	}
+	out := make([]string, 0, len(seen))
+	for n := range seen {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // FlowNames returns the flow names, sorted.
 func (c *Config) FlowNames() []string {
 	names := make([]string, 0, len(c.Flows))

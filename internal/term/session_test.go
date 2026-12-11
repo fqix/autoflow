@@ -85,6 +85,10 @@ func fakeMain(mode string) int {
 		_, err := ReadSecretLine(os.Stdin, os.Stderr, "SECRET-PROMPT:")
 		fmt.Println("read returned", err)
 		return 0
+	case "readsecret-timeout":
+		_, err := ReadSecretLineTimeout(os.Stdin, os.Stderr, "SECRET-PROMPT:", 400*time.Millisecond)
+		fmt.Println("read returned", err)
+		return 0
 	case "exit3":
 		fmt.Println("bye")
 		return 3
@@ -477,6 +481,51 @@ func TestReadSecretLineRestoresEchoOnInterrupt(t *testing.T) {
 	}
 	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO == 0 {
 		t.Fatal("terminal echo was not restored after Ctrl-C")
+	}
+}
+
+func TestReadSecretLineTimeout(t *testing.T) {
+	// Not a terminal: a line that arrives in time is returned, silence times out.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	go func() { _, _ = w.WriteString("typed\n") }()
+	if got, err := ReadSecretLineTimeout(r, io.Discard, "", 5*time.Second); err != nil || string(got) != "typed" {
+		t.Fatalf("a line in time: %q %v", got, err)
+	}
+	start := time.Now()
+	if _, err := ReadSecretLineTimeout(r, io.Discard, "", 100*time.Millisecond); !errors.Is(err, ErrPromptTimeout) || time.Since(start) > 3*time.Second {
+		t.Fatalf("silence: %v after %s", err, time.Since(start))
+	}
+
+	// A terminal: echo is off while waiting and back on after giving up.
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ptmx.Close(); _ = tty.Close() }()
+	argv, env := fakeArgv(t, "readsecret-timeout")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout = tty, tty
+	var stderr, out safeBuf
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(&out, ptmx) }()
+	waitFor(t, &stderr, "SECRET-PROMPT:")
+	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO != 0 {
+		t.Fatal("echo should be off while waiting")
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the program should go on after the timeout: %v", err)
+	}
+	waitFor(t, &out, "read returned no input")
+	if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO == 0 {
+		t.Fatal("terminal echo was not restored after the timeout")
 	}
 }
 

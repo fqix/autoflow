@@ -32,6 +32,9 @@ type OTPMeta struct {
 	Algorithm string `json:"algorithm"`
 	Digits    int    `json:"digits"`
 	Period    int    `json:"period"`
+	// Sealed says the stored value is encrypted with the master key. Like the rest of the
+	// metadata it is kept in the clear next to the value, for listing only.
+	Sealed bool `json:"sealed,omitempty"`
 }
 
 func (m OTPMeta) encode() string {
@@ -41,6 +44,9 @@ func (m OTPMeta) encode() string {
 	v.Set("algorithm", m.Algorithm)
 	v.Set("digits", strconv.Itoa(m.Digits))
 	v.Set("period", strconv.Itoa(m.Period))
+	if m.Sealed {
+		v.Set("sealed", "1")
+	}
 	return v.Encode()
 }
 
@@ -53,6 +59,7 @@ func decodeMeta(name, s string) OTPMeta {
 	m.Issuer, m.Account, m.Algorithm = v.Get("issuer"), v.Get("account"), v.Get("algorithm")
 	m.Digits, _ = strconv.Atoi(v.Get("digits"))
 	m.Period, _ = strconv.Atoi(v.Get("period"))
+	m.Sealed = v.Get("sealed") == "1"
 	return m
 }
 

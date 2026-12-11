@@ -64,7 +64,7 @@ Usage:
                                         then passes the stream through (flow's last step has proxy: true)
   autoflow browser install [--with-deps] | status
                                         download / check the Chromium used by browser steps (web logins)
-  autoflow otp add|list|code|rm|import|import-cotp
+  autoflow otp add|list|code|rm|import|import-cotp|key
                                         manage OTP accounts in the OS secret store (replaces cotp)
   autoflow completion bash|zsh|fish     print a shell completion script (flows, parameters, targets, options)
   autoflow version
@@ -75,6 +75,11 @@ Batch (run and check):
   --parallel <N>         concurrency, default 4
   --fail-fast            start no new targets after a failure (running ones finish)
   --json                 print results as JSON on stdout (command output goes only into the results)
+
+OTP master key (optional; see autoflow otp):
+  AUTOFLOW_OTP_KEY=<key> or AUTOFLOW_OTP_KEY_FILE=<file>   needed by every otp command and every flow that
+                                                           uses an OTP account, once the accounts are encrypted;
+                                                           without them it is asked for on the terminal (1 minute)
 
 Common options:
   -c <path>           config file or directory (default $AUTOFLOW_CONFIG, else ~/.config/autoflow)
@@ -116,6 +121,9 @@ type opts struct {
 	failFast    bool
 	json        bool
 	stateDir    string
+	otpKey      *secret.MasterKey // from AUTOFLOW_OTP_KEY / AUTOFLOW_OTP_KEY_FILE
+	otpKeySrc   string            // the variable otpKey came from
+	otpKeyNew   *secret.MasterKey // from AUTOFLOW_OTP_KEY_NEW(_FILE), for otp key rotate
 	keychain    string
 	yes         bool
 	codes       bool
@@ -203,6 +211,12 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitUsage
 	}
+	// The OTP master key is taken out of the environment before anything else can run, so
+	// that no command autoflow starts inherits it.
+	if err := o.loadMasterKeys(); err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitUsage
+	}
 	// These subcommands do not need the config, or load it themselves.
 	switch cmd {
 	case "otp":
@@ -236,15 +250,35 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	case "list":
 		return cmdList(cfg, stdout)
 	case "secrets":
-		return cmdSecrets(ctx, cfg, o.args, stdout, stderr)
+		if len(o.args) > 0 && o.args[0] == "check" {
+			names := o.args[1:]
+			if len(names) == 0 {
+				for n := range cfg.Secrets {
+					names = append(names, n)
+				}
+			}
+			if err := o.needMasterKey(ctx, otpKeychains(cfg, cfg.ExpandSecrets(names)), false); err != nil {
+				fmt.Fprintln(stderr, "❌", err)
+				return exitUsage
+			}
+		}
+		return cmdSecrets(ctx, cfg, o, stdout, stderr)
 	case "check", "run":
 		if len(o.args) != 1 {
 			fmt.Fprintf(stderr, "❌ usage: autoflow %s <flow> [-p k=v ...]\n", cmd)
 			return exitUsage
 		}
+		if cmd == "run" && !o.dryRun {
+			// Only a real run sends secrets: ask for the master key now if the flow's OTP
+			// accounts are protected and it was not given.
+			if err := o.needMasterKey(ctx, otpKeychains(cfg, cfg.FlowSecrets(o.args[0])), false); err != nil {
+				fmt.Fprintln(stderr, "❌", err)
+				return exitUsage
+			}
+		}
 		r := &flow.Runner{
 			Cfg:      cfg,
-			Secrets:  withLedger(secret.NewResolver(cfg.Secrets), o.stateDir),
+			Secrets:  newResolver(cfg, o),
 			Exec:     secret.ExecRunner,
 			StateDir: o.stateDir,
 			Stdout:   stdout,
@@ -432,7 +466,8 @@ func cmdList(cfg *config.Config, w io.Writer) int {
 	return exitOK
 }
 
-func cmdSecrets(ctx context.Context, cfg *config.Config, args []string, stdout, stderr io.Writer) int {
+func cmdSecrets(ctx context.Context, cfg *config.Config, o *opts, stdout, stderr io.Writer) int {
+	args := o.args
 	if len(args) == 0 || args[0] != "check" {
 		fmt.Fprintln(stderr, "❌ usage: autoflow secrets check [name ...]")
 		return exitUsage
@@ -445,6 +480,7 @@ func cmdSecrets(ctx context.Context, cfg *config.Config, args []string, stdout, 
 		sort.Strings(names)
 	}
 	res := secret.NewResolver(cfg.Secrets)
+	res.OTPKey = o.otpKey
 	failed := 0
 	for _, n := range names {
 		s, ok := cfg.Secrets[n]

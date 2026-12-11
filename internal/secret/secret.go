@@ -35,6 +35,8 @@ type Resolver struct {
 	// Ledger, if set, extends OTP replay protection across processes (see OTPLedger).
 	// A ledger that cannot be read or written is skipped, leaving the in-process guard.
 	Ledger *OTPLedger
+	// OTPKey is the master key of the accounts behind otp sources, or nil (see MasterKey).
+	OTPKey *MasterKey
 
 	// OTP replay protection: each OTP secret is resolved serially and never returns the previous code again.
 	// Servers such as Teleport reject a reused code when parallel batch logins share one account.
@@ -200,7 +202,7 @@ func (r *Resolver) fetch(ctx context.Context, s config.Secret, depth int) ([]byt
 		defer Wipe(seed)
 		return TOTP(seed, r.Now(), s.TOTP.Period, s.TOTP.Digits, s.TOTP.Algorithm)
 	case "otp":
-		k, err := OTPStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.OTP.Keychain}.Get(ctx, s.OTP.Name)
+		k, err := OTPStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.OTP.Keychain, Key: r.OTPKey}.Get(ctx, s.OTP.Name)
 		if err != nil {
 			return nil, err
 		}

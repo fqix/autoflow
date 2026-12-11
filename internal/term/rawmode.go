@@ -4,10 +4,12 @@ package term
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -58,10 +60,22 @@ func makeRaw(f *os.File) (restore func(), err error) {
 	return func() { _ = setTermios(fd, old) }, nil
 }
 
+// ErrPromptTimeout means nothing was entered before a prompt gave up.
+var ErrPromptTimeout = errors.New("no input")
+
 // ReadSecretLine reads one line from f. When f is a terminal the prompt is written to
 // out and echo is turned off while reading, so the secret is not shown on screen.
 func ReadSecretLine(f *os.File, out io.Writer, prompt string) ([]byte, error) {
-	if isTerminal(f) {
+	return ReadSecretLineTimeout(f, out, prompt, 0)
+}
+
+// ReadSecretLineTimeout is ReadSecretLine that gives up with ErrPromptTimeout when no full
+// line arrived within wait (0 waits forever). The terminal gets its echo back either way.
+// After a timeout the read itself may still be blocked on f, so the caller should not go on
+// reading from f.
+func ReadSecretLineTimeout(f *os.File, out io.Writer, prompt string, wait time.Duration) ([]byte, error) {
+	terminal := isTerminal(f)
+	if terminal {
 		fd := f.Fd()
 		old, err := getTermios(fd)
 		if err != nil {
@@ -91,22 +105,47 @@ func ReadSecretLine(f *os.File, out io.Writer, prompt string) ([]byte, error) {
 		}()
 		_, _ = io.WriteString(out, prompt)
 	}
-	var line []byte
-	buf := make([]byte, 1)
-	for len(line) < 64<<10 {
-		n, err := f.Read(buf)
-		if n > 0 {
-			if buf[0] == '\n' {
-				break
+	read := func() ([]byte, error) {
+		var line []byte
+		buf := make([]byte, 1)
+		for len(line) < 64<<10 {
+			n, err := f.Read(buf)
+			if n > 0 {
+				if buf[0] == '\n' {
+					break
+				}
+				line = append(line, buf[0])
 			}
-			line = append(line, buf[0])
-		}
-		if err != nil {
-			if err == io.EOF && len(line) > 0 {
-				break
+			if err != nil {
+				if err == io.EOF && len(line) > 0 {
+					break
+				}
+				return line, err
 			}
-			return line, err
 		}
+		return bytes.TrimRight(line, "\r"), nil
 	}
-	return bytes.TrimRight(line, "\r"), nil
+	if wait <= 0 {
+		return read()
+	}
+	type result struct {
+		line []byte
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		line, err := read()
+		got <- result{line, err}
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case r := <-got:
+		return r.line, r.err
+	case <-timer.C:
+		if terminal {
+			_, _ = io.WriteString(out, "\n")
+		}
+		return nil, ErrPromptTimeout
+	}
 }

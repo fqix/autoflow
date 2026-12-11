@@ -172,6 +172,26 @@ autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的�
 - 在 flow 里引用：`secrets: {x: {otp: {name: teleport}}}`，同样受下文的 OTP 防重放保护。
 - `--keychain <路径>`（仅 macOS）可以指定钥匙串文件，不用默认钥匙串（测试就是用临时钥匙串这样做的）。
 
+### 主密钥
+
+默认情况下，每个账号以明文 `otpauth://` 链接存放，任何以你身份运行的进程都能不经询问地从密钥库里读出来（macOS 上就是 `security find-generic-password -w`）。主密钥用来堵上这个缺口：启用后密钥库里只有密文（AES-256-GCM，每个账号一把派生密钥），所有 `otp` 命令和用到账号的 flow 都必须拿到主密钥才能工作。
+
+```bash
+autoflow otp key new | pass insert -m autoflow/otp-key                            # 生成新密钥，只显示一次；存进密码管理器
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp key migrate --dry-run # 预览哪些账号会被加密
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp key migrate           # 加密全部账号，并记录密钥标识
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow run teleport              # 此后：按次为这一条命令提供密钥
+autoflow otp key status                                                           # 是否已保护、手头的密钥是否正确
+AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow otp key rotate
+```
+
+- 密钥从 `AUTOFLOW_OTP_KEY` 读取；没有设置时，从 `AUTOFLOW_OTP_KEY_FILE` 指向的文件读取，该文件不能被同组或其他用户读取（例如用 `defaultMode: 0400` 挂载的 Kubernetes secret、systemd credential）。autoflow 自己从不保存密钥。
+- 两个变量都没设置、而命令要用的账号已受保护时，autoflow 会先在终端上提示输入密钥（走 `/dev/tty`，不回显），然后才做别的事：提示出现在 flow 开始之前，不会卡在登录中途。1 分钟内没有输入就直接报错；输入的不是这个密钥库的密钥也会立刻拒绝。即将成为密钥库密钥的那一把（对明文账号执行 `otp key migrate`、`rotate` 的新密钥）要输入两次。不发送 OTP 的 flow、`--dry-run` 和 `otp key status` 不会提示。没有终端时（CI、后台服务）不提示，命令直接失败并指出这两个变量。
+- 像上面那样由密码管理器按次注入。不要在 shell 配置里 `export`：那样从这个 shell 启动的所有进程都拿得到密钥，正是主密钥要防止的情况。autoflow 启动时会把 `AUTOFLOW_OTP_KEY` 从自身环境里去掉，所以步骤命令、`command` 密钥源和 `autoflow proxy` 下的 ssh 都不会继承它。autoflow 运行期间，同一用户的其他进程仍能看到它启动时的环境（`ps eww`）；用文件方式可以避开这一点。
+- `migrate` 之后，拿不到密钥的命令以退出码 2 失败；密钥不对时会明确报「密钥不匹配」：密钥库里记录了密钥标识，它由密钥派生，但无法反推出密钥。把一个账号的密文拷到另一个账号下也解不开。`otp list` 显示的签发方、账号名等参数仍以明文放在条目旁边；`otp list --codes` 以解密出来的为准，两者不一致时会提示。
+- `rotate` 用 `AUTOFLOW_OTP_KEY_NEW`（或 `AUTOFLOW_OTP_KEY_NEW_FILE`）里的新密钥重新加密全部账号，中断后可以重新执行。没有恢复成明文存放的办法，丢了密钥也无法找回：密钥一丢，所有账号都要重新绑定。
+- 从未迁移过的密钥库不需要密钥，照常工作。ssh 经过 `ProxyCommand autoflow proxy` 时，带着变量启动 ssh；做不到的场合（VS Code Remote-SSH）用 `AUTOFLOW_OTP_KEY_FILE`。
+
 ## 编排进阶
 
 ### 失败清理（on_fail）
@@ -347,7 +367,7 @@ autoflow check jms --targets dev --json              # 批量 check，结果 JSO
 - `max` 默认 1；命中 `fail` 或超过 `max` 时立即中止，而且**不重试**；已经发送过秘密的交互步骤失败后也不重试：重试只会多消耗 OTP，增加锁号风险。
 - OTP 防重放：同一个 cotp / totp secret 串行取值，并且不会发出与上一次相同的验证码（会等到下一个周期，最多 40 秒）。只在单个 autoflow 进程内有效，多个进程同时登录同一账号时仍可能冲突。
 - `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板；批量目标不能以 `-` 开头、不能包含空白，防止被当成命令行选项。
-- 秘密和 TOTP 种子仍然保存在这台机器上（钥匙串 / Secret Service / cotp），第二因素的强度取决于这台机器本身的安全。
+- 秘密和 TOTP 种子仍然保存在这台机器上（钥匙串 / Secret Service / cotp），第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让 TOTP 种子在密钥库里保持加密，读取它们还需要拿到密钥。
 
 ## License
 

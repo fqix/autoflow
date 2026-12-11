@@ -1,0 +1,307 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/fqix/autoflow/internal/config"
+	"github.com/fqix/autoflow/internal/secret"
+	"github.com/fqix/autoflow/internal/term"
+)
+
+// masterKeyWait is how long the terminal prompt for a master key waits for input.
+const masterKeyWait = time.Minute
+
+// errNoTerminal means there is no terminal to ask on.
+var errNoTerminal = errors.New("no terminal")
+
+// askMasterKey asks for a key on the controlling terminal, without echo. It uses /dev/tty
+// and not stdin, which may be a pipe carrying a seed (otp add) or the ssh stream (proxy).
+// Tests replace it.
+var askMasterKey = func(prompt string) ([]byte, error) {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return nil, errNoTerminal
+	}
+	defer func() { _ = tty.Close() }()
+	return term.ReadSecretLineTimeout(tty, tty, prompt, masterKeyWait)
+}
+
+// readTypedKey turns what askMasterKey returned into a key. No terminal gives (nil, nil):
+// the command then fails on its own, naming the variables to set.
+func readTypedKey(what string) (*secret.MasterKey, error) {
+	text, err := askMasterKey(fmt.Sprintf("%s (hidden; gives up after %s): ", what, masterKeyWait))
+	defer secret.Wipe(text)
+	switch {
+	case errors.Is(err, errNoTerminal):
+		return nil, nil
+	case errors.Is(err, term.ErrPromptTimeout):
+		return nil, fmt.Errorf("no master key was entered within %s: run the command again, or set %s or %s", masterKeyWait, secret.MasterKeyEnv, secret.MasterKeyFileEnv)
+	case err != nil:
+		return nil, fmt.Errorf("read the master key: %w", err)
+	}
+	return secret.ParseMasterKey(text)
+}
+
+// readNewTypedKey asks twice for a key that is about to become the store's key: nothing
+// exists yet to check it against, and a different key than the one that was saved would
+// lock every account for good.
+func readNewTypedKey(what string) (*secret.MasterKey, error) {
+	k, err := readTypedKey(what)
+	if err != nil || k == nil {
+		return k, err
+	}
+	again, err := readTypedKey(what + ", once more")
+	if err != nil || again == nil || again.ID() != k.ID() {
+		k.Wipe()
+		again.Wipe()
+		if err == nil {
+			err = errors.New("the two entries are not the same key; nothing was changed")
+		}
+		return nil, err
+	}
+	again.Wipe()
+	return k, nil
+}
+
+// needMasterKey makes sure the key is at hand before a command that will need it. When it
+// did not come from the environment and the accounts in one of the keychains are protected
+// (or always is set: the command is about the key itself), it is asked for on the terminal
+// and checked against the store right away. Asking happens here, before anything runs, so
+// that a login never waits on it halfway through.
+func (o *opts) needMasterKey(ctx context.Context, keychains []string, always bool) error {
+	if o.otpKey != nil {
+		return nil
+	}
+	id := ""
+	for _, kc := range keychains {
+		// A store that cannot be read is reported by the command itself.
+		if v, err := (secret.OTPStore{Run: secret.ExecRunner, Keychain: kc}).KeyID(ctx); err == nil && v != "" {
+			id = v
+			break
+		}
+	}
+	if id == "" && !always {
+		return nil
+	}
+	ask := readTypedKey
+	if id == "" {
+		ask = readNewTypedKey // it becomes the store's key
+	}
+	k, err := ask("OTP master key")
+	if err != nil || k == nil {
+		return err
+	}
+	if id != "" && k.ID() != id {
+		k.Wipe()
+		return secret.ErrOTPKeyMismatch
+	}
+	o.otpKey, o.otpKeySrc = k, "the terminal"
+	return nil
+}
+
+// otpKeychains returns the keychains of the OTP accounts behind the named secrets.
+func otpKeychains(cfg *config.Config, secrets []string) []string {
+	var res []string
+	seen := map[string]bool{}
+	for _, n := range secrets {
+		if s := cfg.Secrets[n]; s.OTP != nil && !seen[s.OTP.Keychain] {
+			seen[s.OTP.Keychain] = true
+			res = append(res, s.OTP.Keychain)
+		}
+	}
+	return res
+}
+
+// loadMasterKeys reads the OTP master key (and, for `otp key rotate`, its replacement) and
+// removes the variables that hold a key from this process's environment. Everything
+// autoflow starts (steps, command secrets, ssh under proxy) inherits the environment, and
+// the key must not travel with it.
+func (o *opts) loadMasterKeys() error {
+	var err error
+	if o.otpKey, o.otpKeySrc, err = loadMasterKey(secret.MasterKeyEnv, secret.MasterKeyFileEnv); err != nil {
+		return err
+	}
+	o.otpKeyNew, _, err = loadMasterKey(secret.MasterKeyNewEnv, secret.MasterKeyNewFileEnv)
+	return err
+}
+
+// loadMasterKey returns the key in the variable env, else the one in the file named by
+// fileEnv, else nil. The second result is the variable that provided it.
+func loadMasterKey(env, fileEnv string) (*secret.MasterKey, string, error) {
+	text := os.Getenv(env)
+	_ = os.Unsetenv(env)
+	source, raw := env, []byte(text)
+	if text == "" {
+		path := os.Getenv(fileEnv)
+		if path == "" {
+			return nil, "", nil
+		}
+		source = fileEnv
+		fi, err := os.Stat(path)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s: %w", fileEnv, err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			return nil, "", fmt.Errorf("%s: %s can be read by other users (mode %04o); restrict it with chmod 600", fileEnv, path, fi.Mode().Perm())
+		}
+		if raw, err = os.ReadFile(path); err != nil {
+			return nil, "", fmt.Errorf("%s: %w", fileEnv, err)
+		}
+	}
+	defer secret.Wipe(raw)
+	k, err := secret.ParseMasterKey(raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", source, err)
+	}
+	return k, source, nil
+}
+
+// cmdOTPKey is `autoflow otp key new|migrate|rotate|status`.
+func cmdOTPKey(ctx context.Context, store secret.OTPStore, args []string, o *opts, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprint(stderr, otpUsage)
+		return exitUsage
+	}
+	switch args[0] {
+	case "new":
+		k, err := secret.NewMasterKey()
+		if err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return exitFailed
+		}
+		text := k.Text()
+		k.Wipe()
+		// The key alone on stdout, so it can be piped straight into a password manager.
+		_, err = fmt.Fprintf(stdout, "%s\n", text)
+		secret.Wipe(text)
+		if err != nil {
+			return exitFailed
+		}
+		fmt.Fprintln(stderr, "📝 this is the only time the key is shown: keep it in a password manager. Without it, the accounts it protects cannot be read.")
+		fmt.Fprintf(stderr, "👉 then encrypt the stored accounts with it: %s=<key> autoflow otp key migrate\n", secret.MasterKeyEnv)
+		return exitOK
+	case "status":
+		return otpKeyStatus(ctx, store, o, stdout, stderr)
+	case "migrate":
+		if err := o.needMasterKey(ctx, []string{o.keychain}, true); err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return exitUsage
+		}
+		store.Key = o.otpKey
+		changes, err := store.Migrate(ctx, o.dryRun)
+		if err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return otpErrCode(err)
+		}
+		if printOTPChanges(changes, stdout) > 0 {
+			fmt.Fprintln(stderr, "❌ some accounts are not encrypted; fix them and run `autoflow otp key migrate` again")
+			return exitFailed
+		}
+		if o.dryRun {
+			fmt.Fprintln(stdout, "(dry-run: nothing was written)")
+			return exitOK
+		}
+		fmt.Fprintf(stdout, "✅ the OTP accounts are protected by master key %s: every otp command and every flow that uses an account now needs it\n", store.Key.ID())
+		return exitOK
+	case "rotate":
+		if err := o.needMasterKey(ctx, []string{o.keychain}, true); err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return exitUsage
+		}
+		store.Key = o.otpKey
+		if o.otpKey != nil && o.otpKeyNew == nil {
+			var err error
+			if o.otpKeyNew, err = readNewTypedKey("New OTP master key"); err != nil {
+				fmt.Fprintln(stderr, "❌", err)
+				return exitUsage
+			}
+		}
+		changes, err := store.Rotate(ctx, o.otpKeyNew)
+		failed := printOTPChanges(changes, stdout)
+		if err != nil {
+			fmt.Fprintln(stderr, "❌", err)
+			return otpErrCode(err)
+		}
+		if failed > 0 {
+			fmt.Fprintln(stderr, "❌ some accounts were not re-encrypted, so the current key stays in use; fix them and run `autoflow otp key rotate` again")
+			return exitFailed
+		}
+		fmt.Fprintf(stdout, "✅ the OTP accounts now use master key %s: set it as %s from now on\n", o.otpKeyNew.ID(), secret.MasterKeyEnv)
+		return exitOK
+	default:
+		fmt.Fprintf(stderr, "❌ unknown action %q\n\n%s", "key "+args[0], otpUsage)
+		return exitUsage
+	}
+}
+
+// printOTPChanges prints one line per account and returns how many failed.
+func printOTPChanges(changes []secret.OTPChange, stdout io.Writer) int {
+	failed := 0
+	for _, c := range changes {
+		switch c.Action {
+		case secret.OTPEncrypted:
+			fmt.Fprintln(stdout, "✅ encrypted", c.Name)
+		case secret.OTPRotated:
+			fmt.Fprintln(stdout, "✅ re-encrypted", c.Name)
+		case secret.OTPUnchanged:
+			fmt.Fprintf(stdout, "⏩ %s is already encrypted with this key\n", c.Name)
+		case secret.OTPPlanned:
+			fmt.Fprintln(stdout, "📝 would encrypt", c.Name)
+		default:
+			fmt.Fprintf(stdout, "❌ %s: %v\n", c.Name, c.Err)
+			failed++
+		}
+	}
+	return failed
+}
+
+// otpKeyStatus is `otp key status`. It reads no secret and needs no key: it says whether the
+// accounts are protected, whether the key at hand is the right one, and what is left to do.
+// Exit code 1 means something needs attention.
+func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, stderr io.Writer) int {
+	st, err := store.KeyStatus(ctx)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitFailed
+	}
+	ok := true
+	if st.StoreKeyID == "" {
+		fmt.Fprintln(stdout, "⏩ the OTP accounts are not protected by a master key")
+	} else {
+		fmt.Fprintf(stdout, "✅ the OTP accounts are protected by master key %s\n", st.StoreKeyID)
+	}
+	switch {
+	case store.Key == nil && st.StoreKeyID == "":
+	case store.Key == nil:
+		fmt.Fprintf(stdout, "❌ no master key at hand: set %s or %s\n", secret.MasterKeyEnv, secret.MasterKeyFileEnv)
+		ok = false
+	case st.StoreKeyID == "":
+		fmt.Fprintf(stdout, "🟡 %s provides key %s, but the accounts are not encrypted yet: run `autoflow otp key migrate`\n", o.otpKeySrc, store.Key.ID())
+		ok = false
+	case store.Key.ID() != st.StoreKeyID:
+		fmt.Fprintf(stdout, "❌ %s provides key %s, which is not the key of the stored accounts\n", o.otpKeySrc, store.Key.ID())
+		ok = false
+	default:
+		fmt.Fprintf(stdout, "✅ %s provides that key\n", o.otpKeySrc)
+	}
+	fmt.Fprintf(stdout, "📊 %d account(s) encrypted, %d not encrypted\n", len(st.Sealed), len(st.Plain))
+	if st.StoreKeyID != "" && len(st.Plain) > 0 {
+		fmt.Fprintf(stdout, "🟡 not encrypted: %s (run `autoflow otp key migrate`)\n", strings.Join(st.Plain, ", "))
+		ok = false
+	}
+	if !ok {
+		return exitFailed
+	}
+	return exitOK
+}
+
+// otpKeyErr reports whether err is about the master key rather than about one account.
+func otpKeyErr(err error) bool {
+	return errors.Is(err, secret.ErrOTPLocked) || errors.Is(err, secret.ErrOTPKeyMismatch) || errors.Is(err, secret.ErrOTPUnprotected)
+}

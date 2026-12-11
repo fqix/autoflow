@@ -172,6 +172,26 @@ autoflow otp import-cotp --issuer 'teleport*'              # import matching acc
 - Use an account in a flow with `secrets: {x: {otp: {name: teleport}}}`; the replay protection described below applies to it as well.
 - `--keychain <path>` (macOS only) uses a specific keychain file instead of the default one (the tests use throwaway keychains this way).
 
+### Master key
+
+By default each account is stored as a plain `otpauth://` link, and any process running as you can read it from the secret store without being asked (on macOS: `security find-generic-password -w`). A master key closes that gap: the store then holds only ciphertext (AES-256-GCM with one derived key per account), and every `otp` command and every flow that uses an account has to be given the key.
+
+```bash
+autoflow otp key new | pass insert -m autoflow/otp-key                            # print a new key, once; keep it in a password manager
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp key migrate --dry-run # which accounts would be encrypted
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp key migrate           # encrypt them and record the key's id
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow run teleport              # from now on: the key, for this one command
+autoflow otp key status                                                           # protected or not, and is the key at hand the right one
+AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow otp key rotate
+```
+
+- The key comes from `AUTOFLOW_OTP_KEY` or, when that is not set, from the file named by `AUTOFLOW_OTP_KEY_FILE`, which must not be readable by group or others (a Kubernetes secret mounted with `defaultMode: 0400`, a systemd credential). autoflow never stores the key.
+- When neither variable is set and the accounts a command needs are protected, autoflow asks for the key on the terminal (`/dev/tty`, no echo) before it does anything else: before a flow starts, never in the middle of a login. It gives up after one minute without input, and a key that is not the store's is refused at once. A key that is about to become the store's key (`otp key migrate` on plain accounts, the new key of `rotate`) is asked for twice. A flow that sends no OTP, `--dry-run` and `otp key status` do not ask. Without a terminal (CI, a service) nothing is asked and the command fails, naming the two variables.
+- Give it per command, from a password manager, as above. Do not `export` it in a shell profile: every process started from that shell would have it, which is exactly what the key is there to prevent. autoflow takes `AUTOFLOW_OTP_KEY` out of its own environment when it starts, so steps, `command` secrets and ssh under `autoflow proxy` do not inherit it. While autoflow runs, other processes of the same user can still see the environment it was started with (`ps eww`); the file variant avoids that.
+- After `migrate`, a command that cannot get the key fails with exit code 2, and a wrong key is reported as a wrong key: the store records the key's id, a value derived from the key that does not reveal it. An encrypted value copied onto another account does not decrypt. Issuer, account name and the other parameters shown by `otp list` stay readable next to each item; `otp list --codes` takes them from the encrypted account and says so when the two differ.
+- `rotate` re-encrypts every account with the key in `AUTOFLOW_OTP_KEY_NEW` (or `AUTOFLOW_OTP_KEY_NEW_FILE`) and can be run again after an interruption. There is no way back to plain storage and no recovery without the key: lose it, and every account has to be enrolled again.
+- A store that was never migrated keeps working without a key. For ssh through `ProxyCommand autoflow proxy`, start ssh with the variable set, or use `AUTOFLOW_OTP_KEY_FILE` where you cannot (VS Code Remote-SSH).
+
 ## Advanced flows
 
 ### Cleanup (on_fail)
@@ -347,7 +367,7 @@ autoflow check jms --targets dev --json              # batch check, JSON on stdo
 - `max` defaults to 1; a `fail` match or exceeding `max` aborts immediately and is **never retried**, and neither is a failed interactive step that already sent a secret: retrying only burns OTPs and risks a lockout.
 - OTP replay protection: each cotp / totp secret is resolved serially and never yields the previous code again (it waits for the next period, at most 40 seconds). This works within one autoflow process; separate processes logging into the same account at the same time can still collide.
 - `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts; batch targets may not start with `-` or contain whitespace, so they cannot be parsed as options.
-- Secrets and TOTP seeds still live on this machine (keychain / Secret Service / cotp), so the strength of the second factor depends on the security of the machine itself.
+- Secrets and TOTP seeds still live on this machine (keychain / Secret Service / cotp), so the strength of the second factor depends on the security of the machine itself. A [master key](#master-key) keeps the TOTP seeds encrypted in the secret store, so that reading them takes the key as well.
 
 ## License
 

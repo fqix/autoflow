@@ -110,6 +110,49 @@ func TestLoadDirectoryMergesAndDetectsDuplicates(t *testing.T) {
 	}
 }
 
+func TestFlowSecrets(t *testing.T) {
+	c, err := Parse([]byte(`
+secrets:
+  pw: {env: PW}
+  seed: {keychain: {service: seed}}
+  code: {totp: {seed: seed}}
+  master: {env: M}
+  cotp: {cotp: {issuer: X, master: master}}
+  web: {otp: {name: web}}
+  cleanup: {otp: {name: cleanup}}
+  unused: {otp: {name: unused}}
+flows:
+  base:
+    check: {run: x}
+    steps:
+      - interact: {run: x, answers: [{expect: a, send: pw}, {expect: b, send: code}, {expect: c, text: "y"}]}
+    on_fail:
+      - interact: {run: x, answers: [{expect: a, send: cleanup}]}
+  top:
+    steps:
+      - ensure: base
+      - browser: {state: s, actions: [{goto: "https://x"}, {fill: {selector: i, send: web}}, {fill: {selector: j, text: t}}]}
+      - interact: {run: x, answers: [{expect: a, send: cotp}]}
+  none: {steps: [{run: x}]}
+`), "t.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for flow, want := range map[string]string{
+		"base":    "cleanup code pw seed",
+		"top":     "cleanup code cotp master pw seed web",
+		"none":    "",
+		"missing": "",
+	} {
+		if got := strings.Join(c.FlowSecrets(flow), " "); got != want {
+			t.Errorf("FlowSecrets(%s) = %q, want %q", flow, got, want)
+		}
+	}
+	if got := strings.Join(c.ExpandSecrets([]string{"code", "code", "nope"}), " "); got != "code nope seed" {
+		t.Errorf("ExpandSecrets = %q", got)
+	}
+}
+
 // keep and notify configured the removed `autoflow keep`. A config that still has them loads
 // (from one file or several) and lint names the section instead of an unknown-field error.
 func TestRemovedKeepSections(t *testing.T) {

@@ -18,7 +18,23 @@ import (
 	"time"
 
 	"github.com/fqix/autoflow/internal/config"
+	"github.com/fqix/autoflow/internal/secret"
+	"github.com/fqix/autoflow/internal/term"
 )
+
+// The tests never ask on the real terminal: by default there is none, and a test that wants
+// the prompt replaces askMasterKey itself (see typeKey).
+func init() { askMasterKey = func(string) ([]byte, error) { return nil, errNoTerminal } }
+
+// typeKey makes the master key prompt answer with text (or fail with err) until the test
+// ends, and returns a counter of how often it was shown.
+func typeKey(t *testing.T, text string, err error) *int {
+	t.Helper()
+	old, n := askMasterKey, new(int)
+	askMasterKey = func(string) ([]byte, error) { *n++; return []byte(text), err }
+	t.Cleanup(func() { askMasterKey = old })
+	return n
+}
 
 func TestMain(m *testing.M) {
 	if os.Getenv("AUTOFLOW_FAKE") == "repeat" {
@@ -590,6 +606,269 @@ func TestCLIOTPImportQR(t *testing.T) {
 	}
 	if code, out, _ := run("otp", "import", "--qr", plain, "--keychain", kc, "--issuer", "nope"); code != exitOK || !strings.Contains(out, "no matching accounts in the QR code") {
 		t.Fatalf("no match: %d %s", code, out)
+	}
+}
+
+// newKeyText returns a fresh master key in its text form, as `otp key new` prints it.
+func newKeyText(t *testing.T) string {
+	t.Helper()
+	code, out, errs := run("otp", "key", "new")
+	if code != exitOK || !regexp.MustCompile(`^afk1_[A-Za-z0-9_-]{43}\n$`).MatchString(out) || !strings.Contains(errs, "only time the key is shown") {
+		t.Fatalf("otp key new: %d %q %q", code, out, errs)
+	}
+	if strings.Contains(errs, strings.TrimSpace(out)) {
+		t.Fatal("the key must be printed on stdout only")
+	}
+	return strings.TrimSpace(out)
+}
+
+// runKey is run with the master key in the environment, the way a user provides it.
+func runKey(t *testing.T, key string, args ...string) (int, string, string) {
+	t.Helper()
+	t.Setenv(secret.MasterKeyEnv, key)
+	return run(args...)
+}
+
+// The master key comes from the environment or a private file, is checked before anything
+// runs, and never reaches the commands autoflow starts.
+func TestMasterKeyFromEnvironment(t *testing.T) {
+	cfg := writeConfig(t, `flows: {show: {steps: [{run: 'echo "key=[$AUTOFLOW_OTP_KEY][$AUTOFLOW_OTP_KEY_NEW]"'}]}}`)
+	key, next := newKeyText(t), newKeyText(t)
+
+	t.Setenv(secret.MasterKeyNewEnv, next)
+	code, out, errs := runKey(t, key, "run", "show", "-c", cfg)
+	if code != exitOK || !strings.Contains(out, "key=[][]") || strings.Contains(out+errs, key) || strings.Contains(out+errs, next) {
+		t.Fatalf("a step must not inherit the key: %d %q %q", code, out, errs)
+	}
+	if os.Getenv(secret.MasterKeyEnv) != "" || os.Getenv(secret.MasterKeyNewEnv) != "" {
+		t.Fatal("the key variables must be removed from the environment")
+	}
+
+	bad := "afk1_not-a-real-key"
+	code, _, errs = runKey(t, bad, "lint", "-c", cfg)
+	if code != exitUsage || !strings.Contains(errs, "AUTOFLOW_OTP_KEY: not a valid OTP master key") || strings.Contains(errs, bad) {
+		t.Fatalf("a malformed key: %d %q", code, errs)
+	}
+
+	file := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(file, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(secret.MasterKeyFileEnv, file)
+	if code, _, errs := run("lint", "-c", cfg); code != exitOK {
+		t.Fatalf("a key file with mode 0600: %d %q", code, errs)
+	}
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := run("lint", "-c", cfg); code != exitUsage || !strings.Contains(errs, "chmod 600") || strings.Contains(errs, key) {
+		t.Fatalf("a key file others can read: %d %q", code, errs)
+	}
+	t.Setenv(secret.MasterKeyFileEnv, filepath.Join(t.TempDir(), "missing"))
+	if code, _, errs := run("lint", "-c", cfg); code != exitUsage || !strings.Contains(errs, "AUTOFLOW_OTP_KEY_FILE") {
+		t.Fatalf("a missing key file: %d %q", code, errs)
+	}
+}
+
+func TestCLIOTPMasterKey(t *testing.T) {
+	kc := newTestKeychain(t)
+	key, other := newKeyText(t), newKeyText(t)
+	noSecrets := func(s string) {
+		t.Helper()
+		if strings.Contains(s, cliSeed) || strings.Contains(s, key) || strings.Contains(s, other) {
+			t.Fatalf("a seed or a key appeared in the output:\n%s", s)
+		}
+	}
+	withStdin(t, "otpauth://totp/Teleport:alice?"+"secret="+cliSeed+"&issuer=Teleport\n")
+	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitOK {
+		t.Fatalf("add a plain account: %d %s", code, errs)
+	}
+	code, out, _ := run("otp", "key", "status", "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "not protected by a master key") || !strings.Contains(out, "0 account(s) encrypted, 1 not encrypted") {
+		t.Fatalf("status of a plain store: %d %q", code, out)
+	}
+	// A key at hand before migrating: nothing is read, and the way out is named.
+	code, _, errs := runKey(t, key, "otp", "code", "teleport", "--keychain", kc)
+	if code != exitUsage || !strings.Contains(errs, "otp key migrate") {
+		t.Fatalf("code with a key before migrating: %d %q", code, errs)
+	}
+	if code, _, errs := run("otp", "key", "migrate", "--keychain", kc); code != exitFailed || !strings.Contains(errs, "no master key") {
+		t.Fatalf("migrate without a key: %d %q", code, errs)
+	}
+	code, out, errs = runKey(t, key, "otp", "key", "migrate", "--dry-run", "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "📝 would encrypt teleport") || !strings.Contains(out, "nothing was written") {
+		t.Fatalf("migrate --dry-run: %d %q %q", code, out, errs)
+	}
+	code, out, errs = runKey(t, key, "otp", "key", "migrate", "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "✅ encrypted teleport") || !strings.Contains(out, "protected by master key") {
+		t.Fatalf("migrate: %d %q %q", code, out, errs)
+	}
+	noSecrets(out + errs)
+
+	// From here on every otp command needs the key.
+	for _, args := range [][]string{{"otp", "code", "teleport"}, {"otp", "list"}, {"otp", "list", "--codes"}, {"otp", "rm", "teleport", "--yes"}} {
+		code, out, errs := run(append(args, "--keychain", kc)...)
+		if code != exitUsage || out != "" || !strings.Contains(errs, "protected by a master key") {
+			t.Fatalf("%v without the key: %d %q %q", args, code, out, errs)
+		}
+	}
+	withStdin(t, "jbsw y3dp ehpk 3pxp\n")
+	if code, _, errs := run("otp", "add", "vpn", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "protected by a master key") {
+		t.Fatalf("add without the key: %d %q", code, errs)
+	}
+	if code, out, _ := run("otp", "key", "status", "--keychain", kc); code != exitFailed || !strings.Contains(out, "no master key at hand") {
+		t.Fatalf("status without the key: %d %q", code, out)
+	}
+	code, _, errs = runKey(t, other, "otp", "code", "teleport", "--keychain", kc)
+	if code != exitUsage || !strings.Contains(errs, "does not match") {
+		t.Fatalf("code with another key: %d %q", code, errs)
+	}
+	if code, out, _ := runKey(t, other, "otp", "key", "status", "--keychain", kc); code != exitFailed || !strings.Contains(out, "not the key of the stored accounts") {
+		t.Fatalf("status with another key: %d %q", code, out)
+	}
+
+	// With it they work as before.
+	code, out, errs = runKey(t, key, "otp", "code", "teleport", "--keychain", kc)
+	if code != exitOK || len(strings.TrimSpace(out)) != 6 {
+		t.Fatalf("code with the key: %d %q %q", code, out, errs)
+	}
+	withStdin(t, "jbsw y3dp ehpk 3pxp\n")
+	code, out, errs = runKey(t, key, "otp", "add", "vpn", "--keychain", kc, "--issuer", "VPN")
+	if code != exitOK || !strings.Contains(out, "saved vpn") {
+		t.Fatalf("add with the key: %d %q %q", code, out, errs)
+	}
+	noSecrets(out + errs)
+	code, out, errs = runKey(t, key, "otp", "list", "--codes", "--keychain", kc)
+	if sq := squash(out); code != exitOK || !regexp.MustCompile(`\| teleport \| \d{6} \|`).MatchString(sq) || !regexp.MustCompile(`\| vpn \| \d{6} \|`).MatchString(sq) || errs != "" {
+		t.Fatalf("list --codes with the key: %d %q %q", code, out, errs)
+	}
+	code, out, _ = runKey(t, key, "otp", "key", "status", "--keychain", kc)
+	if code != exitOK || !strings.Contains(out, "AUTOFLOW_OTP_KEY provides that key") || !strings.Contains(out, "2 account(s) encrypted, 0 not encrypted") {
+		t.Fatalf("status with the key: %d %q", code, out)
+	}
+
+	// A flow's otp source needs the key too.
+	cfg := writeConfig(t, "secrets: {mfa: {otp: {name: teleport, keychain: "+kc+"}}}\nflows: {a: {steps: [{run: \"true\"}]}}\n")
+	if code, out, _ := run("secrets", "check", "mfa", "-c", cfg); code != exitFailed || !strings.Contains(out, "protected by a master key") {
+		t.Fatalf("secrets check without the key: %d %q", code, out)
+	}
+	if code, out, errs := runKey(t, key, "secrets", "check", "mfa", "-c", cfg); code != exitOK || !strings.Contains(out, "length 6") {
+		t.Fatalf("secrets check with the key: %d %q %q", code, out, errs)
+	}
+
+	// Rotation: both keys at hand, then only the new one works.
+	if code, _, errs := runKey(t, key, "otp", "key", "rotate", "--keychain", kc); code != exitFailed || !strings.Contains(errs, "AUTOFLOW_OTP_KEY_NEW") {
+		t.Fatalf("rotate without the new key: %d %q", code, errs)
+	}
+	t.Setenv(secret.MasterKeyNewEnv, other)
+	code, out, errs = runKey(t, key, "otp", "key", "rotate", "--keychain", kc)
+	if code != exitOK || strings.Count(out, "✅ re-encrypted") != 2 || !strings.Contains(out, "now use master key") {
+		t.Fatalf("rotate: %d %q %q", code, out, errs)
+	}
+	noSecrets(out + errs)
+	if code, _, errs := runKey(t, key, "otp", "code", "vpn", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "does not match") {
+		t.Fatalf("the old key after rotating: %d %q", code, errs)
+	}
+	if code, out, errs := runKey(t, other, "otp", "code", "vpn", "--keychain", kc); code != exitOK || len(strings.TrimSpace(out)) != 6 {
+		t.Fatalf("the new key after rotating: %d %q %q", code, out, errs)
+	}
+	if code, out, errs := runKey(t, other, "otp", "rm", "vpn", "--yes", "--keychain", kc); code != exitOK {
+		t.Fatalf("rm with the key: %d %q %q", code, out, errs)
+	}
+}
+
+// Without the key in the environment it is asked for on the terminal, once, before the
+// command does anything, and only when the accounts involved are protected.
+func TestCLIOTPMasterKeyPrompt(t *testing.T) {
+	kc := newTestKeychain(t)
+	key, other := newKeyText(t), newKeyText(t)
+	withStdin(t, "otpauth://totp/Teleport:alice?"+"secret="+cliSeed+"&issuer=Teleport\n")
+	if code, _, errs := run("otp", "add", "teleport", "--keychain", kc); code != exitOK {
+		t.Fatalf("add: %d %s", code, errs)
+	}
+	cfg := writeConfig(t, `
+secrets:
+  mfa: {otp: {name: teleport, keychain: `+kc+`}}
+  pw: {env: CLI_PW}
+flows:
+  plain: {steps: [{run: "echo plain-ran"}]}
+  login:
+    steps:
+      - interact: {run: [`+os.Args[0]+`], answers: [{expect: 'Password: $', send: mfa}]}
+`)
+
+	// A plain store never asks, whatever the command.
+	asked := typeKey(t, key, nil)
+	for _, args := range [][]string{{"otp", "code", "teleport", "--keychain", kc}, {"otp", "list", "--keychain", kc}, {"secrets", "check", "mfa", "-c", cfg}, {"run", "plain", "-c", cfg}} {
+		if code, _, errs := run(args...); code != exitOK || *asked != 0 {
+			t.Fatalf("%v on a plain store: %d asked=%d %q", args, code, *asked, errs)
+		}
+	}
+	// A mistyped action says so without asking, protected or not.
+	if code, _, errs := run("otp", "lst", "--keychain", kc); code != exitUsage || *asked != 0 || !strings.Contains(errs, "unknown action") {
+		t.Fatalf("an unknown action: %d asked=%d %q", code, *asked, errs)
+	}
+	// otp key migrate is about the key itself: it asks even though nothing is protected yet,
+	// and twice, because nothing exists yet to check the key against.
+	code, out, errs := run("otp", "key", "migrate", "--keychain", kc)
+	if code != exitOK || *asked != 2 || !strings.Contains(out, "✅ encrypted teleport") {
+		t.Fatalf("migrate with a typed key: %d asked=%d %q %q", code, *asked, out, errs)
+	}
+
+	if code, _, _ := run("otp", "lst", "--keychain", kc); code != exitUsage || *asked != 2 {
+		t.Fatalf("an unknown action on a protected store must not ask: %d asked=%d", code, *asked)
+	}
+	// Protected: the commands that need the key ask for it, once each.
+	for _, args := range [][]string{{"otp", "code", "teleport", "--keychain", kc}, {"otp", "list", "--codes", "--keychain", kc}, {"secrets", "check", "mfa", "-c", cfg}} {
+		before := *asked
+		if code, out, errs := run(args...); code != exitOK || *asked != before+1 {
+			t.Fatalf("%v with a typed key: %d asked=%d %q %q", args, code, *asked-before, out, errs)
+		}
+	}
+	// ... the ones that do not need it do not: a flow without OTP secrets, a secret of another
+	// kind, a dry run, the status, and anything that already has the key.
+	before := *asked
+	t.Setenv("CLI_PW", "x")
+	for _, args := range [][]string{{"run", "plain", "-c", cfg}, {"secrets", "check", "pw", "-c", cfg}, {"run", "login", "-c", cfg, "--dry-run"}, {"otp", "key", "status", "--keychain", kc}} {
+		if code, out, errs := run(args...); *asked != before || (code != exitOK && args[1] != "key") {
+			t.Fatalf("%v must not ask: %d asked=%d %q %q", args, code, *asked-before, out, errs)
+		}
+	}
+	if code, _, _ := runKey(t, key, "otp", "code", "teleport", "--keychain", kc); code != exitOK || *asked != before {
+		t.Fatalf("with the key in the environment nothing is asked: %d asked=%d", code, *asked-before)
+	}
+	// A flow that sends an OTP asks before it starts.
+	t.Setenv("AUTOFLOW_FAKE", "repeat")
+	code, _, errs = run("run", "login", "-c", cfg)
+	if *asked != before+1 || strings.Contains(errs, "protected by a master key") {
+		t.Fatalf("a flow with an OTP secret asks first: %d asked=%d %q", code, *asked-before, errs)
+	}
+	t.Setenv("AUTOFLOW_FAKE", "")
+
+	// What was typed is checked at once: another key, something that is no key, nothing in time.
+	typeKey(t, other, nil)
+	if code, out, errs := run("otp", "code", "teleport", "--keychain", kc); code != exitUsage || out != "" || !strings.Contains(errs, "does not match") {
+		t.Fatalf("another key typed: %d %q %q", code, out, errs)
+	}
+	typeKey(t, "hunter2", nil)
+	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "not a valid OTP master key") || strings.Contains(errs, "hunter2") {
+		t.Fatalf("no key typed: %d %q", code, errs)
+	}
+	typeKey(t, "", term.ErrPromptTimeout)
+	if code, out, errs := run("otp", "code", "teleport", "--keychain", kc); code != exitUsage || out != "" || !strings.Contains(errs, "no master key was entered within 1m0s") {
+		t.Fatalf("nothing typed in time: %d %q %q", code, out, errs)
+	}
+	// No terminal at all: the command fails on its own and names the variables.
+	typeKey(t, "", errNoTerminal)
+	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "AUTOFLOW_OTP_KEY") {
+		t.Fatalf("no terminal: %d %q", code, errs)
+	}
+
+	// Rotation asks for the key that is missing: here the new one, twice.
+	asked = typeKey(t, other, nil)
+	code, out, errs = runKey(t, key, "otp", "key", "rotate", "--keychain", kc)
+	if code != exitOK || *asked != 2 || !strings.Contains(out, "✅ re-encrypted teleport") {
+		t.Fatalf("rotate with a typed new key: %d asked=%d %q %q", code, *asked, out, errs)
 	}
 }
 

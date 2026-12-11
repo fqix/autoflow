@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/flow"
 	"github.com/fqix/autoflow/internal/lockfile"
 	"github.com/fqix/autoflow/internal/secret"
@@ -56,6 +57,14 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 	// ssh may close its end of the stream first; get EPIPE instead of dying from SIGPIPE,
 	// so the program is still stopped and cleaned up.
 	signal.Ignore(syscall.SIGPIPE)
+	if !o.dryRun {
+		// Like ssh's own prompts, the master key is asked for on the terminal, not on stdin
+		// (the stream). Done before the login lock is taken, so nobody waits behind a prompt.
+		if err := o.needMasterKey(ctx, otpKeychains(cfg, cfg.FlowSecrets(name)), false); err != nil {
+			fmt.Fprintf(stderr, "❌ autoflow proxy %s: %v\n", name, err)
+			return exitUsage
+		}
+	}
 
 	logw := stderr
 	var held *tailBuffer
@@ -91,7 +100,7 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 
 	r := &flow.Runner{
 		Cfg:            cfg,
-		Secrets:        withLedger(secret.NewResolver(cfg.Secrets), stateDir),
+		Secrets:        newResolver(cfg, o),
 		Exec:           secret.ExecRunner,
 		StateDir:       stateDir,
 		Stdout:         logw,
@@ -107,10 +116,12 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// withLedger turns on cross-process OTP replay protection, with the ledger in the state
-// directory.
-func withLedger(r *secret.Resolver, stateDir string) *secret.Resolver {
-	r.Ledger = &secret.OTPLedger{Path: filepath.Join(stateDir, "otp-ledger.json")}
+// newResolver resolves the config's secrets with cross-process OTP replay protection (the
+// ledger lives in the state directory) and with the OTP master key, if one was given.
+func newResolver(cfg *config.Config, o *opts) *secret.Resolver {
+	r := secret.NewResolver(cfg.Secrets)
+	r.Ledger = &secret.OTPLedger{Path: filepath.Join(o.stateDir, "otp-ledger.json")}
+	r.OTPKey = o.otpKey
 	return r
 }
 

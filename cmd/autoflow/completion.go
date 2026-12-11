@@ -52,7 +52,7 @@ var compCommands = []cand{
 // compSubcommands are the fixed first arguments of commands that have them.
 var compSubcommands = map[string][]cand{
 	"secrets":    {{"check", "verify each secret source"}},
-	"otp":        {{"add", "add an account"}, {"list", "list accounts"}, {"code", "print the current code"}, {"rm", "delete an account"}, {"import", "import every account in QR codes"}, {"import-cotp", "import accounts from cotp"}},
+	"otp":        {{"add", "add an account"}, {"list", "list accounts"}, {"code", "print the current code"}, {"rm", "delete an account"}, {"import", "import every account in QR codes"}, {"import-cotp", "import accounts from cotp"}, {"key", "master key: new, migrate, rotate, status"}},
 	"browser":    {{"install", "download the Playwright driver and Chromium"}, {"status", "check that the browser starts"}},
 	"completion": {{"bash", ""}, {"zsh", ""}, {"fish", ""}},
 }
