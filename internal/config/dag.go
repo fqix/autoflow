@@ -267,10 +267,11 @@ func StepIDRefs(s Step) []string {
 	return refs
 }
 
-// PassRefs lists the password entries the flow's templates read ({{.pass.<name>...}}),
-// sorted, so that the runner can look them up before the first step. A template in a field
-// that is not listed here still works: the entry is then read when the template is rendered.
-func (f *Flow) PassRefs() []string {
+// PassRefs lists what the flow's templates read of the password entries
+// ({{.pass.<name>.<field>}}), sorted, so that the runner can check it before the first step.
+// A template in a field that is not listed here still works: the entry is then read when
+// the template is rendered.
+func (f *Flow) PassRefs() []tmpl.PassRef {
 	var texts []string
 	for _, g := range f.Guards {
 		texts = append(texts, g.SSHDirect)
@@ -284,17 +285,22 @@ func (f *Flow) PassRefs() []string {
 	for _, s := range append(append([]Step{}, f.Steps...), f.OnFail...) {
 		texts = append(texts, stepTexts(s)...)
 	}
-	seen := map[string]bool{}
-	var names []string
+	seen := map[tmpl.PassRef]bool{}
+	var all []tmpl.PassRef
 	for _, t := range texts {
 		refs, _ := tmpl.PassRefs(t) // a template that does not parse is lint's to report
-		for _, n := range refs {
-			if !seen[n] {
-				seen[n] = true
-				names = append(names, n)
+		for _, ref := range refs {
+			if !seen[ref] {
+				seen[ref] = true
+				all = append(all, ref)
 			}
 		}
 	}
-	sort.Strings(names)
-	return names
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Name != all[j].Name {
+			return all[i].Name < all[j].Name
+		}
+		return all[i].Field < all[j].Field
+	})
+	return all
 }

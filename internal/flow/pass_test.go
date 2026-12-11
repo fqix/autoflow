@@ -151,10 +151,10 @@ func TestPassTemplateNotReadWhenSatisfied(t *testing.T) {
 }
 
 // A template that reads an entry or a field that is not there stops the flow before its
-// first step, as a usage error; the plan reports it too.
+// first step, as a usage error that says what is missing; the plan reports it too.
 func TestPassTemplateMissing(t *testing.T) {
 	for _, dry := range []bool{false, true} {
-		for flow, want := range map[string]string{"typo": "no such password entry", "nourl": "url"} {
+		for flow, want := range map[string]string{"typo": "no such password entry", "nourl": "the entry has no url (set it with autoflow pass edit teleport --url"} {
 			e := newEnv(t)
 			key, err := secret.NewMasterKey()
 			if err != nil {
@@ -165,7 +165,7 @@ func TestPassTemplateMissing(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s (dry-run %v): %v", flow, dry, err)
 			}
-			if flow == "typo" && (!errors.Is(err, ErrUsage) || e.exists("started")) {
+			if !errors.Is(err, ErrUsage) || e.exists("started") {
 				t.Fatalf("%s (dry-run %v) should fail before the first step, as a usage error: %v", flow, dry, err)
 			}
 		}

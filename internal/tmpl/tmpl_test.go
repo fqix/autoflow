@@ -76,15 +76,16 @@ func TestRenderPass(t *testing.T) {
 		},
 	}
 	cases := map[string]string{
-		"--user={{.pass.teleport.user}}":                                 "--user=alice",
-		"{{.pass.teleport.user}}@{{.pass.teleport.url}}":                 "alice@tp.example.com",
-		`{{(index .pass "my-vpn.eu").user}}`:                             "bob",
-		`{{if .vars.x}}{{.pass.teleport.user}}{{end}}`:                   "alice",
-		`{{with .vars}}{{$.pass.teleport.user}}{{.x}}{{end}}`:            "alice1",
-		`{{range $k, $v := .vars}}{{$.pass.teleport.user}}{{end}}`:       "alice",
-		`{{upper .pass.teleport.user}} {{.pass.teleport.user | lower}}`:  "ALICE alice",
-		`{{define "u"}}{{.pass.teleport.user}}{{end}}{{template "u" .}}`: "alice",
-		"cat ~/.pass.txt {{.vars.x}}":                                    "cat ~/.pass.txt 1", // text is not a reference
+		"--user={{.pass.teleport.user}}":                                              "--user=alice",
+		"{{.pass.teleport.user}}@{{.pass.teleport.url}}":                              "alice@tp.example.com",
+		`{{(index .pass "my-vpn.eu").user}}`:                                          "bob",
+		`{{if .vars.x}}{{.pass.teleport.user}}{{end}}`:                                "alice",
+		`{{with .vars}}{{$.pass.teleport.user}}{{.x}}{{end}}`:                         "alice1",
+		`{{range $k, $v := .vars}}{{$.pass.teleport.user}}{{end}}`:                    "alice",
+		`{{upper .pass.teleport.user}} {{.pass.teleport.user | lower}}`:               "ALICE alice",
+		`[{{index .pass.teleport "url"}}][{{index (index .pass "my-vpn.eu") "url"}}]`: "[tp.example.com][]", // a field that may be empty
+		`{{define "u"}}{{.pass.teleport.user}}{{end}}{{template "u" .}}`:              "alice",
+		"cat ~/.pass.txt {{.vars.x}}":                                                 "cat ~/.pass.txt 1", // text is not a reference
 	}
 	for in, want := range cases {
 		got, err := Render(in, d)
@@ -114,8 +115,18 @@ func TestRenderPass(t *testing.T) {
 	if Check("{{index .pass .vars.x}}") == nil || Check(`{{(index .pass "a-b").user}}`) != nil {
 		t.Error("Check should refuse a computed entry name")
 	}
-	refs, err := PassRefs(`{{.pass.b.user}} {{(index .pass "a-1").url}} {{.pass.b.url}} {{with .vars}}{{.pass.c.user}}{{$.pass.d.user}}{{end}}`)
-	if err != nil || strings.Join(refs, ",") != "a-1,b,d" {
-		t.Errorf("PassRefs = %v, %v", refs, err)
+	refs, err := PassRefs(`{{.pass.b.user}} {{(index .pass "a-1").url}} {{.pass.b.url}} {{index .pass "e" "user"}} {{.pass.f}} {{with .vars}}{{.pass.c.user}}{{$.pass.d.user}}{{end}}`)
+	var got []string
+	for _, r := range refs {
+		got = append(got, r.Name+"/"+r.Field)
+	}
+	if err != nil || strings.Join(got, ",") != "a-1/url,b/url,b/user,d/user,e/user,f/" {
+		t.Errorf("PassRefs = %v, %v", got, err)
+	}
+	// The fields are user and url; anything else, the password included, is refused by lint.
+	for _, bad := range []string{"{{.pass.a.password}}", `{{(index .pass "a").pw}}`, `{{index .pass "a" "secret"}}`, "{{$.pass.a.User}}"} {
+		if err := Check(bad); err == nil || !strings.Contains(err.Error(), "user and url") {
+			t.Errorf("Check(%q) = %v, want the list of fields", bad, err)
+		}
 	}
 }

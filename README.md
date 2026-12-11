@@ -259,7 +259,7 @@ flows:
             - {expect: 'Enter an OTP code', send: tp_otp}
 ```
 
-- Templates read the user name and URL of an entry with `{{.pass.<name>.user}}` and `{{.pass.<name>.url}}` (`{{(index .pass "my-login").user}}` for a name with `.` or `-`). The name is written out, never computed, so the entries a flow reads are looked up before its first step; a missing entry or field is a usage error (exit 2). The password is not a field: it only leaves the store through `send`.
+- Templates read the user name and URL of an entry with `{{.pass.<name>.user}}` and `{{.pass.<name>.url}}` (`{{(index .pass "my-login").user}}` for a name with `.` or `-`). The name is written out, never computed, so the entries a flow reads are looked up before its first step; a missing entry, or a field that the entry does not have set, is a usage error (exit 2) and none of that flow's steps run. `user` and `url` are the only fields, and lint refuses any other. A field that may be left empty is read with `{{index .pass.<name> "url"}}`, which gives an empty string when it is not set. The password is not a field: it only leaves the store through `send`.
 - The user name and URL are stored in the clear next to the entry and need no key, so `--dry-run` shows them. The master key covers the password only.
 - An encrypted export holds the values as they are stored: only the same master key opens them, and only under the same names. `--plain` decrypts; treat that file like the passwords themselves. An import stores everything under the target store's own key.
 - `autoflow otp key rotate` re-encrypts passwords together with the accounts, and `otp key status` counts them.

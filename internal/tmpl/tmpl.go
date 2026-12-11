@@ -75,11 +75,23 @@ func Check(s string) error {
 	return err
 }
 
-// PassRefs returns the names of the password entries a template reads, sorted:
+// PassRef is one read of a password entry in a template: the entry and, when the template
+// goes on to one, the field.
+type PassRef struct {
+	Name  string
+	Field string // "user" or "url"; "" when the template names the entry only
+}
+
+// passFields are the fields of a password entry that templates may read. The password is
+// not one of them: it only leaves the store through send.
+var passFields = []string{"user", "url"}
+
+// PassRefs returns what a template reads of the password entries, sorted and each once:
 // {{.pass.<name>.user}}, or {{(index .pass "<name>").user}} for a name with '.' or '-'.
-// The name has to be written out, so that the entries a flow reads are known before it runs;
-// an entry reached another way (through a variable that holds .pass) is not seen and not loaded.
-func PassRefs(s string) ([]string, error) {
+// The name has to be written out, so that the entries and fields a flow reads are known
+// before it runs; an entry reached another way (through a variable that holds .pass) is not
+// seen and not loaded. A field other than user and url is an error.
+func PassRefs(s string) ([]PassRef, error) {
 	if !strings.Contains(s, "{{") {
 		return nil, nil
 	}
@@ -90,9 +102,31 @@ func PassRefs(s string) ([]string, error) {
 	return passRefs(t)
 }
 
-func passRefs(t *template.Template) ([]string, error) {
-	var names []string
+func passRefs(t *template.Template) ([]PassRef, error) {
+	var refs []PassRef
 	var bad error
+	add := func(name string, fields []string) {
+		ref := PassRef{Name: name}
+		if len(fields) > 0 {
+			ref.Field = fields[0]
+			if !slices.Contains(passFields, ref.Field) {
+				bad = fmt.Errorf("a password entry has the fields user and url, not %q (the password itself is only sent with send)", ref.Field)
+			}
+		}
+		refs = append(refs, ref)
+	}
+	// indexPass recognises `index .pass "<name>" ...` and returns the name and what follows it.
+	indexPass := func(n tparse.Node, root bool) (name string, rest []tparse.Node, ok bool) {
+		c, isCmd := n.(*tparse.CommandNode)
+		if !isCmd || len(c.Args) < 2 || !isIdent(c.Args[0], "index") || !isPassRoot(c.Args[1], root) {
+			return "", nil, false
+		}
+		if len(c.Args) < 3 || c.Args[2].Type() != tparse.NodeString {
+			bad = errors.New(`index .pass needs the entry name as a quoted string, e.g. (index .pass "my-login").user`)
+			return "", nil, true
+		}
+		return c.Args[2].(*tparse.StringNode).Text, c.Args[3:], true
+	}
 	var walk func(n tparse.Node, root bool)
 	// root says that "." is still the template data: inside with / range it is not, and
 	// there only $.pass reads an entry.
@@ -127,17 +161,16 @@ func passRefs(t *template.Template) ([]string, error) {
 				}
 			}
 		case *tparse.CommandNode:
-			if len(n.Args) >= 2 && isIdent(n.Args[0], "index") && isPassRoot(n.Args[1], root) {
-				lit, ok := (tparse.Node)(nil), false
-				if len(n.Args) >= 3 {
-					lit, ok = n.Args[2], n.Args[2].Type() == tparse.NodeString
+			if name, rest, ok := indexPass(n, root); ok {
+				// index .pass "<name>" "user" names the field as a further key.
+				var fields []string
+				if len(rest) > 0 && rest[0].Type() == tparse.NodeString {
+					fields = []string{rest[0].(*tparse.StringNode).Text}
 				}
-				if ok {
-					names = append(names, lit.(*tparse.StringNode).Text)
-				} else {
-					bad = errors.New(`index .pass needs the entry name as a quoted string, e.g. (index .pass "my-login").user`)
+				if name != "" {
+					add(name, fields)
 				}
-				for _, a := range n.Args[2:] {
+				for _, a := range rest {
 					walk(a, root)
 				}
 				return
@@ -146,14 +179,23 @@ func passRefs(t *template.Template) ([]string, error) {
 				walk(a, root)
 			}
 		case *tparse.ChainNode:
+			// (index .pass "<name>").user: the field follows the parenthesis.
+			if p, isPipe := n.Node.(*tparse.PipeNode); isPipe && len(p.Cmds) == 1 {
+				if name, rest, ok := indexPass(p.Cmds[0], root); ok && len(rest) == 0 {
+					if name != "" {
+						add(name, n.Field)
+					}
+					return
+				}
+			}
 			walk(n.Node, root)
 		case *tparse.FieldNode:
 			if root && len(n.Ident) >= 2 && n.Ident[0] == "pass" {
-				names = append(names, n.Ident[1])
+				add(n.Ident[1], n.Ident[2:])
 			}
 		case *tparse.VariableNode:
 			if len(n.Ident) >= 3 && n.Ident[0] == "$" && n.Ident[1] == "pass" {
-				names = append(names, n.Ident[2])
+				add(n.Ident[2], n.Ident[3:])
 			}
 		}
 	}
@@ -166,8 +208,13 @@ func passRefs(t *template.Template) ([]string, error) {
 	if bad != nil {
 		return nil, bad
 	}
-	slices.Sort(names)
-	return slices.Compact(names), nil
+	slices.SortFunc(refs, func(a, b PassRef) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Field, b.Field)
+	})
+	return slices.Compact(refs), nil
 }
 
 func isIdent(n tparse.Node, name string) bool {
@@ -207,12 +254,16 @@ func Render(s string, d Data) (string, error) {
 	for id, v := range d.Steps {
 		steps[id] = map[string]any{"outputs": orEmpty(v.Outputs), "outcome": v.Outcome, "rc": v.Rc}
 	}
-	names, err := passRefs(t)
+	refs, err := passRefs(t)
 	if err != nil {
 		return "", fmt.Errorf("render %q: %w", s, err)
 	}
-	pass := make(map[string]map[string]string, len(names))
-	for _, n := range names {
+	pass := make(map[string]map[string]string, len(refs))
+	for _, ref := range refs {
+		n := ref.Name
+		if _, done := pass[n]; done {
+			continue
+		}
 		if d.Pass == nil {
 			return "", fmt.Errorf("render %q: password entries cannot be read here", s)
 		}

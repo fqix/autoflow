@@ -288,6 +288,7 @@ func TestLintFindsProblems(t *testing.T) {
 		"pass bad name":              {"secrets: {a: {pass: {name: 'tele port'}}}", "pass.name"},
 		"otp_key from pass":          {"secrets: {a: {pass: {name: k}}}\notp_key: a", "which the master key itself protects"},
 		"pass computed name":         {"flows: {a: {steps: [{run: 'echo {{index .pass .params.x}}'}]}}", "index .pass needs the entry name"},
+		"pass unknown field":         {"flows: {a: {steps: [{run: 'echo {{.pass.x.password}}'}]}}", "a password entry has the fields user and url"},
 		"two sources":                {"secrets: {a: {env: X, command: y}}", "set exactly one source"},
 		"totp self":                  {"secrets: {a: {totp: {seed: a}}}", "must not refer to itself"},
 		"totp bad seed":              {"secrets: {s: {cotp: {issuer: x}}, a: {totp: {seed: s}}}", "must point to a secret that stores the seed"},

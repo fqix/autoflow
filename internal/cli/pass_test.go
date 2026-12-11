@@ -139,6 +139,8 @@ flows:
     steps: [{run: "echo user={{.pass.teleport.user}} > `+dir+`/user"}]
   nope:
     steps: [{run: "echo {{.pass.missing.user}}"}]
+  where:
+    steps: [{run: "touch `+dir+`/started"}, {run: "echo {{.pass.teleport.url}}"}]
 `)
 	if code, out, _ := runKey(t, key, "secrets", "check", "pw", "-c", cfg); code != exitOK || !strings.Contains(out, "✅ pw  pass, length ") {
 		t.Fatalf("secrets check: %d %q", code, out)
@@ -155,6 +157,11 @@ flows:
 	}
 	if code, _, errs := run("run", "nope", "-c", cfg, "--dry-run"); code != exitUsage || !strings.Contains(errs, "no such password entry") {
 		t.Fatalf("a flow that reads a missing entry: %d %q", code, errs)
+	}
+	// The URL was cleared above: a flow that reads it stops before its first step.
+	code, _, errs = run("run", "where", "-c", cfg)
+	if _, err := os.Stat(filepath.Join(dir, "started")); code != exitUsage || !strings.Contains(errs, "the entry has no url") || err == nil {
+		t.Fatalf("a flow that reads a field that is not set: %d %q (started: %v)", code, errs, err == nil)
 	}
 
 	// Rotation takes the passwords along.

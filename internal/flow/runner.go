@@ -234,11 +234,17 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	}
 
 	// The logins the templates read are looked up before the first step, so that a missing
-	// one stops the flow here and not between two steps of a login. Not earlier: a flow whose
-	// check passes is skipped without needing the secret store, as it is for its secrets.
-	for _, n := range f.PassRefs() {
-		if _, err := r.passFields(ctx, n); err != nil {
+	// entry or field stops the flow here and not between two steps of a login. Not earlier:
+	// a flow whose check passes is skipped without needing the secret store, as it is for
+	// its secrets.
+	for _, ref := range f.PassRefs() {
+		fields, err := r.passFields(ctx, ref.Name)
+		if err != nil {
 			return Outcome{}, fmt.Errorf("flow %s: %w", name, err)
+		}
+		if _, ok := fields[ref.Field]; ref.Field != "" && !ok {
+			return Outcome{}, fmt.Errorf("%w: flow %s: template reads .pass.%s.%s, but the entry has no %s (set it with autoflow pass edit %s --%s <value>)",
+				ErrUsage, name, ref.Name, ref.Field, ref.Field, ref.Name, ref.Field)
 		}
 	}
 
