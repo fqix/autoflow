@@ -65,11 +65,11 @@ On a headless Linux server, start a Secret Service yourself (for example `gnome-
 
 ```bash
 mkdir -p ~/.config/autoflow
-cp examples/autoflow.example.yaml ~/.config/autoflow/10-mfa.yaml   # adapt to your setup
+cp examples/vpn-openconnect.yaml ~/.config/autoflow/10-vpn.yaml   # adapt to your setup
 autoflow lint                       # validate the config
 autoflow secrets check              # check every secret source (prints lengths only)
-autoflow run teleport --dry-run     # show the plan: runs guards and checks, fetches no secret, runs no step
-autoflow run teleport               # run it; skipped when already logged in
+autoflow run vpn --dry-run          # show the plan: runs guards and checks, fetches no secret, runs no step
+autoflow run vpn                    # run it; skipped when already connected
 ```
 
 More examples are in [examples/](examples/README.md). The config is `$AUTOFLOW_CONFIG`, else `~/.config/autoflow`: one file, or a directory whose `*.yaml` / `*.yml` files are merged (duplicate names are errors).
@@ -362,7 +362,7 @@ flows:
 - The page text is matched against `fail` after every action: a wrong password or a challenge stops the run at once (exit 4), with no retry.
 - With `state`, the session is saved to `~/.local/state/autoflow/browser/<state>.json` (mode 0600; treat it like a password) and `check.browser` reuses it (it opens `goto` and passes on `expect_url` and / or `expect_selector`), so logging in only happens when it is gone. `state` may be a template, e.g. `web-{{.params.host}}`.
 - `headed: true` opens a visible window for debugging.
-- Public logins such as Google or GitHub block automated browsers; use tokens there. Examples: [web-login.yaml](examples/web-login.yaml), [oauth.yaml](examples/oauth.yaml), [github.yaml](examples/github.yaml).
+- Public logins such as Google or GitHub block automated browsers; use tokens there. Examples: [authentication-test.yaml](examples/authentication-test.yaml) runs as it is against a public practice site; [github.yaml](examples/github.yaml) logs in with a token.
 
 ### ssh ProxyCommand (autoflow proxy)
 
@@ -397,9 +397,9 @@ flows:
 ## Batch runs
 
 ```bash
-autoflow run node-gpus --targets dev                 # expand inventory group dev
-autoflow run node-gpus --targets dev,host-c --parallel 8 --fail-fast
-autoflow check jms --targets dev --json              # batch check, JSON on stdout
+autoflow run kube-nodes --targets dev                 # expand inventory group dev
+autoflow run kube-nodes --targets dev,prod-cluster --parallel 8 --fail-fast
+autoflow check kube-api --targets dev --json          # batch check, JSON on stdout
 ```
 
 | Option | Description |

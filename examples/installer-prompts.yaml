@@ -1,23 +1,31 @@
-# Answer the yes/no and license questions of an interactive installer.
-# text answers are literals; max > 1 allows the same question several times.
+# Answer the yes/no and license questions of an interactive installer. text answers are
+# literals; max > 1 allows the same question several times.
+#
+# The flow runs as it is: a few lines of shell play the installer, and nothing is installed.
+#
+#   autoflow run install-tool -c examples/installer-prompts.yaml
 version: 1
 
 flows:
   install-tool:
     desc: run an interactive installer unattended
-    params:
-      version: {default: "1.4.2"}
-    check: {run: "tool --version | grep -F {{quote .params.version}}"}
     steps:
-      - run: [curl, -fsSLo, /tmp/install-tool.sh, "https://example.com/tool/{{.params.version}}/install.sh"]
       - interact:
-          run: [sh, /tmp/install-tool.sh]
+          # Stands in for `sh install.sh`: it asks three kinds of questions, one of them once
+          # for every component, and stops at the first answer that is not a yes.
+          run:
+            - sh
+            - -c
+            - |
+              ask() { printf '%s ' "$1"; read -r a; case "$a" in [yY]) ;; *) echo aborted; exit 1 ;; esac; }
+              ask 'Do you accept the license agreement? [y/N]'
+              ask 'Install to /opt/tool? [Y/n]'
+              for c in core docs examples; do ask "Component $c: continue? [y/N]"; done
+              echo 'Installation complete'
           answers:
             - {expect: '(?i)accept the license.*\[y/N\]', text: "y"}
             - {expect: '(?i)install to .*\? \[Y/n\]', text: "Y"}
             - {expect: '(?i)continue\? \[y/N\]', text: "y", max: 3}
           success: ['(?i)installation complete']
           fail: ['(?i)error|aborted']
-        timeout: 10m
-    on_fail:
-      - run: [rm, -f, /tmp/install-tool.sh]
+        timeout: 1m

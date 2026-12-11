@@ -5,57 +5,78 @@
 # never reach templates or logs: they are sent to a prompt with send_reg: <id>.<key>.
 # $AUTOFLOW_OUTPUT is a pipe, not a file, so nothing is written to disk.
 #
-#   autoflow run pin-image -p ref=ghcr.io/example/web:1.4 --dry-run
+# Both flows run as they are, against public services (curl and jq for the first, psql for
+# the second):
+#
+#   autoflow run pin-image -c examples/outputs.yaml
+#   autoflow run db-shell -c examples/outputs.yaml        # in a terminal: it ends in psql
 version: 1
 
 flows:
   pin-image:
-    desc: resolve an image tag to its digest, deploy the digest, report what changed
+    desc: resolve an image tag to its digest, check that the digest can be pulled, report what it covers
     params:
-      ctx: {allow: [staging-cluster], default: staging-cluster}
-      ref: {required: true}                              # -p ref=ghcr.io/example/web:1.4
+      ref: {default: "registry.k8s.io/pause:3.10", desc: "an image on a registry that answers without a login"}
     steps:
       - id: resolve
         run:
           - sh
           - -c
           - |
-            digest=$(crane digest "$1") || exit 1
+            repo=${1%:*}; tag=${1##*:}; host=${repo%%/*}; name=${repo#*/}
+            hdr=$(mktemp); trap 'rm -f "$hdr"' EXIT
+            body=$(curl -fsSL -D "$hdr" -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://$host/v2/$name/manifests/$tag") || exit 1
+            digest=$(tr -d '\r' < "$hdr" | awk 'tolower($1) == "docker-content-digest:" {d = $2} END {print d}')
+            [ -n "$digest" ] || { echo "the registry sent no digest" >&2; exit 1; }
             echo "digest=$digest" >> "$AUTOFLOW_OUTPUT"
-            echo "image=${1%:*}@$digest" >> "$AUTOFLOW_OUTPUT"
+            echo "image=$repo@$digest" >> "$AUTOFLOW_OUTPUT"
             {
-              echo "labels<<EOF"
-              crane config "$1" | jq -r '.config.Labels // {} | to_entries[] | "\(.key)=\(.value)"'
+              echo "platforms<<EOF"
+              printf '%s' "$body" | jq -r '.manifests[]?.platform | "\(.os)/\(.architecture)"' | sort -u
               echo "EOF"
             } >> "$AUTOFLOW_OUTPUT"
           - sh
           - "{{.params.ref}}"
-        outputs: [digest, image, labels]
+        outputs: [digest, image, platforms]
         timeout: 1m
-      - id: deploy
-        run: [kubectl, --context, "{{.params.ctx}}", -n, web, set, image, deploy/web, "web={{.steps.resolve.outputs.image}}"]
-      - name: report
-        run: [sh, -c, 'printf "deployed %s\n%s\n" "$1" "$2"', sh, "{{.steps.resolve.outputs.digest}}", "{{.steps.resolve.outputs.labels}}"]
-    on_fail:
-      - name: say where it stopped
-        run: [sh, -c, 'echo "resolve: $1, deploy: $2" >&2', sh, "{{.steps.resolve.outcome}}", "{{.steps.deploy.outcome}}"]
-
-  db-shell:
-    desc: psql with a short-lived password from Vault, handed back to you
-    steps:
-      - id: creds
+      - id: verify
+        # A digest names the same manifest for good, so this is the reference to deploy:
+        #   kubectl set image deploy/web web=<the image output>
         run:
           - sh
           - -c
           - |
-            set -o pipefail 2>/dev/null
-            vault read -format=json database/creds/readonly |
-              jq -er '"user=\(.data.username)", "password=\(.data.password)"' >> "$AUTOFLOW_OUTPUT"
+            host=${1%%/*}; rest=${1#*/}
+            curl -fsSL -o /dev/null -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://$host/v2/${rest%@*}/manifests/${rest#*@}" && echo "pullable: $1"
+          - sh
+          - "{{.steps.resolve.outputs.image}}"
+        timeout: 1m
+      - name: report
+        run: [sh, -c, 'printf "pinned %s\nplatforms:\n%s\n" "$1" "$2"', sh, "{{.steps.resolve.outputs.digest}}", "{{.steps.resolve.outputs.platforms}}"]
+    on_fail:
+      - name: say where it stopped
+        run: [sh, -c, 'echo "resolve: $1, verify: $2" >&2', sh, "{{.steps.resolve.outcome}}", "{{.steps.verify.outcome}}"]
+
+  db-shell:
+    desc: psql on a public read-only database with a password that a step provides, handed back to you
+    steps:
+      - id: creds
+        # Stands in for a secrets engine, such as
+        #   vault read -format=json database/creds/readonly | jq -er '"user=\(.data.username)", "password=\(.data.password)"'
+        # RNAcentral publishes this read-only account: https://rnacentral.org/help/public-database
+        run:
+          - sh
+          - -c
+          - |
+            echo "user=reader" >> "$AUTOFLOW_OUTPUT"
+            echo "password=NWDMCE5xdipIjRrp" >> "$AUTOFLOW_OUTPUT"
         outputs: [user]
         sensitive_outputs: [password]         # only usable through send_reg: creds.password
         timeout: 30s
       - interact:
-          run: [psql, -h, db.example.com, -U, "{{.steps.creds.outputs.user}}", -d, app, -W]
+          run: [psql, -h, hh-pgsql-public.ebi.ac.uk, -U, "{{.steps.creds.outputs.user}}", -d, pfmegrnargs, -W]
           answers:
             - {expect: 'Password( for user \S+)?:\s*$', send_reg: creds.password}
           fail: ['authentication failed']

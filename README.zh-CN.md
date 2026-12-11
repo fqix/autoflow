@@ -65,11 +65,11 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 
 ```bash
 mkdir -p ~/.config/autoflow
-cp examples/autoflow.example.yaml ~/.config/autoflow/10-mfa.yaml   # 按本机环境修改
+cp examples/vpn-openconnect.yaml ~/.config/autoflow/10-vpn.yaml   # 按本机环境修改
 autoflow lint                       # 校验配置
 autoflow secrets check              # 逐个验证秘密来源可用（只显示长度）
-autoflow run teleport --dry-run     # 看执行计划：会跑 guard 和 check，不取秘密、不执行 step
-autoflow run teleport               # 执行；已登录时直接跳过
+autoflow run vpn --dry-run          # 看执行计划：会跑 guard 和 check，不取秘密、不执行 step
+autoflow run vpn                    # 执行；已连接时直接跳过
 ```
 
 更多示例见 [examples/](examples/README.md)。配置路径是 `$AUTOFLOW_CONFIG`，否则 `~/.config/autoflow`：可以是单个文件，也可以是目录，目录下的 `*.yaml` / `*.yml` 会合并（重名报错）。
@@ -362,7 +362,7 @@ flows:
 - 每个动作之后都会用 `fail` 匹配页面文字：密码错误或出现人机验证时立即中止（退出码 4），不重试。
 - 配了 `state` 时，会话保存到 `~/.local/state/autoflow/browser/<state>.json`（权限 0600，要当密码对待），`check.browser` 会复用它（打开 `goto`，停在 `expect_url` 上和 / 或出现 `expect_selector` 即通过），只有会话失效才重新登录。`state` 可以用模板，例如 `web-{{.params.host}}`。
 - `headed: true` 打开可见窗口，用于调试。
-- Google、GitHub 这类公共登录会拦截自动化浏览器，这些场景请用 token。示例：[web-login.yaml](examples/web-login.yaml)、[oauth.yaml](examples/oauth.yaml)、[github.yaml](examples/github.yaml)。
+- Google、GitHub 这类公共登录会拦截自动化浏览器，这些场景请用 token。示例：[authentication-test.yaml](examples/authentication-test.yaml) 对着一个公开练习站可以直接运行；[github.yaml](examples/github.yaml) 用 token 登录。
 
 ### ssh ProxyCommand（autoflow proxy）
 
@@ -397,9 +397,9 @@ flows:
 ## 批量执行
 
 ```bash
-autoflow run node-gpus --targets dev                 # 展开 inventory 分组 dev
-autoflow run node-gpus --targets dev,host-c --parallel 8 --fail-fast
-autoflow check jms --targets dev --json              # 批量 check，结果 JSON 输出到 stdout
+autoflow run kube-nodes --targets dev                 # 展开 inventory 分组 dev
+autoflow run kube-nodes --targets dev,prod-cluster --parallel 8 --fail-fast
+autoflow check kube-api --targets dev --json          # 批量 check，结果 JSON 输出到 stdout
 ```
 
 | 选项 | 说明 |

@@ -1,0 +1,48 @@
+# Claude Code from the terminal: a sign-in that other flows can depend on, and an API key or a
+# long-lived token that stays in autoflow's password store.
+#
+# The sign-in itself happens on Anthropic's page in your browser, which autoflow does not
+# drive: the flow starts `claude auth login` and waits until you have finished there. What it
+# adds is the check, so that a second run does nothing and other flows can `ensure` the login.
+#
+# An API key needs no login command. Claude Code takes it from ANTHROPIC_API_KEY, or from the
+# command that `apiKeyHelper` names in ~/.claude/settings.json; point that at autoflow and the
+# key stays encrypted in the secret store instead of in a shell profile:
+#   autoflow pass add anthropic-api-key --url https://console.anthropic.com
+#   { "apiKeyHelper": "autoflow pass show anthropic-api-key | tr -d '\\n'" }
+# The helper has to print the key and nothing else, and nothing can answer a prompt for the
+# master key there: let it come from `otp_key` or AUTOFLOW_OTP_KEY_FILE. Claude Code prefers
+# the helper to a subscription sign-in, and runs it again every five minutes by default.
+#
+# For scripts and CI with a subscription, `claude setup-token` prints a one-year token and
+# saves it nowhere. Keep it the same way, and give it to the one command that needs it:
+#   autoflow pass add claude-code-token
+#   CLAUDE_CODE_OAUTH_TOKEN=$(autoflow pass show claude-code-token) claude -p 'say hi'
+version: 1
+
+flows:
+  claude-login:
+    desc: sign Claude Code in (the browser part is yours); does nothing while the login is valid
+    # Exits 0 when signed in, 1 when not.
+    check:
+      run: [claude, auth, status]
+    steps:
+      - name: claude auth login
+        # claude opens the browser, prints the same link and waits for the sign-in to come
+        # back to it. Add --email <address> to fill in the address, --sso to force SSO, or
+        # --console for a Console account (API billing) instead of a subscription.
+        # Where the page ends with a code to paste (over ssh, in a container), run
+        # `claude auth login` yourself: a run step has no terminal to paste it into.
+        timeout: 10m
+        run: [claude, auth, login]
+
+  claude-review:
+    desc: review the staged changes of a checkout with Claude Code, signing in first when needed
+    params:
+      dir: {required: true, desc: path of the git checkout}
+    steps:
+      - ensure: claude-login
+      - name: claude -p
+        cwd: "{{.params.dir}}"
+        timeout: 10m
+        run: git diff --staged | claude -p "Review this diff for bugs. Be brief."

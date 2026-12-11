@@ -1,0 +1,51 @@
+# OpenAI Codex CLI from the terminal: log in with an API key that autoflow keeps, or start the
+# ChatGPT device-code sign-in and wait until you have approved it.
+#
+# Plain `codex login` opens a browser for the ChatGPT sign-in (password + 2FA on OpenAI's own
+# page), which autoflow does not drive. If the 2FA account is kept in autoflow, paste the code
+# when the page asks:
+#   autoflow otp add openai --qr screen
+#   autoflow otp code openai | pbcopy        # macOS; wl-copy / xclip -sel clip on Linux
+version: 1
+
+secrets:
+  # The API key, kept encrypted by autoflow (it is asked for on the terminal, without echo):
+  #   autoflow pass add openai-api-key --url https://platform.openai.com
+  # Without a master key, a keychain entry does as well:
+  #   codex_api_key: {keychain: {service: openai-api-key}}
+  codex_api_key: {pass: {name: openai-api-key}}
+
+flows:
+  codex-login:
+    desc: log the Codex CLI in with the stored API key
+    # `codex login status` exits 0 for any stored credentials, a ChatGPT sign-in included: run
+    # `codex logout` first to move an existing login over to the API key.
+    check:
+      run: [codex, login, status]
+    steps:
+      - name: codex login --with-api-key
+        timeout: 60s
+        interact:
+          # codex reads the key from stdin without printing a prompt, so a small shell asks for
+          # it with echo off and pipes it in: the key never appears in argv or the environment.
+          run:
+            - sh
+            - -c
+            - |
+              stty -echo -icanon; printf 'key: '; IFS= read -r k; stty echo icanon; echo
+              printf '%s\n' "$k" | codex login --with-api-key
+          answers:
+            - {expect: 'key: $', send: codex_api_key}
+
+  codex-login-device:
+    desc: ChatGPT sign-in by device code, for a machine without a browser (you approve it elsewhere)
+    # Device code login has to be switched on in the ChatGPT security settings (for a
+    # workspace: by an admin). There is no secret here: the flow only adds the check, so that
+    # other flows can `ensure` it and a second run does nothing.
+    check:
+      run: [codex, login, status]
+    steps:
+      - name: codex login --device-auth
+        # Prints a link and a one-time code, then waits until the code is entered in a browser.
+        timeout: 15m
+        run: [codex, login, --device-auth]

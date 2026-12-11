@@ -1,0 +1,141 @@
+# Browser steps that run as they are, against Authentication Test (https://authenticationtest.com),
+# a public site made for trying login automation. Each flow takes one of its challenges, with
+# the account that the challenge's page gives. Install the browser once:
+#
+#   autoflow browser install          # Playwright driver + Chromium (~800 MB, user cache dir)
+#   autoflow list -c examples/authentication-test.yaml
+#   autoflow run authtest-totp -c examples/authentication-test.yaml     # signs in
+#   autoflow run authtest-totp -c examples/authentication-test.yaml     # within 10 minutes: already satisfied
+#
+# For a web system you run yourself, change the address and the selectors, and take the
+# secrets from the secret store instead:
+#   my_pw:  {keychain: {service: grafana, account: alice}}
+#   my_otp: {otp: {name: grafana}}                 # autoflow otp add grafana --qr <image>
+#
+# Not for Google / GitHub style public logins: they block automated browsers on purpose, and
+# autoflow does not try to hide itself. Pages that ask for a CAPTCHA or device approval belong
+# in fail:, and you finish them by hand (headed: true opens a visible window).
+version: 1
+
+secrets:
+  # Published on the site's pages (every challenge has the same password; the seed is on
+  # /totpChallenge/). The command sources only stand in for a secret store, to keep the flows
+  # free of setup: a real password or seed never belongs in a config file.
+  authtest_pw:   {command: "printf '%s' 'pa$$w0rd'"}
+  authtest_seed: {command: "printf '%s' I65VU7K5ZQL7WB4E"}
+  authtest_otp:  {totp: {seed: authtest_seed}}
+
+flows:
+  authtest-simple:
+    desc: Simple Form Auth - two fields and a button
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          # no state: a fresh browser every time, and nothing is kept
+          actions:
+            - goto: https://authenticationtest.com/simpleFormAuth/
+            - fill: {selector: 'input[name=email]', text: simpleForm@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-pages:
+    desc: Multi-Page Challenge - the address on one page, the password on the next
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/multiStepAuth/
+            - fill: {selector: 'input[name=email]', text: multi@authenticationtest.com}
+            - press: {selector: 'input[name=email]', key: Enter}       # submits the first page
+            - wait_for: 'input[name=password]'                         # the second page is up
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-slow:
+    desc: Delay Challenge - the site answers after up to 20 seconds; wait_url waits within the step's timeout
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/delayChallenge
+            - fill: {selector: 'input[name=email]', text: delay@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-dynamic:
+    desc: Dynamic Field Challenge - field names change on every load, so the selectors go by type
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/dynamicChallenge
+            - fill: {selector: 'input[type=email]', text: dynamic@authenticationtest.com}
+            - fill: {selector: 'input[type=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-form:
+    desc: Complex Form Auth - a drop-down and a check box besides the two fields
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/complexAuth/
+            - fill: {selector: 'input[name=email]', text: complex@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            # There is no action for choosing an option: typing its first letter into the
+            # drop-down picks "Please Log Me In".
+            - press: {selector: 'select[name=selectLogin]', key: p}
+            - click: 'input[name=loveForm]'                              # the check box
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-xsrf:
+    desc: XSRF Challenge - the form carries a one-time token, which a real browser simply sends back
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/xsrfChallenge
+            - fill: {selector: 'input[name=email]', text: xsrf@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-totp:
+    desc: TOTP MFA Challenge - a password and a TOTP code; the session is saved and reused
+    # The site keeps a sign-in for 10 minutes and shows "Sign Out" only while it lasts.
+    check:
+      browser:
+        state: authtest
+        goto: https://authenticationtest.com/loginSuccess/
+        expect_selector: 'a[href*="mode=logout"]'
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          state: authtest
+          # headed: true          # watch it happen
+          actions:
+            - goto: https://authenticationtest.com/totpChallenge/
+            - fill: {selector: 'input[name=email]', text: totp@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - fill: {selector: 'input[name=totpmfa]', send: authtest_otp}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
