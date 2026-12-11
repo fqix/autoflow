@@ -1,0 +1,120 @@
+# skopeo between two private registries without typing a password: log in to both with
+# credentials kept by `autoflow pass`, copy an image by tag, check that the digest arrived,
+# and mirror a list of images in parallel.
+# 用 skopeo 在两个私有镜像仓库之间搬镜像，全程不用输入密码：用 `autoflow pass` 保管的凭据登录
+# 两边，按 tag 复制镜像并核对 digest，再并发同步一组镜像。
+#
+#   autoflow pass add corp_registry --user ci-pull    # source registry / 源仓库
+#   autoflow pass add dc2_harbor --user mirror-bot    # destination registry / 目标仓库
+#   autoflow run skopeo-copy -p image=team/api:1.4.2
+#   autoflow run skopeo-copy --targets skopeo-images --parallel 4    # every image of the group / 整组镜像
+#   autoflow check skopeo-login-src                   # is there a stored login? / 是否已有登录
+#
+# skopeo keeps logins in its credentials file (see `skopeo login --help`, --authfile); set
+# REGISTRY_AUTH_FILE to use another one.
+# skopeo 把登录信息存在它的凭据文件里（见 `skopeo login --help` 的 --authfile）；想换一个文件
+# 就设置 REGISTRY_AUTH_FILE。
+version: 1
+
+vars:
+  skopeo_src: registry.corp.example.com
+  skopeo_dst: harbor.dc2.example.com
+
+secrets:
+  skopeo_src_pw: {pass: {name: corp_registry}}
+  skopeo_dst_pw: {pass: {name: dc2_harbor}}
+
+inventory:
+  skopeo-images: [team/api:1.4.2, team/web:2.0.1, base/python:3.12-slim]
+
+flows:
+  skopeo-login-src:
+    desc: log skopeo in to the source registry / 登录源仓库
+    # --get-login only reads the credentials file: it says whether a login is stored, not
+    # whether the registry still accepts it. Run with --force after a password change.
+    # --get-login 只读凭据文件：它说明是否存有登录，不代表仓库仍然接受。改过密码后加 --force 重新登录。
+    check:
+      run: [skopeo, login, --get-login, "{{.vars.skopeo_src}}"]
+    steps:
+      - name: skopeo login (source)
+        timeout: 1m
+        interact:
+          # The user name comes from the stored entry, so skopeo only asks for the password.
+          # 用户名取自保存的条目，skopeo 只会问密码。
+          run: [skopeo, login, --username, "{{.pass.corp_registry.user}}", "{{.vars.skopeo_src}}"]
+          answers:
+            - {expect: 'Password: $', send: skopeo_src_pw}
+          success: ['Login Succeeded!']
+          fail: ['invalid username/password', '(?i)unauthorized', '(?i)too many (failed )?login attempts']
+
+  skopeo-login-dst:
+    desc: log skopeo in to the destination registry / 登录目标仓库
+    check:
+      run: [skopeo, login, --get-login, "{{.vars.skopeo_dst}}"]
+    steps:
+      - name: skopeo login (destination)
+        timeout: 1m
+        interact:
+          run: [skopeo, login, --username, "{{.pass.dc2_harbor.user}}", "{{.vars.skopeo_dst}}"]
+          answers:
+            - {expect: 'Password: $', send: skopeo_dst_pw}
+          success: ['Login Succeeded!']
+          fail: ['invalid username/password', '(?i)unauthorized', '(?i)too many (failed )?login attempts']
+
+  skopeo-copy:
+    desc: copy one image from the source to the destination registry and compare digests / 复制一个镜像并核对 digest
+    params:
+      image: {allow_from: skopeo-images, desc: "repository:tag, the same on both sides / 两边相同的 仓库:tag"}
+    steps:
+      # In a batch (--targets) the two logins run once: the first target does them, the others
+      # wait and skip. / 批量执行时两次登录只会做一遍：第一个目标登录，其余的等待后跳过。
+      - ensure: skopeo-login-src
+      - ensure: skopeo-login-dst
+      - name: skopeo copy
+        timeout: 30m
+        retry: {times: 2, delay: 10s}
+        # --all copies every platform of a multi-arch image; --preserve-digests fails rather
+        # than change a manifest on the way, so the digests below can be compared.
+        # --all 复制多架构镜像的全部平台；--preserve-digests 保证清单不被改写（否则报错），
+        # 所以下面可以直接比较 digest。
+        run:
+          - skopeo
+          - copy
+          - --all
+          - --preserve-digests
+          - --retry-times=3
+          - "docker://{{.vars.skopeo_src}}/{{.params.image}}"
+          - "docker://{{.vars.skopeo_dst}}/{{.params.image}}"
+      - id: digests
+        name: read both digests
+        timeout: 2m
+        run:
+          - sh
+          - -c
+          # The digest is computed from the raw manifest, which works for a multi-arch image on
+          # any machine. `skopeo inspect --format` would first pick the image for this OS and
+          # fails on macOS when the list has no darwin entry.
+          # digest 由原始清单算出，多架构镜像在任何机器上都适用。`skopeo inspect --format` 会先
+          # 选出本机系统对应的镜像，清单里没有 darwin 时在 macOS 上会失败。
+          - |
+            tmp=$(mktemp) || exit 1
+            trap 'rm -f "$tmp"' EXIT
+            digest() { skopeo inspect --raw "docker://$1" > "$tmp" && skopeo manifest-digest "$tmp"; }
+            src=$(digest "$1") || exit 1
+            dst=$(digest "$2") || exit 1
+            echo "src=$src" >> "$AUTOFLOW_OUTPUT"
+            echo "dst=$dst" >> "$AUTOFLOW_OUTPUT"
+          - sh
+          - "{{.vars.skopeo_src}}/{{.params.image}}"
+          - "{{.vars.skopeo_dst}}/{{.params.image}}"
+        outputs: [src, dst]
+      - name: compare digests
+        run:
+          - sh
+          - -c
+          - |
+            if [ "$1" = "$2" ]; then echo "✅ $3 $1"; else echo "❌ $3: source $1, destination $2" >&2; exit 1; fi
+          - sh
+          - "{{.steps.digests.outputs.src}}"
+          - "{{.steps.digests.outputs.dst}}"
+          - "{{.params.image}}"
