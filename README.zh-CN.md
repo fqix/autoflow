@@ -4,13 +4,13 @@
 
 [English](README.md) | 简体中文
 
-配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答，也能对一组目标批量并发执行。MFA 登录（Teleport、JumpServer）只是其中一类用法：以后接入新系统只改配置，不写 expect 脚本。
+配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答。MFA 登录（Teleport、JumpServer）只是其中一类用法：接入新系统只改配置，不写 expect 脚本。
 
-- **交互式自动应答**：pty 中按正则匹配提示，从钥匙串、cotp、内置 TOTP、命令或环境变量取值后发送；登录后可以把终端交还给你（`handoff`），也可以作为 ssh 的 `ProxyCommand`，让 ssh / scp / rsync / VS Code Remote-SSH 自动通过 MFA 堡垒机（`autoflow proxy`）
-- **多步编排**：`run` / `interact` / `ensure` / `browser` 四种 step，支持 `when`、`retry`、`timeout`、`register`、`ignore_error`，以及每步单独的 `env` / `cwd`，可按顺序执行，也可按依赖图执行（`needs`，互不依赖的步骤并行）；步骤之间用命名输出传值（`$AUTOFLOW_OUTPUT`，同 GitHub Actions）；失败时执行 `on_fail` 清理
-- **幂等**：flow 可声明 `check`，已满足就跳过；执行完再检查一次，确认真的达成
-- **批量**：`--targets` 按 inventory 分组或列表并发执行同一个 flow，输出带目标前缀，最后给汇总表或 `--json`；多个目标同时 `ensure` 同一个登录 flow 时只会登录一次
-- **安全默认值**：秘密不进 argv / 环境变量 / 模板 / 日志；同一提示默认只答 1 次，防止反复输错锁号；`ssh_direct` guard 拒绝经过跳板的目标
+- **自动应答**：在 pty 里按正则匹配提示，从钥匙串、TOTP 账号、命令或环境变量取值作答。登录后可以把终端交还给你（`handoff`），也可以作为 ssh 的 `ProxyCommand`，让 ssh / scp / rsync / VS Code Remote-SSH 自动通过 MFA 堡垒机。
+- **多步编排**：`run` / `interact` / `ensure` / `browser` 四种 step，支持 `when`、`retry`、`timeout`、`register`，按顺序或按依赖图（`needs`）执行；步骤之间用命名输出传值；失败时执行 `on_fail` 清理。
+- **幂等**：flow 声明了 `check`，已满足就跳过。
+- **批量**：`--targets` 对一组目标并发执行同一个 flow，给汇总表或 `--json`。
+- **安全默认值**：秘密不进 argv、环境变量、模板和日志；同一提示默认只答 1 次，输错也不会锁号。
 
 ## 安装
 
@@ -20,7 +20,7 @@
 curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 ```
 
-二进制来自 GitHub Releases；第一个 release 发布前，请加 `--from-source`（需要 Go 1.27+）。脚本会下载最新 release，用 release 里的 `checksums.txt` 校验 sha256，然后把 `autoflow` 装到 `~/.local/bin`，不需要 sudo。选项写在 `sh -s --` 后面：
+脚本会下载最新 release、校验 sha256，然后把 `autoflow` 装到 `~/.local/bin`，不需要 sudo。选项写在 `sh -s --` 后面：
 
 | 选项 | 含义 |
 |---|---|
@@ -29,26 +29,20 @@ curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 | `--from-source` | 不下载二进制，改用 `go install` 编译（需要 Go 1.27+） |
 | `--uninstall` | 删除二进制；配置、状态和 OTP 账号都保留 |
 
-装了 Go 1.27+ 也可以直接 `go install github.com/fqix/autoflow/cmd/autoflow@latest`，或者在 clone 的仓库里执行 `go install ./cmd/autoflow`。发布新版本时推送 `v*` tag，[.github/workflows/release.yml](.github/workflows/release.yml) 会用 [scripts/release.sh](scripts/release.sh) 打包。
+装了 Go 1.27+ 也可以：`go install github.com/fqix/autoflow/cmd/autoflow@latest`。
 
 ### 容器
 
-amd64 和 arm64 的镜像由 [.github/workflows/image.yml](.github/workflows/image.yml) 发布到 `ghcr.io/fqix/autoflow`：每次发版有 `:vX.Y.Z` 和 `:latest`，main 分支对应 `:main`。镜像在 `debian:trixie-slim` 上放 autoflow 二进制，带 shell 和 `ssh`，以非 root 用户运行，配置从 `/config` 读取。
+amd64 和 arm64 的镜像发布在 `ghcr.io/fqix/autoflow`：每次发版有 `:vX.Y.Z` 和 `:latest`，main 分支对应 `:main`。镜像里是 autoflow 二进制加 shell 和 `ssh`，以 uid 10001 运行，配置从 `/config` 读取。
 
 ```bash
 docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run <flow>
+docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .   # 或者自己构建；访问不了 proxy.golang.org 时加 --build-arg GOPROXY=direct
 ```
 
-用仓库里的 `Dockerfile` 自己构建：
-
-```bash
-docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .
-docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # Go 阶段是交叉编译；只有很小的运行阶段需要模拟
-```
-
-构建环境访问不了 `proxy.golang.org` 时，加 `--build-arg GOPROXY=direct`，或者填一个镜像代理的地址。
-
-容器里没有系统密钥库，所以 `keychain`、`otp` 两种密钥源和 `autoflow otp` 都用不了：秘密用 `env` 或 `command` 源提供，TOTP 验证码用 `totp` 源、种子来自前两者之一。browser step 需要 Chromium，镜像里没有带。含 `handoff` 的 flow 要用 `docker run -it`。镜像以 uid 10001 运行，挂载进去的配置和其他文件要让这个用户读得到。
+- 容器里没有系统密钥库：`keychain`、`otp` 两种来源和 `autoflow otp` 用不了。秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。
+- 没有 Chromium，所以不能用 browser step。含 `handoff` 的 flow 要用 `docker run -it`。
+- 挂载进去的文件要让 uid 10001 读得到。
 
 ### 平台支持
 
@@ -61,7 +55,7 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow . 
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`、`gnome-screenshot`、`spectacle` 或 ImageMagick `import`，加 `zbarimg` |
 | `browser` step（网页登录） | `autoflow browser install`（Playwright 驱动 + Chromium） | 同左，另可加 `--with-deps` 安装 Chromium 依赖的系统库 |
 
-Linux 上 `secret-tool` 需要有运行中的 Secret Service 和已解锁的密钥集合，桌面会话会自动提供。无桌面的服务器需要自己启动，例如在 `dbus-run-session` 里执行 `gnome-keyring-daemon --unlock`。
+无桌面的 Linux 服务器需要自己启动 Secret Service，例如在 `dbus-run-session` 里执行 `gnome-keyring-daemon --unlock`。
 
 ## 快速开始
 
@@ -74,9 +68,7 @@ autoflow run teleport --dry-run     # 看执行计划：会跑 guard 和 check�
 autoflow run teleport               # 执行；已登录时直接跳过
 ```
 
-更多示例（VPN、数据库 shell、网络设备、Kubernetes 批量、带回滚的部署、一次性凭据、安装程序）见 [examples/](examples/README.md)。
-
-配置路径默认是 `$AUTOFLOW_CONFIG`，否则 `~/.config/autoflow`。路径可以是单个文件，也可以是目录：目录下所有 `*.yaml` / `*.yml` 按文件名顺序合并，同名的 var / secret / flow / inventory 分组会报错。
+更多示例见 [examples/](examples/README.md)。配置路径是 `$AUTOFLOW_CONFIG`，否则 `~/.config/autoflow`：可以是单个文件，也可以是目录，目录下的 `*.yaml` / `*.yml` 会合并（重名报错）。
 
 ## 配置参考
 
@@ -153,7 +145,8 @@ flows:
 | `autoflow secrets check [name...]` | 验证秘密来源，只显示来源和长度 |
 | `autoflow proxy <flow> [-p k=v] [-v]` | 作为 ssh ProxyCommand 运行，见下文 |
 | `autoflow browser install \| status` | 下载 / 检查 `browser` step 使用的 Chromium |
-| `autoflow completion bash \| zsh \| fish` | 输出 shell 补全脚本，见下文 |
+| `autoflow otp ...` | 管理 TOTP 账号及其主密钥，见下文 |
+| `autoflow completion bash \| zsh \| fish` | 输出 shell 补全脚本 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
 
@@ -165,11 +158,11 @@ source <(autoflow completion zsh)                                     # zsh：�
 autoflow completion fish > ~/.config/fish/completions/autoflow.fish   # fish：执行一次
 ```
 
-按 Tab 可以补全：子命令及其选项、flow 名（`run` 只列可直接执行的 flow，`check` 只列有 check 的，`proxy` 只列带 proxy step 的）、`-p` 的参数名和允许的取值、`--target-param`、`--targets`（inventory 分组和成员，逗号后面也能继续补全），以及 `secrets check` 的 secret 名。名字取自当前使用的配置，命令行前面写了 `-c <路径>` 就按它读取；配置读不出来时不补全任何内容。同一行开头的 `AUTOFLOW_CONFIG=...` 前缀只有 fish 能读到（bash 和 zsh 不会把它传给补全函数，这两种 shell 里请先 export 变量或改用 `-c`）；macOS 自带的 bash 3.2 在命令前有 `VAR=x` 前缀时完全不补全。zsh 也可以把脚本保存为 `$fpath` 某个目录下的 `_autoflow`，只需保存一次。
+按 Tab 可以补全子命令、选项、flow 名、`-p` 的参数名和取值、`--targets` 以及 secret 名，名字取自当前使用的配置（命令行前面的 `-c <路径>` 会生效）。bash 和 zsh 读不到同一行开头的 `AUTOFLOW_CONFIG=...` 前缀：先 export，或改用 `-c`。
 
 ## OTP 账号管理
 
-autoflow 可以自己管理 TOTP 账号，cotp 不再是必需的。每个账号是系统密钥库里的一个条目：service 为 `autoflow-otp`，account 为账号名，值是 `otpauth://` 链接；issuer、位数等不敏感的参数和它放在一起（macOS 放在钥匙串条目的注释里，Linux 放在 `meta` 属性里），列出账号时不需要读取密钥。
+autoflow 把 TOTP 账号存在系统密钥库里（service `autoflow-otp`），cotp 不再是必需的。在 flow 里这样引用：`secrets: {x: {otp: {name: teleport}}}`。
 
 ```bash
 autoflow otp add teleport                 # 提示输入 otpauth:// 链接或 Base32 密钥（不回显）
@@ -187,17 +180,15 @@ autoflow otp import-cotp --dry-run        # 预览把 cotp 里的账号全部迁
 autoflow otp import-cotp --issuer 'teleport*'              # 只导入匹配的账号
 ```
 
-- `add` 不接受把密钥写在参数里：只从不回显的终端或管道读取，再通过 stdin 写入密钥库（macOS 用 `security -i`，Linux 用 `secret-tool store`），密钥不会出现在命令行参数和 `ps` 里。保存后会显示当前验证码，方便和手机核对。
-- 二维码在 macOS 上用自带的 CoreImage 识别（通过 `osascript` 调用），不用安装任何工具；Linux 上用 `zbarimg` 识别，缺少工具时报错信息会写明要装什么。PNG、JPEG、小尺寸截图都能识别。`clipboard` 和 `screen` 的图片只放在私有临时目录里，识别完立即删除。macOS 上 `screen` 提示没有图片时，给终端开启「屏幕录制」权限。文件名恰好是 `clipboard` 或 `screen` 时写成 `./clipboard`。`add --qr` 要求二维码里恰好一个账号：普通的 `otpauth://` 二维码，或只含一个账号的 Google Authenticator 导出二维码（`otpauth-migration://`）。
-- `import --qr` 把图片里的账号全部存下来：Google Authenticator 的导出二维码（应用里：转移账号 → 导出账号）和普通的 `otpauth://` 二维码都可以，一张图里放得下几个就识别几个。账号多时应用会把导出拆成多个二维码，autoflow 会提示读到的是第几个（"export code 1 of 3"），逐个导入即可。账号按签发方命名（`github`）；同一批里签发方重复或名字已被占用时，用「签发方-账号」（`github-alice`）。已经存过的账号（签发方和账号都相同）沿用原来的名字：提示已存在并保持不动，加 `--force` 才覆盖，所以重复导入不会产生重复账号，也不会覆盖别的账号。`--issuer <glob>` 筛选账号，`--dry-run` 预览命名。HOTP 账号和 MD5 算法会跳过并提示。导入后用 `autoflow otp list --codes` 和手机核对。
-- `list` 只读取和密钥放在一起的参数。`list --codes` 还会读取每个账号的密钥来计算验证码（加 `--json` 时多出 `code` 和 `left` 两个字段，`left` 是剩余有效秒数），并把验证码输出到 stdout，只在自己的终端里用；某个账号算不出验证码时显示 `-`，命令以 1 退出。
-- `import-cotp` 用密钥库里的主密码（`--cotp-master`，默认 `cotp-master`）执行 `cotp export --otp-uri --path /dev/stdout`，导出的明文只在内存里，不写文件。命名规则和已有账号的处理与 `import --qr` 相同。
-- 在 flow 里引用：`secrets: {x: {otp: {name: teleport}}}`，同样受下文的 OTP 防重放保护。
-- `--keychain <路径>`（仅 macOS）可以指定钥匙串文件，不用默认钥匙串（测试就是用临时钥匙串这样做的）。
+- `add` 从不回显的终端、管道或二维码读取密钥，不接受写在参数里；保存后会显示当前验证码，方便和手机核对。`--qr` 只接受一个账号：普通的 `otpauth://` 二维码，或只含一个账号的 Google Authenticator 导出二维码。macOS 上 `--qr screen` 需要给终端开启「屏幕录制」权限。
+- `import --qr` 把图片里的账号全部导入：Google Authenticator 的导出二维码（转移账号 → 导出账号）和普通二维码都可以。账号多时导出会拆成多个二维码，逐个导入即可。账号按签发方命名（`github`），名字被占用时用「签发方-账号」（`github-alice`）。已经存过的账号沿用原名并保持不动，加 `--force` 才覆盖，所以重复导入是安全的。`--issuer <glob>` 筛选，`--dry-run` 预览；HOTP 和 MD5 会跳过。
+- `import-cotp` 以同样的规则迁移 cotp 里的账号（主密码取自密钥库，`--cotp-master`，默认 `cotp-master`）。
+- `list` 不读取密钥。`list --codes` 和 `code` 会把验证码输出到 stdout，只在自己的终端里用。
+- `--keychain <路径>`（macOS）指定默认钥匙串以外的钥匙串文件。
 
 ### 主密钥
 
-默认情况下，每个账号以明文 `otpauth://` 链接存放，任何以你身份运行的进程都能不经询问地从密钥库里读出来（macOS 上就是 `security find-generic-password -w`）。主密钥用来堵上这个缺口：启用后密钥库里只有密文（AES-256-GCM，每个账号一把派生密钥），所有 `otp` 命令和用到账号的 flow 都必须拿到主密钥才能工作。
+默认情况下，账号以明文 `otpauth://` 链接存放，任何以你身份运行的进程都能不经询问地从密钥库里读出来。启用主密钥后密钥库里只有密文（AES-256-GCM，每个账号一把派生密钥），所有 `otp` 命令和用到账号的 flow 都需要主密钥。
 
 ```bash
 autoflow otp key new | pass insert -m autoflow/otp-key                            # 生成新密钥，只显示一次；存进密码管理器
@@ -208,40 +199,35 @@ autoflow otp key status                                                         
 AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow otp key rotate
 ```
 
-- 密钥从 `AUTOFLOW_OTP_KEY` 读取；没有设置时，从 `AUTOFLOW_OTP_KEY_FILE` 指向的文件读取，该文件不能被同组或其他用户读取（例如用 `defaultMode: 0400` 挂载的 Kubernetes secret、systemd credential）。autoflow 自己从不保存密钥。
-- 两个变量都没设置、配置里也没有用 `otp_key` 指定密钥来源（见下文）、而命令要用的账号已受保护时，autoflow 会先在终端上提示输入密钥（走 `/dev/tty`，不回显），然后才做别的事：提示出现在 flow 开始之前，不会卡在登录中途。1 分钟内没有输入就直接报错；输入的不是这个密钥库的密钥也会立刻拒绝。即将成为密钥库密钥的那一把（对明文账号执行 `otp key migrate`、`rotate` 的新密钥）要输入两次。不发送 OTP 的 flow、`--dry-run` 和 `otp key status` 不会提示。没有终端时（CI、后台服务）不提示，命令直接失败并指出这两个变量。
-- 像上面那样由密码管理器按次注入。不要在 shell 配置里 `export`：那样从这个 shell 启动的所有进程都拿得到密钥，正是主密钥要防止的情况。autoflow 启动时会把 `AUTOFLOW_OTP_KEY` 从自身环境里去掉，所以步骤命令、`command` 密钥源和 `autoflow proxy` 下的 ssh 都不会继承它。autoflow 运行期间，同一用户的其他进程仍能看到它启动时的环境（`ps eww`）；用文件方式可以避开这一点。
-- `migrate` 之后，拿不到密钥的命令以退出码 2 失败；密钥不对时会明确报「密钥不匹配」：密钥库里记录了密钥标识，它由密钥派生，但无法反推出密钥。把一个账号的密文拷到另一个账号下也解不开。`otp list` 显示的签发方、账号名等参数仍以明文放在条目旁边；`otp list --codes` 以解密出来的为准，两者不一致时会提示。
-- `rotate` 用 `AUTOFLOW_OTP_KEY_NEW`（或 `AUTOFLOW_OTP_KEY_NEW_FILE`）里的新密钥重新加密全部账号，中断后可以重新执行。没有恢复成明文存放的办法，丢了密钥也无法找回：密钥一丢，所有账号都要重新绑定。
-- 从未迁移过的密钥库不需要密钥，照常工作。ssh 经过 `ProxyCommand autoflow proxy` 时，带着变量启动 ssh；做不到的场合（VS Code Remote-SSH）用 `AUTOFLOW_OTP_KEY_FILE`。
+- **密钥的来源**，按顺序：`AUTOFLOW_OTP_KEY`；`AUTOFLOW_OTP_KEY_FILE` 指向的文件（不能被同组或其他用户读取）；配置里 `otp_key` 指定的 secret（写了才读）；终端提示（不回显，1 分钟没输入就报错；即将成为密钥库密钥的那一把要输入两次）。autoflow 自己从不保存密钥。
+- 取密钥发生在 flow 开始之前，不会卡在登录中途。既没有密钥也没有终端时（CI、后台服务），命令以退出码 2 退出，什么都不执行。不发送 OTP 的 flow、`--dry-run` 和 `otp key status` 不需要密钥。
+- 像上面那样按次提供密钥，不要在 shell 配置里 `export`。autoflow 会把 `AUTOFLOW_OTP_KEY` 从它启动的所有程序的环境里去掉，但同一用户的其他进程仍能看到 autoflow 自己启动时的环境（`ps eww`）；用文件方式可以避开。
+- 密钥不对时会明确报错；把一个账号的密文拷到另一个账号下也解不开。签发方和账号名仍以明文放在条目旁边。
+- `rotate` 用 `AUTOFLOW_OTP_KEY_NEW`（或 `_NEW_FILE`）里的新密钥重新加密，中断后可以重新执行。没有恢复成明文的办法，也无法找回：密钥一丢，所有账号都要重新绑定。
+- 从未迁移过的密钥库不需要密钥，照常工作。
 
-密钥也可以来自配置里的一个 secret：用顶层的 `otp_key` 指定它的名字。autoflow 会在两个环境变量之后、终端提示之前向它取密钥。不写 `otp_key` 就什么都不读。任何能给出值的密钥源都可以用（`keychain`、`command`、`env`）：
+不想每次输入密钥，可以用顶层的 `otp_key` 指定一个保存它的 secret（`keychain`、`command`、`env` 来源都可以）。不写就什么都不读；`otp` 系列命令会为这一个设置读取配置（`-c`）：
 
 ```yaml
 secrets:
-  otp-master: {keychain: {service: autoflow, account: AUTOFLOW_OTP_KEY}}   # macOS 钥匙串 / Linux Secret Service
-  # otp-master: {command: "pass show autoflow/otp-key"}                    # 或者密码管理器的命令行
+  otp-master: {keychain: {service: autoflow, account: AUTOFLOW_OTP_KEY}}   # 或 {command: "pass show autoflow/otp-key"}
 otp_key: otp-master
 ```
 
 ```bash
-security add-generic-password -s autoflow -a AUTOFLOW_OTP_KEY -w                                # macOS：把 -w 放在最后，security 会提示输入值
-secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY   # Linux：stdin 是终端时会提示 "Password:"
-autoflow otp key status                                                                         # 显示配置指定的密钥是否正确
+security add-generic-password -s autoflow -a AUTOFLOW_OTP_KEY -w                                # macOS：会提示输入值
+secret-tool store --label 'autoflow OTP master key' service autoflow account AUTOFLOW_OTP_KEY   # Linux：会提示输入值
 ```
 
-`autoflow otp` 系列命令会为这一个设置读取配置（照常用 `-c` 指定）。配置不存在或没通过 lint、密钥源里没有密钥时，会给出提示并跳过，转而在终端询问；密钥源给出的是另一把密钥、或超过 1 分钟没有结果时，直接报错。
-
-要清楚这样做放弃了什么：`otp_key` 是为了方便，不是一道防线。按上面方式添加的钥匙串条目不经询问就能读到（`security` 会静默读取，Secret Service 也会把已解锁集合里的条目交给会话里的任何程序），密钥和账号放在一起之后，任何以你身份运行的进程又都能拿到验证码了，无论是运行 autoflow 还是把两个条目都读出来；剩下的好处只是种子不再以明文存放。每次都要你确认的密钥源才能保住保护效果。macOS 上创建条目时加 `-T ""` 就不信任任何应用：之后 autoflow 每次读取密钥，macOS 都会要求输入钥匙串密码（选「允许」，不要选「始终允许」）。gnome-keyring 没有这种按条目的设置；Linux 上用 `command` 密钥源接一个每次都询问的密码管理器（例如把 gpg-agent 缓存时间设短的 `pass`）。
+`otp_key` 是为了方便，不是一道防线：这样添加的钥匙串条目不经询问就能读到，任何以你身份运行的进程又都能拿到验证码了，剩下的好处只是种子不再以明文存放。每次都要你确认的来源才能保住保护效果：macOS 上创建条目时加 `-T ""`（之后每次读取都会要求输入钥匙串密码，选「允许」，不要选「始终允许」），Linux 上用 `command` 来源接一个会询问的密码管理器。
 
 ## 编排进阶
 
 ### 失败清理（on_fail）
 
-- 任一 step 失败（重试用尽之后），或者执行完 check 仍不满足时，按顺序执行 `on_fail`。
-- 模板里可用 `{{.fail.step}}`（失败的步骤）和 `{{.fail.error}}`（错误首行），也能引用之前登记的 `.reg`。
-- 每个清理步骤独立执行：失败只记一行 🟡，继续下一步；flow 最终返回的仍是原来的错误。
-- Ctrl-C 之后清理照样执行（单独 2 分钟超时）。dry-run 只展示 on_fail 计划。
+- 任一 step 失败（重试用尽之后）或执行完 check 仍不满足时，按顺序执行 `on_fail`；Ctrl-C 之后也会执行。
+- 模板里可用 `{{.fail.step}}`、`{{.fail.error}}` 和之前登记的 `.reg`。
+- 清理步骤失败只记一行 🟡，继续下一步；flow 返回的仍是原来的错误。
 
 ### 环境变量与工作目录（env / cwd）
 
@@ -253,20 +239,18 @@ steps:
     cwd: "~/src/{{.params.repo}}"
 ```
 
-- `env` 和 `cwd` 用于 `run` 和 `interact` 步骤，`steps` 和 `on_fail` 里都能用。程序拿到的是 autoflow 自己的环境再加上 `env`（同名变量以这里为准；值为空就是设成空）。它们只影响这一步，后面的步骤和经 `ensure` 执行的 flow 都不会继承。
-- 值是模板，可以引用 vars、params 和前面步骤的结果；也正因为是模板，拿不到秘密：敏感 register 和敏感输出在这里同样会被 lint 拒绝。不要把凭据放进 `env`，同一用户的其他进程能读到程序的环境变量。
-- `cwd` 可以用 `~/` 开头；相对路径相对于启动 autoflow 时所在的目录。目录不存在时，这一步在启动程序之前就失败。`AUTOFLOW_OUTPUT` 是保留名字，不能设置。
-- `--dry-run` 会在命令下面显示这两项；用模板函数 `env` 读取的值不显示，只显示为 `‹from environment›`。
+- `env` 和 `cwd` 只作用于所在的这一个 `run` 或 `interact` 步骤。程序拿到的是 autoflow 的环境再加上 `env`；值为空就是把变量设成空。
+- 值是模板，拿不到秘密；不要把凭据放进 `env`。
+- `cwd` 可以用 `~/` 开头；目录不存在时这一步失败。`AUTOFLOW_OUTPUT` 是保留名字。
 
 ### 敏感输出（sensitive + send_reg）
 
-- 带 `register` 的 `run` 加上 `sensitive: true`：stdout 只保存在内存里，stderr 丢弃，都不转发、不进日志和批量结果。
-- 模板里引用 `{{.reg.名字.out}}` 会被 lint 拒绝；它只能通过 interact 的 `send_reg` 发送给提示，发送后在输出里同样显示为 `******`。flow 结束时清零。
-- 适合「先用命令取一次性 token，再交给交互式登录」这类场景。
+- 带 `register` 的 `run` 加上 `sensitive: true`，输出只保存在内存里：不转发、不进日志，模板里也不能引用。
+- 它只能用 `send_reg` 发送给提示，适合「先用命令取一次性 token，再交给交互式登录」。
 
 ### 步骤间传值（outputs）
 
-`register` 保存的是步骤的整段输出；命名输出只传你挑出来的值，做法同 GitHub Actions 的 `$GITHUB_OUTPUT`。带 `id` 的 `run` 或 `interact` 步骤把行追加到 `$AUTOFLOW_OUTPUT`，并声明这些键：
+`register` 保存步骤的整段输出；命名输出只传你挑出来的值，做法同 GitHub Actions 的 `$GITHUB_OUTPUT`。带 `id` 的 `run` 或 `interact` 步骤把行追加到 `$AUTOFLOW_OUTPUT`，并声明这些键：
 
 ```yaml
 steps:
@@ -278,15 +262,14 @@ steps:
   - run: [kubectl, set, image, deploy/web, "web=ghcr.io/example/web@{{.steps.resolve.outputs.digest}}"]
 ```
 
-- 格式：每行 `key=value`；多行值用 `key<<分隔符` ... `分隔符`。同一个键以最后一行为准。键以字母或 `_` 开头。
-- `{{.steps.<id>.outcome}}` 是 `success`、`failure`、`cancelled`（因其他步骤失败或 Ctrl-C 被中止）或 `skipped`（步骤没执行时为空），`.rc` 是退出码，`when` 和 `on_fail` 可以据此对任意前面的步骤做分支。失败前已经写出的输出会保留。
-- 声明了却没写出的输出会让该步骤失败；没声明的输出被忽略，记一行 🟡。
-- `sensitive_outputs: [键]` 的值不进模板、日志和批量结果，只能用 `send_reg: <id>.<键>` 发送给提示。`$AUTOFLOW_OUTPUT` 是管道（`/dev/fd/3`）而不是文件，值不会落盘，flow 结束时清零。
-- lint 会检查每个 `{{.steps...}}` 引用：id 存在、该步骤在前面执行（依赖图里要直接或间接 needs 它）、键已声明。每步最多 1 MiB；`--dry-run` 用 `‹resolve.digest›` 这样的占位值显示。示例见 [examples/outputs.yaml](examples/outputs.yaml)。
+- 格式：每行 `key=value`；多行值用 `key<<分隔符` ... `分隔符`。
+- `{{.steps.<id>.outcome}}` 是 `success`、`failure`、`cancelled` 或 `skipped`，`.rc` 是退出码，`when` 和 `on_fail` 可以据此对前面任意步骤做分支。
+- 声明了却没写出的输出会让该步骤失败。`sensitive_outputs: [键]` 的值不进模板和日志，用 `send_reg: <id>.<键>` 发送。
+- lint 会检查每个 `{{.steps...}}` 引用。示例见 [examples/outputs.yaml](examples/outputs.yaml)。
 
 ### 依赖图（needs）
 
-给 step 加 `id`，用 `needs` 列出它依赖哪些步骤；flow 里只要有一步用了 `needs`，整个 flow 就按依赖图执行。一个步骤等它依赖的步骤都完成后才开始，互不依赖的步骤并行执行（上限 `max_parallel`，默认 4），再在后面汇合。没用 `needs` 的 flow 仍按顺序执行。
+给 step 加 `id`，用 `needs` 列出它依赖哪些步骤：flow 就按依赖图执行，互不依赖的步骤并行（上限 `max_parallel`，默认 4）。
 
 ```yaml
 flows:
@@ -298,31 +281,20 @@ flows:
       - {id: summary, needs: [cluster-a, cluster-b], run: [sh, -c, 'echo "$1 / $2"', sh, "{{.reg.nodes_a.rc}}", "{{.reg.nodes_b.rc}}"]}
 ```
 
-- 出现第一个失败时，立即取消其他正在运行的步骤（杀掉进程组），不再启动新步骤，然后按顺序执行 `on_fail`。设了 `ignore_error` 的失败、被 `when` 跳过的步骤都算完成，下游照常执行。
-- 一个步骤只能读取它（直接或间接）依赖的步骤的 register 和输出（`{{.reg.x...}}`、`{{.steps.x...}}`、`send_reg`），否则并行时可能读到还没产生的值，lint 会拒绝。lint 还会拒绝不存在或成环的 `needs`、重复的 id、`on_fail` 里的 `needs`，以及 handoff / proxy 步骤（它们独占终端）。
-- 执行前先打印依赖图，每步一行：所在层级、依赖哪些步骤，以及 `when` / `ignore_error` 标记：
-
-  ```
-  📊 graph: 3 steps in 2 levels, up to 3 at a time
-    L1  cluster-a
-    L1  cluster-b
-    L2  summary    <- cluster-a, cluster-b
-  ```
-
-- 每行输出带步骤 id 前缀，并行输出不会混在同一行。`--dry-run` 还会逐层打印哪些步骤一起执行，register 用 `‹nodes_a output›` 这样的占位值显示。
-- 秘密的处理不变：OTP 来源仍然逐个取值，不会重复发送同一个验证码。示例见 [examples/dag.yaml](examples/dag.yaml)。
+- 出现第一个失败时取消其他正在运行的步骤，不再启动新步骤，然后执行 `on_fail`。设了 `ignore_error` 的失败、被 `when` 跳过的步骤，下游照常执行。
+- 一个步骤只能读取它依赖的步骤的 register 和输出；lint 会拒绝其余引用，也会拒绝成环、重复 id，以及依赖图里的 handoff / proxy 步骤。
+- 执行前会打印依赖图，输出的每一行带步骤 id 前缀。示例见 [examples/dag.yaml](examples/dag.yaml)。
 
 ### 交还终端（handoff）
 
-- interact 加上 `handoff: true`：命中 `success` 规则后（没配 `success` 时，每条应答都用过一次后），把终端交还给你，例如自动过完 OTP 后直接进入远程 shell。
-- 交还后：终端切到 raw 模式，按键原样透传；窗口大小跟随你的终端（0×0 这种无效尺寸会被忽略）；不再自动应答、不再检查 `fail`、不再有超时；输出仍屏蔽已发送的秘密，但不再过滤控制序列，全屏程序可以正常显示。
-- 只能在交互式终端里用：stdin 不是终端时直接报错。含 handoff 的 flow（包括经 ensure 间接包含的）不能批量执行；一次运行最多只能有一个 handoff。
-- 没配 `success` 时，要等每条应答都用过才交还。如果提示可能根本不出现（例如 ssh 复用已有的 ControlMaster 连接、不再问 OTP），要么强制新建连接（`-o ControlMaster=no -o ControlPath=none`），要么加一条 `success` 规则（例如匹配 shell 提示符），否则会一直等到超时。
-- 交还之后，程序的退出码不再算作失败：这段会话由你操作（例如 ssh 会返回远程最后一条命令的退出码）。
+- interact 加上 `handoff: true`：命中 `success` 规则后（没配时，每条应答都用过一次后），把终端交还给你，例如自动过完 OTP 后直接进入远程 shell。
+- 交还后按键原样透传，不再自动应答、不再检查 `fail`、不再有超时；程序的退出码也不再算作失败。
+- 只能在交互式终端里用，不能批量执行，一次运行最多一个 handoff。
+- 如果提示可能根本不出现（ssh 复用了 ControlMaster 连接），加一条 `success` 规则（例如匹配 shell 提示符），否则会一直等到超时。
 
 ### 浏览器登录（browser step）
 
-对于你自己运维的 Web 系统（内部 Grafana、JumpServer Web 控制台、带 TOTP 的 SSO 页面），`browser` step 通过 [Playwright](https://playwright.dev) 驱动无界面的 Chromium，用的秘密和 `interact` 一样；`check.browser` 会复用保存下来的会话，只有会话失效时才重新登录。浏览器只需安装一次：`autoflow browser install`（Playwright 驱动 + Chromium 及其无界面版本，约 800 MB，放在用户缓存目录；Linux 上加 `--with-deps` 会顺带安装 Chromium 需要的系统库）；`autoflow browser status` 检查能否启动。
+对于你自己运维的 Web 系统（内部 Grafana、带 TOTP 的 SSO 页面），`browser` step 通过 [Playwright](https://playwright.dev) 驱动无界面的 Chromium，用的秘密和 `interact` 一样。浏览器只需安装一次：`autoflow browser install`（约 800 MB；Linux 上加 `--with-deps` 安装系统库）。
 
 ```yaml
 flows:
@@ -343,15 +315,15 @@ flows:
           fail: ['Invalid username or password', '(?i)captcha']
 ```
 
-- 动作：`goto`、`fill`（`text` / `send` / `send_reg`，和 interact 的应答一样）、`click`、`press`、`wait_for`（等某个选择器可见）、`wait_url`（等 URL 匹配正则）。选择器是 Playwright 选择器（CSS、`text=...`、`role=...`）。
-- 每个动作之后以及等待期间，都会用 `fail` 匹配页面文字：密码错误或出现人机验证时立即中止（退出码 4），已经输入过秘密就不再重试。
-- 所有动作成功后才把会话保存到 `~/.local/state/autoflow/browser/<state>.json`（权限 0600；里面有 cookie，要当密码对待）。`check.browser` 带着它打开 `goto`，页面稳定停在 `expect_url` 上和 / 或显示出 `expect_selector` 时通过（会等网络空闲、结果保持一秒，所以加载后才跳去登录页的单页应用也能识别）。`state` 可以用模板，例如 `web-{{.params.host}}`，每个目标保留一份会话。
-- `headed: true` 会打开可见窗口，用于调试或手动完成某一步。秘密不会出现在日志和报错里。
-- Google、GitHub 这类公共登录会主动拦截自动化浏览器，autoflow 也不会伪装自己；这些场景请用 token（见 [examples/github.yaml](examples/github.yaml)、[examples/google-cloud.yaml](examples/google-cloud.yaml)）。完整示例见 [examples/web-login.yaml](examples/web-login.yaml)；OAuth 设备授权批准和客户端凭据见 [examples/oauth.yaml](examples/oauth.yaml)。不写 `state` 时每次都用全新的浏览器，也不保存会话。
+- 动作：`goto`、`fill`（`text` / `send` / `send_reg`）、`click`、`press`、`wait_for`（选择器）、`wait_url`（正则）。选择器是 Playwright 选择器。
+- 每个动作之后都会用 `fail` 匹配页面文字：密码错误或出现人机验证时立即中止（退出码 4），不重试。
+- 配了 `state` 时，会话保存到 `~/.local/state/autoflow/browser/<state>.json`（权限 0600，要当密码对待），`check.browser` 会复用它（打开 `goto`，停在 `expect_url` 上和 / 或出现 `expect_selector` 即通过），只有会话失效才重新登录。`state` 可以用模板，例如 `web-{{.params.host}}`。
+- `headed: true` 打开可见窗口，用于调试。
+- Google、GitHub 这类公共登录会拦截自动化浏览器，这些场景请用 token。示例：[web-login.yaml](examples/web-login.yaml)、[oauth.yaml](examples/oauth.yaml)、[github.yaml](examples/github.yaml)。
 
 ### ssh ProxyCommand（autoflow proxy）
 
-`autoflow proxy` 让普通的 ssh、scp、rsync、git 和 VS Code Remote-SSH 直接经过 MFA 堡垒机访问内网主机，不用手动输入：autoflow 充当 ssh 的 `ProxyCommand`，自动应答堡垒机的提示，然后把加密流原样透传。
+`autoflow proxy` 充当 ssh 的 `ProxyCommand`：自动应答堡垒机的提示，然后透传数据流，让 ssh、scp、rsync、git 和 VS Code Remote-SSH 不用手动输入就能经过 MFA 堡垒机。
 
 ```
 # ~/.ssh/config
@@ -373,12 +345,11 @@ flows:
           proxy: true
 ```
 
-- proxy step 启动的程序以 ssh 的数据流作为 stdin / stdout，stderr 和控制终端则是 pty，所以 ssh 从 `/dev/tty` 读取的提示照样会被自动应答。stdout 上出现第一个字节（目标主机的 SSH banner）即视为登录完成：此后不再匹配应答和 `fail`，超时也不再生效，长连接不会被切断。
-- 其他输出（日志、前面步骤如 `ensure` 登录的输出、程序的 stderr）都写到 stderr。不加 `-v` 时 autoflow 不输出任何内容，只有登录失败时才打印暂存的日志。
-- 并发连接（VS Code、rsync、ansible）按 flow 逐个登录；跨进程的 OTP 账本（状态目录里的 `otp-ledger.json`，只存哈希；状态目录默认是 `~/.local/state/autoflow`，可用 `--state-dir` 指定）保证两个进程不会发送同一个验证码（服务端会拒绝重复的验证码）。`run` 也使用同一个账本。
-- 加上 `guards: [{ssh_direct: bastion}]`，确保密码只发给直连的堡垒机；它也能发现 `Host` 通配同时匹配了堡垒机自己的情况，避免 ssh 递归调用 autoflow。
-- 给堡垒机的 ssh 配置加上 `ControlMaster auto` / `ControlPersist`，后续连接复用已有登录，完全不需要 OTP。完整示例见 [examples/ssh-proxycommand.yaml](examples/ssh-proxycommand.yaml)。
-- proxy step 必须是 flow 的最后一步，不能配 `retry`；flow 不能有顶层 `check`（需要的登录放在 `ensure` 里），不能用 handoff，不能批量执行，也不能用 `autoflow run` 执行。可以用 `--dry-run` 查看计划。
+- 收到目标主机的 SSH banner 即视为登录完成：此后不再匹配应答和 `fail`，超时也不再生效，长连接不会被切断。
+- 登录成功时 autoflow 不输出任何内容；加 `-v` 可以在 stderr 看日志。
+- 并发连接逐个登录；状态目录（`~/.local/state/autoflow`，或 `--state-dir`）里的 OTP 账本保证两个进程不会发送同一个验证码。
+- 加上 `guards: [{ssh_direct: bastion}]`，确保密码只发给直连的堡垒机；给堡垒机配 `ControlMaster auto` / `ControlPersist`，后续连接就不需要 OTP。
+- proxy step 必须是 flow 的最后一步；flow 不能有顶层 `check`，不能用 handoff，不能批量执行，也不能用 `autoflow run` 执行。示例见 [examples/ssh-proxycommand.yaml](examples/ssh-proxycommand.yaml)。
 
 ## 批量执行
 
@@ -390,26 +361,24 @@ autoflow check jms --targets dev --json              # 批量 check，结果 JSO
 
 | 选项 | 说明 |
 |---|---|
-| `--targets` | 逗号分隔；每项是 inventory 分组名（展开为成员）或单个目标值，去重保序 |
-| `--target-param` | 目标代入哪个参数；flow 只有一个参数、或只有一个参数声明了 `allow_from` 时可省略 |
+| `--targets` | 逗号分隔的 inventory 分组名（展开为成员）或单个目标 |
+| `--target-param` | 目标代入哪个参数；flow 只有一个参数时可省略 |
 | `--parallel` | 并发数，默认 4 |
-| `--fail-fast` | 出现失败后不再启动新目标（已在执行的继续），未启动的标记为 `not_run` |
-| `--json` | 汇总以 JSON 输出；命令输出只进 `results[].output`（末尾 64 KB），不再转发 |
+| `--fail-fast` | 出现失败后不再启动新目标 |
+| `--json` | 汇总以 JSON 输出；命令输出在 `results[].output` 里 |
 
-- 所有目标的参数在启动前统一校验，有一个不合法就退出 2，任何目标都不会执行。
-- 过程日志和命令输出按整行加 `[目标] ` 前缀，多个目标交错时也能分辨。
-- 目标状态：`ok`、`skipped`（check 已满足）、`planned`（dry-run）、`failed`、`not_run`；批量 check 为 `satisfied` / `unsatisfied`。
-- 批量退出码：全部成功（或已满足、已计划）为 0，否则为 1；每个目标自己的退出码在汇总表和 JSON 的 `exit_code` 里。
-- 多个目标 `ensure` 同一个 flow（参数也相同）时串行执行：第一个真正执行，其余等它完成后 check 通过即跳过，不会并发登录、重复消耗 OTP。
+- 所有目标先统一校验，有一个不合法就退出 2，任何目标都不会执行。
+- 输出带 `[目标] ` 前缀。状态：`ok`、`skipped`（check 已满足）、`planned`（dry-run）、`failed`、`not_run`。
+- 全部成功退出 0，否则退出 1；每个目标自己的退出码在汇总里。
+- 多个目标 `ensure` 同一个登录 flow 时只登录一次：第一个执行，其余等待后跳过。
 
 ## 安全模型
 
-- 秘密只在应答的那一刻才去取，通过 pty 写给子进程；不出现在命令行参数、环境变量、模板数据里。
-- 发送过的值会从转发输出、错误信息里的输出尾部中替换为 `******`（包括终端回显，以及被拆在两次读取之间的情况）。
-- `max` 默认 1；命中 `fail` 或超过 `max` 时立即中止，而且**不重试**；已经发送过秘密的交互步骤失败后也不重试：重试只会多消耗 OTP，增加锁号风险。
-- OTP 防重放：同一个 cotp / totp secret 串行取值，并且不会发出与上一次相同的验证码（会等到下一个周期，最多 40 秒）。只在单个 autoflow 进程内有效，多个进程同时登录同一账号时仍可能冲突。
-- `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板；批量目标不能以 `-` 开头、不能包含空白，防止被当成命令行选项。
-- 秘密和 TOTP 种子仍然保存在这台机器上（钥匙串 / Secret Service / cotp），第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让 TOTP 种子在密钥库里保持加密，读取它们还需要拿到密钥。
+- 秘密只在应答的那一刻才去取，写进 pty；不出现在命令行参数、环境变量和模板里，输出里显示为 `******`。
+- 命中 `fail`、同一提示超过 `max`（默认 1）次、或已经发送过秘密的步骤失败，都**不重试**：重试只会多消耗 OTP，增加锁号风险。
+- 同一个验证码不会发送两次，单次运行内和跨进程都是如此。
+- `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板。
+- 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密。
 
 ## License
 
