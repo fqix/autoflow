@@ -82,8 +82,8 @@ func readConfiguredKey(ctx context.Context, cfg *config.Config) (k *secret.Maste
 	return k, src, "", nil
 }
 
-// readTypedKey turns what askMasterKey returned into a key. No terminal gives (nil, nil):
-// the command then fails on its own, naming the variables to set.
+// readTypedKey turns what askMasterKey returned into a key. No terminal gives (nil, nil);
+// needMasterKey decides what that means.
 func readTypedKey(what string) (*secret.MasterKey, error) {
 	text, err := askMasterKey(fmt.Sprintf("%s (hidden; gives up after %s): ", what, masterKeyWait))
 	defer secret.Wipe(text)
@@ -155,8 +155,17 @@ func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains 
 		k, err = ask("OTP master key")
 		src = "the terminal"
 	}
-	if err != nil || k == nil {
+	if err != nil {
 		return err
+	}
+	if k == nil {
+		if id != "" {
+			// Protected accounts and no way to get the key (no terminal to ask on): stop here.
+			// Going on would start a login, answer its password prompt and only then fail at
+			// the OTP prompt, which the server counts as a failed attempt.
+			return fmt.Errorf("%w, or run the command in a terminal to be asked for it", secret.ErrOTPLocked)
+		}
+		return nil // nothing is protected yet (otp key migrate): the command reports the missing key
 	}
 	if id != "" && k.ID() != id {
 		k.Wipe()

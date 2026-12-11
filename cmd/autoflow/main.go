@@ -261,7 +261,9 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 					names = append(names, n)
 				}
 			}
-			if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.ExpandSecrets(names)), false, stderr); err != nil {
+			// A key that cannot be had is not fatal here: nothing is sent anywhere, and the
+			// check below reports it for each secret that needs it.
+			if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.ExpandSecrets(names)), false, stderr); err != nil && !errors.Is(err, secret.ErrOTPLocked) {
 				fmt.Fprintln(stderr, "❌", err)
 				return exitUsage
 			}

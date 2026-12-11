@@ -868,6 +868,14 @@ flows:
 	if code, _, errs := run("otp", "code", "teleport", "--keychain", kc); code != exitUsage || !strings.Contains(errs, "AUTOFLOW_OTP_KEY") {
 		t.Fatalf("no terminal: %d %q", code, errs)
 	}
+	// ... and a flow that needs the key does not start at all: it must not send a password
+	// and then give up at the OTP prompt, which the server would count as a failed login.
+	t.Setenv("AUTOFLOW_FAKE", "repeat")
+	code, out, errs = run("run", "login", "-c", cfg)
+	t.Setenv("AUTOFLOW_FAKE", "")
+	if code != exitUsage || !strings.Contains(errs, "protected by a master key") || strings.Contains(out+errs, "Password") || strings.Contains(out+errs, "⏳") {
+		t.Fatalf("a flow without the key and without a terminal must not start: %d %q %q", code, out, errs)
+	}
 
 	// Rotation asks for the key that is missing: here the new one, twice.
 	asked = typeKey(t, other, nil)
