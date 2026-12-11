@@ -31,6 +31,22 @@ Binaries come from GitHub Releases; until the first release is published, add `-
 
 With Go 1.27+ you can also run `go install github.com/fqix/autoflow/cmd/autoflow@latest`, or `go install ./cmd/autoflow` in a clone. Maintainers publish a release by pushing a `v*` tag; [.github/workflows/release.yml](.github/workflows/release.yml) builds the archives with [scripts/release.sh](scripts/release.sh).
 
+### Container
+
+The repository has a `Dockerfile`: the binary on `debian:trixie-slim` with a shell and `ssh`, running as a non-root user and reading its config from `/config`.
+
+```bash
+docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .
+docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED autoflow run <flow>
+docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # the Go stage cross-compiles, no emulation
+```
+
+Where the build cannot reach `proxy.golang.org`, add `--build-arg GOPROXY=direct` or the URL of a mirror.
+
+A container has no OS secret store, so `keychain` and `otp` sources and `autoflow otp` do not work in it: take secrets from `env` or `command` sources, and TOTP codes from a `totp` source whose seed comes from one of those. Browser steps need Chromium, which the image does not carry. A flow with `handoff` needs `docker run -it`. The image runs as uid 10001, so the config and anything else you mount has to be readable by that user.
+
+### Platforms
+
 | Feature | macOS | Linux |
 |---|---|---|
 | pty engine, flows, batch | built in | built in |

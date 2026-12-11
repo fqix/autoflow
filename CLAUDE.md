@@ -39,7 +39,7 @@ Linux end-to-end tests (real Secret Service, real OpenSSH bastion with password 
 docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh   # SKIP_UNIT=1 skips vet/test
 ```
 
-Keep that image's Go version (also in `.github/workflows/ci.yml`) in step with `go.mod`.
+Keep that image's Go version (also in `.github/workflows/ci.yml` and the `Dockerfile`) in step with `go.mod`.
 
 Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles with `CGO_ENABLED=0`
 (the code must stay cgo-free). Archive names carry no version because `install.sh` downloads

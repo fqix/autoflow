@@ -1,0 +1,11 @@
+# Only what the Dockerfile copies needs to reach the build: keep the context small and keep
+# local state out of it.
+.git
+.github
+bin
+dist
+examples
+scripts
+*.md
+*.test
+*.out

@@ -31,6 +31,22 @@ curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh
 
 装了 Go 1.27+ 也可以直接 `go install github.com/fqix/autoflow/cmd/autoflow@latest`，或者在 clone 的仓库里执行 `go install ./cmd/autoflow`。发布新版本时推送 `v*` tag，[.github/workflows/release.yml](.github/workflows/release.yml) 会用 [scripts/release.sh](scripts/release.sh) 打包。
 
+### 容器
+
+仓库里有一个 `Dockerfile`：在 `debian:trixie-slim` 上放 autoflow 二进制，带 shell 和 `ssh`，以非 root 用户运行，配置从 `/config` 读取。
+
+```bash
+docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .
+docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED autoflow run <flow>
+docker buildx build --platform linux/amd64,linux/arm64 -t <registry>/autoflow .   # Go 阶段是交叉编译，不需要模拟
+```
+
+构建环境访问不了 `proxy.golang.org` 时，加 `--build-arg GOPROXY=direct`，或者填一个镜像代理的地址。
+
+容器里没有系统密钥库，所以 `keychain`、`otp` 两种密钥源和 `autoflow otp` 都用不了：秘密用 `env` 或 `command` 源提供，TOTP 验证码用 `totp` 源、种子来自前两者之一。browser step 需要 Chromium，镜像里没有带。含 `handoff` 的 flow 要用 `docker run -it`。镜像以 uid 10001 运行，挂载进去的配置和其他文件要让这个用户读得到。
+
+### 平台支持
+
 | 功能 | macOS | Linux |
 |---|---|---|
 | pty 引擎、编排、批量 | 内置 | 内置 |
