@@ -44,9 +44,6 @@ var compCommands = []cand{
 	{"proxy", "run as an ssh ProxyCommand"},
 	{"browser", "install / check the Chromium used by browser steps"},
 	{"otp", "manage OTP accounts"},
-	{"keep", "keep sessions alive"},
-	{"status", "show keep status"},
-	{"service", "write / remove the background service for keep"},
 	{"completion", "print a shell completion script"},
 	{"version", "print the version"},
 	{"help", "show usage"},
@@ -55,8 +52,6 @@ var compCommands = []cand{
 // compSubcommands are the fixed first arguments of commands that have them.
 var compSubcommands = map[string][]cand{
 	"secrets":    {{"check", "verify each secret source"}},
-	"service":    {{"print", "print the service definition"}, {"install", "write the service definition"}, {"uninstall", "remove the service definition"}},
-	"launchd":    {{"print", "print the service definition"}, {"install", "write the service definition"}, {"uninstall", "remove the service definition"}},
 	"otp":        {{"add", "add an account"}, {"list", "list accounts"}, {"code", "print the current code"}, {"rm", "delete an account"}, {"import", "import every account in QR codes"}, {"import-cotp", "import accounts from cotp"}},
 	"browser":    {{"install", "download the Playwright driver and Chromium"}, {"status", "check that the browser starts"}},
 	"completion": {{"bash", ""}, {"zsh", ""}, {"fish", ""}},
@@ -78,10 +73,7 @@ var compFlags = map[string]compFlag{
 	"parallel":     {"batch concurrency", true},
 	"fail-fast":    {"start no new targets after a failure", false},
 	"json":         {"print JSON", false},
-	"once":         {"run one pass and exit", false},
-	"reset":        {"clear disabled states", false},
-	"test-notify":  {"run the notify command with a test event", false},
-	"state":        {"keep state file", true},
+	"state-dir":    {"directory for browser sessions, the OTP ledger and proxy locks", true},
 	"keychain":     {"macOS keychain file", true},
 	"yes":          {"confirm the deletion", false},
 	"codes":        {"also show each account's current code", false},
@@ -103,11 +95,7 @@ var compCommandFlags = map[string][]string{
 	"secrets": {"c"},
 	"check":   {"p", "targets", "target-param", "parallel", "fail-fast", "json", "c"},
 	"run":     {"p", "dry-run", "force", "targets", "target-param", "parallel", "fail-fast", "json", "c"},
-	"proxy":   {"p", "v", "dry-run", "state", "c"},
-	"keep":    {"once", "reset", "test-notify", "state", "c"},
-	"status":  {"json", "state"},
-	"service": {"force", "state", "c"},
-	"launchd": {"force", "state", "c"},
+	"proxy":   {"p", "v", "dry-run", "state-dir", "c"},
 	"otp":     {"codes", "json", "qr", "issuer", "account", "algorithm", "digits", "period", "force", "yes", "dry-run", "keychain", "cotp-master"},
 	"browser": {"with-deps"},
 }
@@ -199,7 +187,7 @@ func complete(line []string, load func(string) (*config.Config, error)) (string,
 
 	if pending != "" {
 		switch pending {
-		case "c", "state", "keychain", "qr":
+		case "c", "state-dir", "keychain", "qr":
 			return compFiles, nil
 		case "p":
 			return completeParam(loadCfg(), flowOf(), given["p"], cur)

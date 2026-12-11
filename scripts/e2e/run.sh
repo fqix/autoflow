@@ -3,7 +3,7 @@
 #
 #   docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh
 #
-# Steps: install tools -> (unit tests) -> build -> Secret Service / QR / systemd checks ->
+# Steps: install tools -> (unit tests) -> build -> Secret Service / QR checks ->
 # real OpenSSH bastion with password + TOTP behind `ProxyCommand autoflow proxy`.
 # SKIP_UNIT=1 skips `go vet` / `go test` (CI runs them in a separate job).
 set -uo pipefail
@@ -19,7 +19,7 @@ finish() {
 step "install zbar / libsecret / gnome-keyring / openssh"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends \
-	zbar-tools qrencode libsecret-tools gnome-keyring dbus dbus-daemon systemd \
+	zbar-tools qrencode libsecret-tools gnome-keyring dbus dbus-daemon \
 	openssh-server openssh-client libpam-google-authenticator procps >/dev/null 2>&1
 finish $?
 
@@ -42,7 +42,7 @@ else
 	exit 1
 fi
 
-step "Secret Service + QR + systemd unit"
+step "Secret Service + QR"
 dbus-run-session -- bash "$E2E/secret-service.sh"
 finish $?
 

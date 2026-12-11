@@ -71,7 +71,7 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	stateDir := filepath.Dir(o.state)
+	stateDir := o.stateDir
 	unlock := func() {}
 	if !o.dryRun {
 		// Parallel connections (VS Code, rsync, ansible) log in one at a time, so they never
@@ -91,7 +91,7 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 
 	r := &flow.Runner{
 		Cfg:            cfg,
-		Secrets:        withLedger(secret.NewResolver(cfg.Secrets), o.state),
+		Secrets:        withLedger(secret.NewResolver(cfg.Secrets), stateDir),
 		Exec:           secret.ExecRunner,
 		StateDir:       stateDir,
 		Stdout:         logw,
@@ -107,10 +107,10 @@ func cmdProxy(o *opts, stdin *os.File, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// withLedger turns on cross-process OTP replay protection, with the ledger next to the
-// keep state file.
-func withLedger(r *secret.Resolver, statePath string) *secret.Resolver {
-	r.Ledger = &secret.OTPLedger{Path: filepath.Join(filepath.Dir(statePath), "otp-ledger.json")}
+// withLedger turns on cross-process OTP replay protection, with the ledger in the state
+// directory.
+func withLedger(r *secret.Resolver, stateDir string) *secret.Resolver {
+	r.Ledger = &secret.OTPLedger{Path: filepath.Join(stateDir, "otp-ledger.json")}
 	return r
 }
 

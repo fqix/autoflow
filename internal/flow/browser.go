@@ -34,18 +34,24 @@ func (r *Runner) sessionPath(state string, data tmpl.Data) (string, error) {
 	return r.browserStatePath(name), nil
 }
 
+// DefaultStateDir returns $XDG_STATE_HOME/autoflow, else ~/.local/state/autoflow. It holds
+// browser sessions, the OTP ledger and the proxy login locks.
+func DefaultStateDir() string {
+	base := os.Getenv("XDG_STATE_HOME")
+	if base == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			base = filepath.Join(home, ".local", "state")
+		}
+	}
+	return filepath.Join(base, "autoflow")
+}
+
 // browserStatePath returns the session file for a browser state name:
-// <StateDir>/browser/<name>.json, with StateDir defaulting to ~/.local/state/autoflow.
+// <StateDir>/browser/<name>.json, with StateDir defaulting to DefaultStateDir.
 func (r *Runner) browserStatePath(name string) string {
 	dir := r.StateDir
 	if dir == "" {
-		base := os.Getenv("XDG_STATE_HOME")
-		if base == "" {
-			if home, err := os.UserHomeDir(); err == nil {
-				base = filepath.Join(home, ".local", "state")
-			}
-		}
-		dir = filepath.Join(base, "autoflow")
+		dir = DefaultStateDir()
 	}
 	return filepath.Join(dir, "browser", name+".json")
 }

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/fqix/autoflow/internal/tmpl"
 )
@@ -49,12 +48,12 @@ func Lint(c *Config) []error {
 	for _, name := range c.FlowNames() {
 		lintFlow(c, name, c.Flows[name], add)
 	}
-	seenKeep := map[string]bool{}
-	for i, k := range c.Keep {
-		lintKeep(c, i, k, seenKeep, add)
+	const removed = "%s: autoflow keep was removed, so this section has no effect; delete it (sessions are renewed on demand by autoflow run and autoflow proxy)"
+	if !c.Keep.IsZero() {
+		add(removed, "keep")
 	}
-	if c.Notify != nil {
-		lintNotify(c, c.Notify, add)
+	if !c.Notify.IsZero() {
+		add(removed, "notify")
 	}
 	for _, name := range c.FlowNames() {
 		// After a handoff the terminal stays with the user until the process exits;
@@ -67,81 +66,6 @@ func Lint(c *Config) []error {
 		add("ensure dependency cycle: %s", cyc)
 	}
 	return errs
-}
-
-func lintKeep(c *Config, i int, k KeepEntry, seen map[string]bool, add func(string, ...any)) {
-	where := fmt.Sprintf("keep[%d]", i)
-	f, ok := c.Flows[k.Flow]
-	if !ok {
-		add("%s: flow %q does not exist", where, k.Flow)
-		return
-	}
-	where += "(" + k.ID() + ")"
-	if f.Check == nil {
-		add("%s: flow %s has no check, so session validity cannot be determined", where, k.Flow)
-	}
-	if c.UsesHandoff(k.Flow) {
-		add("%s: flow %s (or a flow it ensures) has a handoff; background renewal cannot hand back a terminal", where, k.Flow)
-	}
-	if f.HasProxy() {
-		add("%s: flow %s has a proxy step; it only runs as an ssh ProxyCommand", where, k.Flow)
-	}
-	for pk, pv := range k.Params {
-		p, ok := f.Params[pk]
-		if !ok {
-			add("%s: flow %s has no parameter %q", where, k.Flow, pk)
-			continue
-		}
-		if p.Restricted() && !slices.Contains(c.Allowed(p), pv) {
-			add("%s: parameter %s=%q is not in the allowed list", where, pk, pv)
-		}
-	}
-	for pk, p := range f.Params {
-		if _, given := k.Params[pk]; !given && p.Required {
-			add("%s: missing required parameter %s", where, pk)
-		}
-	}
-	d := k.KeepDefaults()
-	if d.Interval.D() < 30*time.Second {
-		add("%s: interval must be at least 30s", where)
-	}
-	if d.MinRenewGap.D() < time.Minute {
-		add("%s: min_renew_gap must be at least 1m (prevents login loops)", where)
-	}
-	if k.RenewBefore != 0 && !f.Check.HasExpiry() {
-		add("%s: renew_before is set, but the check of flow %s has no expires / expires_in, so early renewal is impossible", where, k.Flow)
-	}
-	if seen[k.ID()] {
-		add("%s: duplicate keep entry", where)
-	}
-	seen[k.ID()] = true
-}
-
-func lintNotify(c *Config, n *Notify, add func(string, ...any)) {
-	if n.Run.IsZero() {
-		add("notify: run must not be empty")
-	}
-	for _, t := range append([]string{n.Run.Shell}, n.Run.Argv...) {
-		if err := tmpl.Check(t); err != nil {
-			add("notify: run template error: %w", err)
-			continue
-		}
-		// The command runs outside any flow, so vars are all it gets at run time too: render it
-		// now and a typo or a {{.params...}} shows up here instead of when an entry is disabled.
-		if _, err := tmpl.Render(t, tmpl.Data{Vars: c.Vars}); err != nil {
-			add("notify: run can only use {{.vars.<name>}} in templates (the event is passed in environment variables such as $AUTOFLOW_MESSAGE): %w", err)
-		}
-	}
-	seen := map[string]bool{}
-	for _, ev := range n.On {
-		switch {
-		case !slices.Contains(NotifyEvents, ev):
-			add("notify: on has unknown event %q (supported: %s)", ev, strings.Join(NotifyEvents, ", "))
-		case seen[ev]:
-			add("notify: on lists %q twice", ev)
-		}
-		seen[ev] = true
-	}
 }
 
 func lintGroup(name string, members []string, add func(string, ...any)) {

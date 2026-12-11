@@ -59,8 +59,8 @@ func runProxy(t *testing.T, cfg string, payload string, args ...string) (int, st
 		_ = inW.Close()
 	}()
 	var out, errb lockedBuf
-	state := filepath.Join(t.TempDir(), "state", "keep.json")
-	o, err := parse("proxy", append(args, "-c", cfg, "--state", state), &errb)
+	state := filepath.Join(t.TempDir(), "state")
+	o, err := parse("proxy", append(args, "-c", cfg, "--state-dir", state), &errb)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ type Runner struct {
 	ProxyOut       io.Writer
 	OnProxyConnect func()
 
-	// StateDir holds browser sessions (<StateDir>/browser/<name>.json); default ~/.local/state/autoflow.
+	// StateDir holds browser sessions (<StateDir>/browser/<name>.json); default DefaultStateDir.
 	StateDir string
 
 	// ensureMu runs each ensure target (flow + params) at most once at a time. In parallel batches,

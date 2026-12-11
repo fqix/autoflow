@@ -110,33 +110,30 @@ func TestLoadDirectoryMergesAndDetectsDuplicates(t *testing.T) {
 	}
 }
 
-func TestLoadDirectoryNotifyOnce(t *testing.T) {
+// keep and notify configured the removed `autoflow keep`. A config that still has them loads
+// (from one file or several) and lint names the section instead of an unknown-field error.
+func TestRemovedKeepSections(t *testing.T) {
 	dir := t.TempDir()
-	write := func(name, body string) {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Text that only looks like a template field is fine; vars render.
-	write("10-flows.yaml", "vars: {hook: 'https://hooks.params.example.com/x'}\nflows: {a: {steps: [{run: echo}]}}\n"+
-		"notify: {run: 'curl -d \"$AUTOFLOW_MESSAGE\" {{.vars.hook}} # a.reg.b', on: [disabled, recovered]}\n")
+	write("10-flows.yaml", "flows: {a: {check: {run: x}, steps: [{run: y}]}}\nkeep: [{flow: a, interval: 5m}]\n")
+	write("20-notify.yaml", "notify: {run: 'echo hi', on: [disabled]}\n")
 	c, err := Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if errs := Lint(c); len(errs) > 0 {
-		t.Fatal(errs)
+	errs := Lint(c)
+	if len(errs) != 2 || !strings.Contains(errs[0].Error(), "keep: autoflow keep was removed") || !strings.Contains(errs[1].Error(), "notify: autoflow keep was removed") {
+		t.Fatalf("lint = %v", errs)
 	}
-	if c.Notify == nil || !c.Notify.Wants(NotifyRecovered) || c.Notify.Wants(NotifyFailed) {
-		t.Fatalf("notify = %+v", c.Notify)
-	}
-	// Without on, only disabled is sent; without notify, nothing is.
-	if n := (&Notify{}); !n.Wants(NotifyDisabled) || n.Wants(NotifyRenewed) || (*Notify)(nil).Wants(NotifyDisabled) {
-		t.Fatal("default events")
-	}
-	write("20-more.yaml", "notify: {run: x}\n")
-	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "notify is defined in both") {
-		t.Fatalf("a second notify should be an error: %v", err)
+	write("10-flows.yaml", "flows: {a: {check: {run: x}, steps: [{run: y}]}}\n")
+	write("20-notify.yaml", "vars: {x: y}\n")
+	if c, err = Load(dir); err != nil || len(Lint(c)) != 0 {
+		t.Fatalf("without the sections: %v %v", err, Lint(c))
 	}
 }
 
@@ -216,12 +213,6 @@ func TestLintFindsProblems(t *testing.T) {
 		"totp bad seed":              {"secrets: {s: {cotp: {issuer: x}}, a: {totp: {seed: s}}}", "must point to a secret that stores the seed"},
 		"bad algorithm":              {"secrets: {s: {env: S}, a: {totp: {seed: s, algorithm: md5}}}", "algorithm"},
 		"empty steps":                {"flows: {a: {desc: x}}", "steps must not be empty"},
-		"notify no run":              {"notify: {on: [disabled]}", "notify: run must not be empty"},
-		"notify bad event":           {"notify: {run: x, on: [oops]}", "unknown event \"oops\""},
-		"notify dup event":           {"notify: {run: x, on: [failed, failed]}", "twice"},
-		"notify params":              {"notify: {run: 'echo {{.params.host}}'}", "can only use {{.vars.<name>}}"},
-		"notify unknown var":         {"vars: {a: b}\nnotify: {run: [echo, '{{.vars.typo}}']}", "can only use {{.vars.<name>}}"},
-		"notify bad tmpl":            {"notify: {run: 'echo {{.vars'}", "notify: run template error"},
 		"env bad name":               {"flows: {a: {steps: [{run: r, env: {'A-B': x}}]}}", "env: name \"A-B\""},
 		"env reserved":               {"flows: {a: {steps: [{run: r, env: {AUTOFLOW_OUTPUT: x}}]}}", "cannot be overridden"},
 		"env on ensure":              {"flows: {t: {check: {run: c}, steps: [{run: r}]}, a: {steps: [{ensure: t, cwd: /tmp}]}}", "env and cwd only apply to run and interact"},
@@ -267,7 +258,6 @@ func TestLintFindsProblems(t *testing.T) {
 		"proxy check":                {"flows: {a: {check: {run: c}, steps: [{interact: {run: x, proxy: true}}]}}", "must not have a check"},
 		"proxy handoff":              {"flows: {a: {steps: [{interact: {run: x, proxy: true, handoff: true}}]}}", "proxy and handoff are mutually exclusive"},
 		"proxy retry":                {"flows: {a: {steps: [{interact: {run: x, proxy: true}, retry: {times: 2}}]}}", "cannot retry"},
-		"proxy keep":                 {"flows: {a: {steps: [{interact: {run: x, proxy: true}}]}}\nkeep: [{flow: a}]", "only runs as an ssh ProxyCommand"},
 		"proxy ensured":              {"flows: {a: {steps: [{ensure: b}]}, b: {steps: [{interact: {run: x, proxy: true}}]}}", "only autoflow proxy can run it"},
 		"two kinds":                  {"flows: {a: {steps: [{run: x, ensure: b}]}, b: {check: {run: x}, steps: [{run: y}]}}", "must set exactly one of run / interact / ensure"},
 		"unknown secret":             {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: nope}]}}]}}", "refers to unknown secret"},
@@ -287,14 +277,6 @@ func TestLintFindsProblems(t *testing.T) {
 		"group dash":                 {"inventory: {g: [-oX]}", "must not start with -"},
 		"group dup":                  {"inventory: {g: [a, a]}", "duplicate member"},
 		"allow_from":                 {"flows: {a: {params: {h: {allow_from: nope}}, steps: [{run: z}]}}", "allow_from refers to unknown inventory group"},
-		"keep no flow":               {"keep: [{flow: nope}]", "does not exist"},
-		"keep no check":              {"flows: {a: {steps: [{run: z}]}}\nkeep: [{flow: a}]", "has no check, so session validity"},
-		"keep rb noexp":              {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, renew_before: 1h}]", "early renewal is impossible"},
-		"keep interval":              {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, interval: 5s}]", "interval must be at least 30s"},
-		"keep gap":                   {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, min_renew_gap: 10s}]", "min_renew_gap"},
-		"keep dup":                   {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a}, {flow: a}]", "duplicate keep entry"},
-		"keep param":                 {"flows: {a: {check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, params: {h: x}}]", "has no parameter"},
-		"keep allow":                 {"flows: {a: {params: {h: {allow: [y]}}, check: {run: x}, steps: [{run: z}]}}\nkeep: [{flow: a, params: {h: x}}]", "is not in the allowed list"},
 		"expires group":              {"flows: {a: {check: {run: x, expires: 'until \\S+'}, steps: [{run: z}]}}", "needs at least one capture group"},
 		"layout alone":               {"flows: {a: {check: {run: x, expires_layout: '2006'}, steps: [{run: z}]}}", "expires_layout"},
 		"sens no reg":                {"flows: {a: {steps: [{run: x, sensitive: true}]}}", "sensitive only applies to a run step with register"},
@@ -303,7 +285,6 @@ func TestLintFindsProblems(t *testing.T) {
 		"sens on_fail":               {"flows: {a: {steps: [{run: x, register: tok, sensitive: true}], on_fail: [{run: 'echo {{.reg.tok.out}}'}]}}", "uses the output of sensitive register"},
 		"send_reg later":             {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send_reg: tok}]}}, {run: y, register: tok}]}}", "is defined after this step"},
 		"handoff echo":               {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true, echo: false}}]}}", "handoff requires echo"},
-		"keep handoff":               {"flows: {a: {check: {run: x}, steps: [{ensure: b}]}, b: {check: {run: x}, steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}}\nkeep: [{flow: a}]", "has a handoff"},
 		"two handoffs":               {"flows: {a: {check: {run: x}, steps: [{ensure: b}, {interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}, b: {check: {run: x}, steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}}", "can hand the terminal back only once"},
 		"on_fail ensure":             {"flows: {a: {check: {run: x}, steps: [{run: x}], on_fail: [{ensure: a}]}}", "ensure dependency cycle"},
 		"from default":               {"inventory: {g: [x]}\nflows: {a: {params: {h: {allow_from: g, default: y}}, steps: [{run: z}]}}", "is not in allow / allow_from"},

@@ -29,7 +29,7 @@ flows:
   teleport:
     desc: Teleport tsh login (password + OTP)
     # Skipped when the check passes (exit 0, ok matches, not_ok does not); checked again after running.
-    # expires parses the expiry for autoflow keep / status.
+    # expires parses the expiry, which autoflow check shows.
     check: {run: "tsh status", ok: 'Valid until', not_ok: 'EXPIRED', expires: 'Valid until:\s+(.+?) \['}
     steps:
       - interact:
@@ -57,7 +57,7 @@ flows:
         timeout: 60s
 
   # Interactive shell: answer the OTP, then hand the terminal back (handoff).
-  # Needs an interactive terminal; not usable in batch runs or keep.
+  # Needs an interactive terminal; not usable in batch runs.
   jms-shell:
     desc: JumpServer shell with the OTP answered for you
     params:
@@ -90,20 +90,3 @@ flows:
     on_fail:
       # quote turns template values into shell-safe literals
       - run: 'echo "$(date)" {{quote .params.host}} {{quote .fail.step}} {{quote .fail.error}} >> /tmp/node-gpus-failures.log'
-
-# Session keepalive (autoflow keep / autoflow service): only entries listed here are renewed in the background.
-# Uncomment what you need.
-# Teleport: while the profile is still valid, tsh login does not authenticate again and the expiry
-# does not move, so do not rely on renew_before; keep logs in again once the session has expired
-# and the check fails, within about one interval.
-# keep:
-#   - {flow: teleport, interval: 5m}
-#   - {flow: jms, params: {host: jms-dev}, interval: 10m}
-
-# Get told when keep disables an entry (wrong credential, repeated failures) and when it is
-# healthy again. The event arrives in environment variables such as $AUTOFLOW_MESSAGE.
-# Try it with: autoflow keep --test-notify
-# notify:
-#   run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']   # macOS
-#   # run: 'notify-send autoflow "$AUTOFLOW_MESSAGE"'                                                          # Linux
-#   on: [disabled, recovered]

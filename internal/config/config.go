@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,10 +26,10 @@ type Config struct {
 	Flows   map[string]*Flow  `yaml:"flows"`
 	// Inventory groups batch targets: group name → targets (e.g. ssh aliases, kube contexts).
 	Inventory map[string][]string `yaml:"inventory"`
-	// Keep lists the sessions that autoflow keep maintains.
-	Keep []KeepEntry `yaml:"keep"`
-	// Notify is the command autoflow keep runs when an entry needs attention (at most one per config).
-	Notify *Notify `yaml:"notify"`
+	// Keep and Notify configured `autoflow keep`, which was removed. They are still read so
+	// that lint can say so instead of the YAML decoder reporting an unknown field.
+	Keep   yaml.Node `yaml:"keep"`
+	Notify yaml.Node `yaml:"notify"`
 
 	// origin records which file defined each var / secret / flow, for error messages.
 	origin map[string]string
@@ -177,88 +176,6 @@ type BrowserCheck struct {
 
 // HasExpiry reports whether the check can provide an expiry time.
 func (c *Check) HasExpiry() bool { return c != nil && (c.Expires != "" || c.ExpiresIn != "") }
-
-// KeepEntry declares one session (flow + params) to keep alive. Only listed entries are renewed in the background.
-type KeepEntry struct {
-	Flow   string            `yaml:"flow"`
-	Params map[string]string `yaml:"params"`
-	// RenewBefore: when the check reports an expiry, renew once less than this remains (default 30m).
-	RenewBefore Duration `yaml:"renew_before"`
-	// Interval: the longest gap between checks (default 5m, minimum 30s).
-	Interval Duration `yaml:"interval"`
-	// MinRenewGap: the shortest gap between renewals, so a bad expiry never causes repeated logins (default 10m).
-	MinRenewGap Duration `yaml:"min_renew_gap"`
-	// MaxFailures: consecutive failures before the entry is disabled and needs a human (default 3).
-	MaxFailures int `yaml:"max_failures"`
-}
-
-// Events a notify command can subscribe to with on.
-const (
-	NotifyDisabled  = "disabled"  // an entry was disabled and needs a human
-	NotifyFailed    = "failed"    // a renewal failed and will be retried
-	NotifyRecovered = "recovered" // an entry is valid again after a disabled / failed notification
-	NotifyRenewed   = "renewed"   // a session was renewed
-)
-
-// NotifyEvents lists the valid values of notify.on.
-var NotifyEvents = []string{NotifyDisabled, NotifyFailed, NotifyRecovered, NotifyRenewed}
-
-// Notify tells you when a kept session needs attention: autoflow keep runs Run for each
-// event listed in On (default: only disabled). The event is passed in environment variables
-// (AUTOFLOW_EVENT, AUTOFLOW_ENTRY, AUTOFLOW_MESSAGE, ...; see keep.Send), not through
-// templates, so error text can never be parsed as shell code. Run can use {{.vars.x}}.
-type Notify struct {
-	Run Command  `yaml:"run"`
-	On  []string `yaml:"on"`
-	// Timeout bounds one run of the command (default 30s).
-	Timeout Duration `yaml:"timeout"`
-}
-
-// Wants reports whether the event should be sent.
-func (n *Notify) Wants(event string) bool {
-	if n == nil {
-		return false
-	}
-	if len(n.On) == 0 {
-		return event == NotifyDisabled
-	}
-	return slices.Contains(n.On, event)
-}
-
-// KeepDefaults returns a copy with defaults filled in.
-func (k KeepEntry) KeepDefaults() KeepEntry {
-	if k.RenewBefore == 0 {
-		k.RenewBefore = Duration(30 * time.Minute)
-	}
-	if k.Interval == 0 {
-		k.Interval = Duration(5 * time.Minute)
-	}
-	if k.MinRenewGap == 0 {
-		k.MinRenewGap = Duration(10 * time.Minute)
-	}
-	if k.MaxFailures <= 0 {
-		k.MaxFailures = 3
-	}
-	return k
-}
-
-// ID is the entry's stable identifier: the flow name plus its sorted params.
-func (k KeepEntry) ID() string {
-	keys := make([]string, 0, len(k.Params))
-	for key := range k.Params {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	var id strings.Builder
-	id.WriteString(k.Flow)
-	for _, key := range keys {
-		id.WriteString(" ")
-		id.WriteString(key)
-		id.WriteString("=")
-		id.WriteString(k.Params[key])
-	}
-	return id.String()
-}
 
 // Step is one step of a flow; exactly one of run / interact / ensure is set.
 type Step struct {
@@ -594,13 +511,11 @@ func (c *Config) merge(o *Config, file string) error {
 		c.Secrets[k] = v
 		c.origin["secret/"+k] = file
 	}
-	c.Keep = append(c.Keep, o.Keep...)
-	if o.Notify != nil {
-		if prev, ok := c.origin["notify/"]; ok {
-			return fmt.Errorf("notify is defined in both %s and %s", prev, file)
-		}
+	if !o.Keep.IsZero() {
+		c.Keep = o.Keep
+	}
+	if !o.Notify.IsZero() {
 		c.Notify = o.Notify
-		c.origin["notify/"] = file
 	}
 	for k, v := range o.Inventory {
 		if prev, ok := c.origin["inventory/"+k]; ok {

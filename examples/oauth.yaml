@@ -2,7 +2,7 @@
 # expose the same endpoints): the device authorization grant for a user, and the client
 # credentials grant for a service. Tokens are written to
 #   ${XDG_CACHE_HOME:-~/.cache}/autoflow/oauth/<name>.json   (mode 0600)
-# with an expires_at field, so a check knows how long they last and keep can renew them early:
+# with an expires_at field, so a check knows how long they last:
 #   curl -H "Authorization: Bearer $(jq -r .access_token ~/.cache/autoflow/oauth/device.json)" ...
 #
 # Needs curl and jq; the device flow also needs `autoflow browser install`. Selectors match
@@ -22,7 +22,7 @@ secrets:
 flows:
   oauth-device:
     desc: user token via the device authorization grant; refreshes silently, approves in a headless browser when it must
-    # Valid when the saved token has more than a minute left; expires_in lets keep renew early.
+    # Valid when the saved token has more than a minute left; expires_in lets autoflow check show the expiry.
     check:
       run:
         - sh
@@ -152,8 +152,3 @@ flows:
           answers:
             - {expect: 'client secret: $', send: svc_secret}
           fail: ['curl: \(22\)']
-
-# Renew both in the background, a few minutes before they expire:
-# keep:
-#   - {flow: oauth-client, interval: 5m, renew_before: 2m}
-#   - {flow: oauth-device, interval: 5m, renew_before: 2m}

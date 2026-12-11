@@ -4,13 +4,12 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel, or stay in the background to keep login sessions alive. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
+Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. It can also run a flow across many targets in parallel. MFA logins (Teleport, JumpServer) are just one use case: adding a new system means adding config, not writing another expect script.
 
 - **Auto-answering interactive commands**: prompts are matched by regexp in a pty and answered from the keychain, cotp, a built-in TOTP generator, a command or an env var; after login the terminal can be handed back to you (`handoff`), or the flow can serve as an ssh `ProxyCommand` so ssh / scp / rsync / VS Code Remote-SSH pass an MFA bastion on their own (`autoflow proxy`)
 - **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register`, `ignore_error` and per-step `env` / `cwd`, in order or as a dependency graph (`needs`, independent steps in parallel); named outputs between steps (`$AUTOFLOW_OUTPUT`, as in GitHub Actions); `on_fail` cleanup when something fails
 - **Idempotent**: a flow can declare a `check`; it is skipped when the check already passes and re-checked after running
 - **Batch**: `--targets` runs one flow over an inventory group or a list in parallel, with per-target prefixed output and a summary table or `--json`; when many targets `ensure` the same login flow, it logs in only once
-- **Session keepalive**: `autoflow keep` runs checks on a schedule and renews sessions that expired or are about to; credential failures disable an entry instead of retrying, and a `notify` command tells you when that happens; a launchd agent (macOS) or systemd user unit (Linux) can run it in the background
 - **Safe defaults**: secrets never appear in argv, env vars, templates or logs; each prompt is answered at most once by default so a wrong credential cannot lock the account; the `ssh_direct` guard refuses targets reached through a jump host
 
 ## Install
@@ -34,12 +33,11 @@ With Go 1.27+ you can also run `go install github.com/fqix/autoflow/cmd/autoflow
 
 | Feature | macOS | Linux |
 |---|---|---|
-| pty engine, flows, batch, keep | built in | built in |
+| pty engine, flows, batch | built in | built in |
 | `keychain` secrets and `autoflow otp` storage | login keychain via `security` | Secret Service via `secret-tool` (libsecret-tools; GNOME Keyring, KWallet, KeePassXC) |
 | `otp add --qr <image>` | CoreImage, nothing to install | `zbarimg` (zbar-tools) |
 | `otp add --qr clipboard` | built in | `wl-paste` (Wayland) or `xclip` (X11), plus `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`, `gnome-screenshot`, `spectacle` or ImageMagick `import`, plus `zbarimg` |
-| background keep (`autoflow service`) | launchd LaunchAgent | systemd user unit |
 | `browser` steps (web logins) | `autoflow browser install` (Playwright driver + Chromium) | same, plus `--with-deps` for Chromium's system libraries |
 
 On Linux, `secret-tool` needs a running Secret Service and an unlocked collection, which a desktop session provides. On a headless server, start one yourself (for example `gnome-keyring-daemon --unlock` inside `dbus-run-session`).
@@ -85,7 +83,7 @@ flows:
     guards:
       - ssh_direct: "{{.params.host}}"                    # ssh -G check: refuse ProxyJump / ProxyCommand
     check: {run: "cmd", ok: 'regexp', not_ok: 'regexp', timeout: 30s,
-            expires: 'Valid until:\s+(.+?) \[',   # optional: group 1 is the expiry time, used by keep
+            expires: 'Valid until:\s+(.+?) \[',   # optional: group 1 is the expiry time, shown by autoflow check
             expires_in: 'valid for (\S+?)\]'}      # optional: group 1 is the remaining lifetime (Go duration)
     steps:
       - name: optional display name
@@ -117,19 +115,6 @@ flows:
       - ensure: other-flow         # or {flow: other, params: {k: v}}; the target needs a check
     on_fail:                       # runs when a step fails (or the check still fails afterwards)
       - run: 'echo {{quote .fail.step}} failed: {{quote .fail.error}} >> ~/autoflow-failures.log'   # quote keeps it shell-safe
-
-keep:                         # sessions kept alive by autoflow keep; only listed entries are touched
-  - flow: name
-    params: {host: host-a}
-    renew_before: 30m         # with a parsable expiry, renew once less than this remains (default 30m)
-    interval: 5m              # longest gap between checks (default 5m, minimum 30s)
-    min_renew_gap: 10m        # shortest gap between renewals (default 10m)
-    max_failures: 3           # consecutive failures before the entry is disabled (default 3)
-
-notify:                       # optional, at most one: run by autoflow keep when an entry needs attention
-  run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']
-  on: [disabled]              # disabled (default) / failed / recovered / renewed
-  timeout: 30s                # default 30s
 ```
 
 Templates use Go `text/template`; referencing a missing key is an error. Functions: `env`, `contains`, `hasPrefix`, `hasSuffix`, `trim`, `lower`, `upper`, and `quote` (a shell single-quoted literal, for string-form commands).
@@ -140,12 +125,11 @@ Templates use Go `text/template`; referencing a missing key is an error. Functio
 |---|---|
 | `autoflow list` | list flows, parameters and inventory groups |
 | `autoflow lint` | validate references, regexps, templates, parameter constraints and ensure cycles |
-| `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise |
+| `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise; shows when the session expires if the check has `expires` / `expires_in` |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
 | `autoflow secrets check [name...]` | verify secret sources, printing only source and length |
 | `autoflow proxy <flow> [-p k=v] [-v]` | run as an ssh ProxyCommand, see below |
 | `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
-| `autoflow keep` / `status` / `service` | session keepalive, see below |
 | `autoflow completion bash \| zsh \| fish` | print a shell completion script, see below |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
@@ -270,7 +254,7 @@ flows:
 
 - With `handoff: true` on an interact step, once a `success` pattern matches (or, without `success` patterns, once every answer has been used), the terminal is handed to you, e.g. you land in the remote shell right after the OTP is answered.
 - After handoff the terminal is in raw mode and keystrokes pass straight through; the window size follows your terminal (invalid sizes such as 0×0 are ignored); answers, `fail` patterns and the timeout no longer apply; output still masks sent secrets but keeps control sequences, so full-screen programs work.
-- It requires an interactive terminal: a non-terminal stdin is an error. Flows with handoff (directly or through ensure) cannot run in batch or under keep, and one run may contain at most one handoff.
+- It requires an interactive terminal: a non-terminal stdin is an error. Flows with handoff (directly or through ensure) cannot run in batch, and one run may contain at most one handoff.
 - Without `success` patterns, handoff waits until every answer has been used. If a prompt may not appear at all (for example ssh reusing an existing ControlMaster connection, so no OTP is asked), either force a fresh connection (`-o ControlMaster=no -o ControlPath=none`) or add a `success` pattern such as the shell prompt; otherwise the run waits until the timeout.
 - Once handed off, the program's exit status is not treated as a failure: the session was yours (ssh, for instance, returns the status of the last remote command).
 
@@ -329,10 +313,10 @@ flows:
 
 - The proxy step's program gets ssh's stream as stdin / stdout, while its stderr and controlling terminal are a pty, so prompts that ssh reads from `/dev/tty` are still answered. The first byte on stdout (the target's SSH banner) means the login is done: from then on answers, `fail` patterns and the timeout stop, so long-lived connections are never cut.
 - Everything else (logs, output of earlier steps such as an `ensure` login, the program's stderr) goes to stderr. Without `-v` autoflow stays silent and prints the held-back log only when the login fails.
-- Parallel connections (VS Code, rsync, ansible) log in one at a time per flow, and a cross-process OTP ledger (`otp-ledger.json` next to the keep state, hashes only) makes sure two processes never send the same code, which servers reject. `run` and `keep` use the same ledger.
+- Parallel connections (VS Code, rsync, ansible) log in one at a time per flow, and a cross-process OTP ledger (`otp-ledger.json` in the state directory, `~/.local/state/autoflow` unless `--state-dir` says otherwise; hashes only) makes sure two processes never send the same code, which servers reject. `run` uses the same ledger.
 - Add `guards: [{ssh_direct: bastion}]` so the password only goes to a directly reached bastion; it also catches a `Host` pattern that matches the bastion itself, which would make ssh call autoflow recursively.
 - Add `ControlMaster auto` / `ControlPersist` to the bastion's ssh config so later connections reuse the login and need no OTP at all. See [examples/ssh-proxycommand.yaml](examples/ssh-proxycommand.yaml).
-- The proxy step must be the flow's last step, without `retry`; the flow has no top-level `check` (put logins it needs behind `ensure`), no handoff, and cannot run in batch, under keep or with `autoflow run`. `--dry-run` shows the plan.
+- The proxy step must be the flow's last step, without `retry`; the flow has no top-level `check` (put logins it needs behind `ensure`), no handoff, and cannot run in batch or with `autoflow run`. `--dry-run` shows the plan.
 
 ## Batch runs
 
@@ -355,72 +339,6 @@ autoflow check jms --targets dev --json              # batch check, JSON on stdo
 - Target statuses: `ok`, `skipped` (check passed), `planned` (dry-run), `failed`, `not_run`; batch checks report `satisfied` / `unsatisfied`.
 - Batch exit code: 0 when every target succeeded (or was satisfied / planned), else 1; each target's own exit code is in the summary table and in `exit_code` in JSON.
 - Targets that `ensure` the same flow with the same params are serialized: the first runs it, the others wait and skip on its check, so there are no parallel logins and no wasted OTPs.
-
-## Session keepalive
-
-```bash
-autoflow keep --once            # check every entry now (ignoring the schedule), print status, exit
-autoflow keep                   # daemon: checks on schedule, sleeps at most a minute (fast recovery after laptop wake-up)
-autoflow status [--json]        # whether keep runs, and each entry's expiry / last renewal / next check
-autoflow keep --reset           # clear disabled states and failure counts; asks a running keep to do it on its next pass
-```
-
-- The config is reloaded every pass: no restart needed; a config that fails lint is ignored (with a log line) and the previous one stays in use.
-- When to renew: an invalid session runs the flow normally; a valid one with less than `renew_before` left is forced (its check would pass).
-- The next check is the earlier of `interval` and "expiry - renew_before", but at least 30 seconds away.
-- Lockout protection:
-  - repeated prompts (exit 3), `fail` matches (4) and config errors (2) **disable the entry immediately**, with no retry;
-  - other failures back off 1m, 2m, 4m, ... (capped at `interval`) and disable the entry after `max_failures` in a row; the count resets once the session is healthy;
-  - renewals are at least `min_renew_gap` apart;
-  - a "successful" renewal that does not extend the expiry counts as a failure, so keep never logs in every `min_renew_gap`.
-- ❗ Some systems do not really log in again while the session is still valid. Teleport, for example: with a valid profile, `tsh login` skips authentication, prints the current status and the expiry stays the same. Do not rely on `renew_before` for such systems; set only `interval` (e.g. 5m) so keep logs in again after the session expires and the check fails, with at most about `interval` of downtime.
-- Checks or renewals interrupted by a shutdown signal (Ctrl-C, `launchctl bootout`, `systemctl --user stop`, logout) are not counted as failures.
-- In daemon mode a bad config (fails lint, no keep entries) is not fatal: keep retries every minute and recovers once it is fixed; if another instance is already running it exits cleanly so launchd / systemd do not relaunch it in a loop.
-- Single instance: a `.lock` next to the state file (flock) ensures one keep at a time; the state file is written atomically with mode 0600, by default at `~/.local/state/autoflow/keep.json`.
-- Only entries explicitly listed under `keep` are handled in the background. That means this machine completes the second factor on its own; make sure that is acceptable.
-
-### Notifications (notify)
-
-keep runs in the background, so a disabled entry would otherwise go unnoticed until something stops working. With a top-level `notify`, keep runs a command when that happens:
-
-```yaml
-notify:
-  run: [osascript, -e, 'display notification (system attribute "AUTOFLOW_MESSAGE") with title "autoflow"']   # macOS
-  # run: 'notify-send autoflow "$AUTOFLOW_MESSAGE"'                                                          # Linux desktop
-  # run: 'curl -fsS --max-time 10 --data-urlencode "text=$AUTOFLOW_MESSAGE" https://chat.example.com/hook'   # webhook
-  on: [disabled, recovered]
-```
-
-| Event | Sent when |
-|---|---|
-| `disabled` | an entry was disabled and needs you (credential or config problem, or `max_failures` reached); the only event when `on` is not set |
-| `failed` | a renewal failed and will be retried after the backoff |
-| `recovered` | an entry is valid again after a `disabled` or `failed` notification was sent |
-| `renewed` | a session was renewed (when it also counts as `recovered`, only `recovered` is sent) |
-
-- The event is passed in environment variables: `AUTOFLOW_EVENT`, `AUTOFLOW_MESSAGE` (one line, ready to show), `AUTOFLOW_ENTRY` (flow plus params, as in `autoflow status`), `AUTOFLOW_FLOW`, `AUTOFLOW_STATUS`, `AUTOFLOW_REASON`, `AUTOFLOW_ERROR` (first line of the last error), `AUTOFLOW_FAILURES` and `AUTOFLOW_EXPIRES` (RFC 3339, empty when unknown). They are not available as templates on purpose: error text comes from other programs, and as a variable it is data, never shell code. In a string-form command write `"$AUTOFLOW_MESSAGE"` with the quotes; `run` itself can use `{{.vars.name}}`.
-- `autoflow keep --test-notify` runs the command once with `AUTOFLOW_EVENT=test`, so you can check the notification arrives without breaking a session.
-- Each event is sent once, when it happens: a disabled entry is not announced again on later passes. The command has `timeout` (default 30s) to finish; a failure or timeout is only logged and never changes the entry (and no `recovered` follows an alert that did not go out). Its output goes to the keep log.
-- A config may define `notify` once (in one file of a config directory). `autoflow keep --once` notifies too.
-
-### Background service (launchd / systemd)
-
-```bash
-autoflow service print          # print the service definition only
-autoflow service install        # write it and print the commands that load it
-autoflow service uninstall      # print the unload command and remove the file
-```
-
-`install` only writes the file; it never calls `launchctl` or `systemctl`. The definition records your current `PATH` (service managers start with a minimal PATH that lacks tsh, cotp, ...) and absolute paths for the config and state file. After an abnormal exit keep is restarted 60 seconds later. `autoflow launchd ...` still works as an alias.
-
-| | macOS | Linux |
-|---|---|---|
-| file | `~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist` | `~/.config/systemd/user/autoflow-keep.service` (honours `$XDG_CONFIG_HOME`) |
-| load | `launchctl bootstrap gui/$(id -u) <plist>` | `systemctl --user daemon-reload && systemctl --user enable --now autoflow-keep.service` |
-| unload | `launchctl bootout gui/$(id -u)/io.github.fqix.autoflow.keep` | `systemctl --user disable --now autoflow-keep.service` |
-| logs | `~/Library/Logs/autoflow/keep.log` | `journalctl --user -u autoflow-keep` |
-
-On Linux, `loginctl enable-linger $USER` keeps the user service running after you log out.
 
 ## Security model
 

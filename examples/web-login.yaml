@@ -5,7 +5,7 @@
 #
 # The session (cookies, local storage) is saved under ~/.local/state/autoflow/browser/<state>.json
 # (mode 0600: treat it like a password) and the check reuses it, so `autoflow run` only logs in
-# when the session is gone, and `keep` can renew it in the background.
+# when the session is gone.
 #
 # Not for Google / GitHub style public logins: they block automated browsers on purpose, and
 # autoflow does not try to hide itself. Pages that ask for a CAPTCHA or device approval belong
@@ -43,6 +43,3 @@ flows:
             - press: {selector: 'input[autocomplete=one-time-code]', key: Enter}
             - wait_url: '^https://grafana\.example\.com/(?:$|\?|d/|dashboards)'
           fail: ['Invalid username or password', '(?i)invalid (code|otp)', '(?i)captcha', '(?i)verify (it.s|that it.s) you']
-
-# keep:
-#   - {flow: grafana-web, interval: 30m}

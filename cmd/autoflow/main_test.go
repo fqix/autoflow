@@ -15,9 +15,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fqix/autoflow/internal/config"
-	"github.com/fqix/autoflow/internal/keep"
 )
 
 func TestMain(m *testing.M) {
@@ -227,106 +227,64 @@ func mustLoad(t *testing.T, doc string) *config.Config {
 	return c
 }
 
-func TestCLIKeepOnceStatusAndLock(t *testing.T) {
-	dir := t.TempDir()
-	cfg := writeConfig(t, `
-flows:
-  sess:
-    check: {run: "test -f `+dir+`/ok"}
-    steps: [{run: "touch `+dir+`/ok"}]
-keep: [{flow: sess}]
-`)
-	state := filepath.Join(dir, "state", "keep.json")
-	if code, _, errs := run("status", "--state", state); code != exitFailed || !strings.Contains(errs, "autoflow keep has not run yet") {
-		t.Fatalf("without state: %d %s", code, errs)
+// keep, status and service were removed: they say so instead of "unknown command", and a
+// config that still has their sections fails lint with the same explanation.
+func TestCLIRemovedKeepCommands(t *testing.T) {
+	for _, cmd := range []string{"keep", "status", "service", "launchd"} {
+		// With the options an installed service definition passed: they must not be parsed.
+		code, out, errs := run(cmd, "-c", "/nonexistent", "--state", "/tmp/keep.json", "--once")
+		if code != exitUsage || out != "" || !strings.Contains(errs, "autoflow "+cmd+" was removed") {
+			t.Errorf("%s: %d %q %q", cmd, code, out, errs)
+		}
 	}
-	code, out, errs := run("keep", "--once", "-c", cfg, "--state", state)
-	if code != exitOK || !strings.Contains(squash(out), "| sess | ✅ renewed |") || !strings.Contains(out, "autoflow keep is not running") {
-		t.Fatalf("keep --once: %d\nstdout:%s\nstderr:%s", code, out, errs)
-	}
-	if code, out, _ := run("status", "--state", state, "--json"); code != exitOK || !strings.Contains(out, `"running": false`) {
-		t.Fatalf("status --json: %d %s", code, out)
-	}
-	unlock, err := keep.Lock(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	if code, _, errs := run("keep", "--once", "-c", cfg, "--state", state); code != exitFailed || !strings.Contains(errs, "another autoflow keep is already running") {
-		t.Fatalf("a second keep should be refused while the lock is held: %d %s", code, errs)
-	}
-	if _, out, _ := run("status", "--state", state); !strings.Contains(out, "autoflow keep is running (pid") {
-		t.Fatalf("status should report running while the lock is held:\n%s", out)
-	}
-	if code, out, _ := run("keep", "--reset", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(out, "asked the running autoflow keep") {
-		t.Fatalf("--reset while running should write the marker: %d %s", code, out)
-	}
-	if _, err := os.Stat(keep.ResetMarker(state)); err != nil {
-		t.Fatalf("reset marker not written: %v", err)
-	}
-	if code, _, errs := run("keep", "-c", cfg, "--state", state); code != exitOK || !strings.Contains(errs, "- exiting") {
-		t.Fatalf("daemon mode should exit cleanly when another instance runs (so launchd does not relaunch it in a loop): %d %s", code, errs)
-	}
-	noKeep := writeConfig(t, "flows: {a: {steps: [{run: x}]}}\n")
-	if code, _, errs := run("keep", "--once", "-c", noKeep, "--state", filepath.Join(dir, "other.json")); code != exitUsage || !strings.Contains(errs, "the config has no keep entries") {
-		t.Fatalf("no keep entries: %d %s", code, errs)
+	cfg := writeConfig(t, "flows: {a: {check: {run: \"true\"}, steps: [{run: \"true\"}]}}\nkeep: [{flow: a}]\n")
+	if code, _, errs := run("run", "a", "-c", cfg); code != exitUsage || !strings.Contains(errs, "keep: autoflow keep was removed") {
+		t.Fatalf("a config with a keep section: %d %s", code, errs)
 	}
 }
 
-// TestCLIService covers both service backends through cmdService, and the launchd alias
-// for the platform the tests run on.
-func TestCLIService(t *testing.T) {
-	cfg := writeConfig(t, "flows: {a: {check: {run: x}, steps: [{run: x}]}}\nkeep: [{flow: a}]\n")
-	for _, c := range []struct {
-		goos, marker, loadHint string
-		path                   func(home string) string
-	}{
-		{"darwin", keep.Label, "launchctl bootstrap", keep.DefaultPlistPath},
-		{"linux", "[Service]", "systemctl --user daemon-reload", keep.DefaultUnitPath},
+func TestLeft(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		45 * time.Second:                      "45s left",
+		59*time.Second + 600*time.Millisecond: "1m0s left",
+		12*time.Minute + 20*time.Second:       "12m left",
+		2 * time.Hour:                         "2h00m left",
+		90*time.Minute + 40*time.Second:       "1h31m left",
+		-3 * time.Minute:                      "expired 3m ago",
+		-10 * time.Second:                     "expired 10s ago",
 	} {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("XDG_CONFIG_HOME", "")
-		state := filepath.Join(home, "state.json")
-		svc := func(args ...string) (int, string, string) {
-			var out, errs bytes.Buffer
-			o, err := parse("service", append(args, "-c", cfg, "--state", state), &errs)
-			if err != nil {
-				return exitUsage, "", errs.String()
-			}
-			return cmdService(o, c.goos, &out, &errs), out.String(), errs.String()
-		}
-		code, out, errs := svc("print")
-		if code != exitOK || !strings.Contains(out, c.marker) || !strings.Contains(out, cfg) {
-			t.Fatalf("%s print: %d %s %s", c.goos, code, out, errs)
-		}
-		code, out, _ = svc("install")
-		path := c.path(home)
-		if _, err := os.Stat(path); code != exitOK || err != nil || !strings.Contains(out, c.loadHint) {
-			t.Fatalf("%s install: %d %v\n%s", c.goos, code, err, out)
-		}
-		if code, out, _ := svc("install"); code != exitOK || !strings.Contains(out, "is already up to date") {
-			t.Fatalf("%s repeated install: %d %s", c.goos, code, out)
-		}
-		if code, _, _ := svc("uninstall"); code != exitOK {
-			t.Fatalf("%s uninstall", c.goos)
-		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("%s: file should be removed after uninstall", c.goos)
-		}
-		if code, _, _ := svc("frob"); code != exitUsage {
-			t.Fatalf("%s: an unknown action should exit 2", c.goos)
+		if got := left(d); got != want {
+			t.Errorf("left(%s) = %q, want %q", d, got, want)
 		}
 	}
-	var out, errs bytes.Buffer
-	o, _ := parse("service", []string{"print"}, &errs)
-	if code := cmdService(o, "windows", &out, &errs); code != exitUsage || !strings.Contains(errs.String(), "not windows") {
-		t.Fatalf("windows: %d %s", code, errs.String())
+}
+
+// check reports the expiry when the flow's check can tell it.
+func TestCLICheckShowsExpiry(t *testing.T) {
+	cfg := writeConfig(t, `
+flows:
+  sess:
+    check: {run: "echo valid expires_in=90m", ok: valid, expires_in: 'expires_in=(\S+)'}
+    steps: [{run: "true"}]
+  plain:
+    check: {run: "true"}
+    steps: [{run: "true"}]
+  odd:
+    check: {run: "echo valid", ok: valid, expires_in: 'expires_in=(\S+)'}
+    steps: [{run: "true"}]
+`)
+	code, out, errs := run("check", "sess", "-c", cfg)
+	if code != exitOK || !regexp.MustCompile(`✅ sess is satisfied \(.*\), expires \d\d-\d\d \d\d:\d\d \(1h(29|30)m left\)`).MatchString(out) {
+		t.Fatalf("check with an expiry: %d %q %q", code, out, errs)
 	}
-	// The launchd alias still works on this platform.
-	t.Setenv("HOME", t.TempDir())
-	if code, _, errs := run("launchd", "print", "-c", cfg); code != exitOK {
-		t.Fatalf("launchd alias: %d %s", code, errs)
+	code, out, _ = run("check", "plain", "-c", cfg)
+	if code != exitOK || !strings.Contains(out, "✅ plain is satisfied") || strings.Contains(out, "expires") {
+		t.Fatalf("check without an expiry: %d %q", code, out)
+	}
+	// A configured expiry that cannot be read does not fail the check.
+	code, out, errs = run("check", "odd", "-c", cfg)
+	if code != exitOK || !strings.Contains(out, "✅ odd is satisfied") || !strings.Contains(errs, "🟡 cannot read the expiry") {
+		t.Fatalf("check with an unreadable expiry: %d %q %q", code, out, errs)
 	}
 }
 
@@ -632,38 +590,6 @@ func TestCLIOTPImportQR(t *testing.T) {
 	}
 	if code, out, _ := run("otp", "import", "--qr", plain, "--keychain", kc, "--issuer", "nope"); code != exitOK || !strings.Contains(out, "no matching accounts in the QR code") {
 		t.Fatalf("no match: %d %s", code, out)
-	}
-}
-
-func TestKeepTestNotify(t *testing.T) {
-	dir := t.TempDir()
-	out := filepath.Join(dir, "note")
-	p := writeConfig(t, `
-flows:
-  a: {check: {run: "true"}, steps: [{run: "true"}]}
-notify:
-  run: [/bin/sh, -c, 'echo "$AUTOFLOW_EVENT: $AUTOFLOW_MESSAGE" > "$0"', "`+out+`"]
-`)
-	// It needs neither keep entries nor the keep lock.
-	code, stdout, stderr := run("keep", "--test-notify", "-c", p, "--state", filepath.Join(dir, "keep.json"))
-	if code != exitOK || !strings.Contains(stdout, "AUTOFLOW_EVENT=test") {
-		t.Fatalf("code=%d out=%q err=%q", code, stdout, stderr)
-	}
-	b, err := os.ReadFile(out)
-	if err != nil || strings.TrimSpace(string(b)) != "test: test notification from autoflow keep" {
-		t.Fatalf("note = %q, %v", b, err)
-	}
-
-	failing := writeConfig(t, "flows: {a: {steps: [{run: \"true\"}]}}\nnotify: {run: \"echo nope >&2; exit 7\"}\n")
-	code, _, stderr = run("keep", "--test-notify", "-c", failing)
-	if code != exitFailed || !strings.Contains(stderr, "nope") || !strings.Contains(stderr, "notify command failed") {
-		t.Fatalf("a failing notify command: code=%d err=%q", code, stderr)
-	}
-
-	none := writeConfig(t, "flows: {a: {steps: [{run: \"true\"}]}}\n")
-	code, _, stderr = run("keep", "--test-notify", "-c", none)
-	if code != exitUsage || !strings.Contains(stderr, "no notify command") {
-		t.Fatalf("without notify: code=%d err=%q", code, stderr)
 	}
 }
 

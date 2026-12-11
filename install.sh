@@ -72,8 +72,8 @@ if [ "$MODE" = uninstall ]; then
 	else
 		echo "⏩ $DIR/autoflow does not exist"
 	fi
-	echo "📝 kept: config (~/.config/autoflow), keep state (~/.local/state/autoflow) and OTP accounts in the"
-	echo "   secret store (service autoflow-otp). If you installed the background service, remove it too:"
+	echo "📝 kept: config (~/.config/autoflow), state (~/.local/state/autoflow) and OTP accounts in the"
+	echo "   secret store (service autoflow-otp). If an older version installed the background service, remove it too:"
 	echo "   macOS: ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist (launchctl bootout first)"
 	echo "   Linux: ~/.config/systemd/user/autoflow-keep.service (systemctl --user disable --now first)"
 	exit 0
@@ -156,7 +156,7 @@ else
 	step "install into $DIR"
 	mkdir -p "$DIR" 2>/dev/null || die "cannot create $DIR; pick another one with --dir"
 	[ -w "$DIR" ] || die "$DIR is not writable; pick another one with --dir (or run with sudo for a system directory)"
-	# Copy then rename, so a running autoflow (e.g. keep) is replaced atomically.
+	# Copy then rename, so a running autoflow (e.g. an ssh ProxyCommand) is replaced atomically.
 	cp "$tmp/autoflow" "$DIR/.autoflow.new"
 	chmod 755 "$DIR/.autoflow.new"
 	mv -f "$DIR/.autoflow.new" "$DIR/autoflow"

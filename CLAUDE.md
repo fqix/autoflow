@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 autoflow is a single Go binary (`github.com/fqix/autoflow`, Go 1.27, macOS and Linux only) for
 config-driven terminal automation: it runs commands in a pty and answers prompts from YAML,
-orchestrates multi-step flows, runs them across many targets, acts as an ssh `ProxyCommand`,
-drives web logins through Playwright, and keeps login sessions alive in the background.
+orchestrates multi-step flows, runs them across many targets, acts as an ssh `ProxyCommand`
+and drives web logins through Playwright.
 
 `README.md` is the user-facing reference for the config schema, commands and exit codes;
 `README.zh-CN.md` is its translation. A behaviour change is not done until both READMEs, the
@@ -48,9 +48,9 @@ Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles wit
 ## Architecture
 
 Request path for `autoflow run`: `cmd/autoflow/main.go` `realMain` → `config.Load` (merges a
-file or a directory of YAML) → `config.Lint` → `flow.Runner`. `keep`, `status`, `service`, `otp`,
-`proxy` and `browser` branch off before that shared load: `keep`, `proxy` and `service` call
-`loadLinted` themselves, the others do not read the config at all. `completion` and the hidden
+file or a directory of YAML) → `config.Lint` → `flow.Runner`. `otp`, `proxy` and `browser` branch off
+before that shared load: `proxy` calls `loadLinted` itself, the others do not read the config
+at all. `completion` and the hidden
 `__complete` (called by the completion scripts) are handled even earlier, before option parsing;
 `__complete` reads the config with `config.Load` only, without lint.
 
@@ -62,7 +62,6 @@ file or a directory of YAML) → `config.Lint` → `flow.Runner`. `keep`, `statu
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
-| `internal/keep` | `Keeper` scheduling, persisted state, backoff/disable rules, the `notify` command (`notify.go`: the event goes in `AUTOFLOW_*` environment variables, never through templates); renders the launchd plist and systemd unit. |
 | `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding via OS tools. |
 
 Things that span several files and are easy to break:
@@ -74,11 +73,11 @@ Things that span several files and are easy to break:
   through `send_reg`; do not put such values in `Data.Reg` / `Data.Steps`. External commands get
   secrets on stdin, never as arguments.
 - **Never retry an authentication that may have used a credential.** `Runner.step` refuses to
-  retry `ErrUsage`, `term.ErrRepeated`, `term.ErrFail` and `noRetry` (a secret was already sent);
-  `keep` disables an entry outright on exit codes 2/3/4. Exit codes come from sentinel errors in
-  `flow.ExitCode`, so wrap with `%w` and keep the sentinel in the chain.
+  retry `ErrUsage`, `term.ErrRepeated`, `term.ErrFail` and `noRetry` (a secret was already sent).
+  Exit codes come from sentinel errors in `flow.ExitCode`, so wrap with `%w` and keep the
+  sentinel in the chain.
 - **Lint is the gate; the runtime assumes a linted config.** Every command that uses
-  the config lints it first, and `keep` ignores a reloaded config that fails lint. The one
+  the config lints it first. The one
   exception is shell completion (`cmd/autoflow/completion.go`): it only looks up names and has to
   work while the config is being edited, so it must not rely on anything lint guarantees. Adding a config field usually touches:
   the struct in `config/config.go`, `config/lint.go`, the reference collectors in `config/dag.go`
@@ -93,9 +92,13 @@ Things that span several files and are easy to break:
 - **Serialization points.** `ensure` targets are locked per flow+params (`keyedMutex`) so parallel
   targets log in once; OTP secrets are resolved one at a time per account identity and never
   return the same code twice, in-process and across processes via `otp-ledger.json`; `proxy`
-  takes a per-flow file lock until the stream is up; `keep` is single-instance via flock.
-- **Platform differences are data, not build tags.** `Keyring`, `OTPStore`, `qr.Decoder` and
-  `cmdService` take a `GOOS` value and shell out to OS tools (`security`, `secret-tool`,
+  takes a per-flow file lock until the stream is up.
+- **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
+  was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
+  `config.Lint` still recognise the old commands and the `keep` / `notify` config sections, only
+  to say that they are gone.
+- **Platform differences are data, not build tags.** `Keyring`, `OTPStore` and `qr.Decoder`
+  take a `GOOS` value and shell out to OS tools (`security`, `secret-tool`,
   `osascript`, `zbarimg`) through an injectable `Runner` func, so both the macOS and Linux paths
   are unit-tested on either OS. Only `term/rawmode_{darwin,linux}.go` use build constraints.
 

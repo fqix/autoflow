@@ -55,28 +55,15 @@ flows:
     steps:
       - name: say
         run: [sh, -c, "echo hi && touch done"]
-keep:
-  - flow: hello
-    interval: 5m
 Y
 check "keychain source, length 4" sh -c 'autoflow secrets check -c cfg vpn | grep -q "length 4"'
 check "otp source, length 6" sh -c 'autoflow secrets check -c cfg mfa | grep -q "length 6"'
 check "missing item reports not found" sh -c 'autoflow secrets check -c cfg gone | grep -qi "not found"'
 check "run a flow" sh -c 'autoflow run -c cfg hello >/dev/null 2>&1'
 
-echo "--- service (systemd user unit)"
-autoflow service print -c cfg > unit
-check "unit content" sh -c 'grep -q "^ExecStart=\"/usr/local/bin/autoflow\" \"keep\"" unit && grep -q "Restart=on-failure" unit'
-check "install writes the XDG path" sh -c 'autoflow service install -c cfg >/dev/null; test -f ~/.config/systemd/user/autoflow-keep.service'
-check "repeated install is up to date" sh -c 'autoflow service install -c cfg | grep -q "already up to date"'
-check "launchd alias" sh -c 'autoflow launchd print -c cfg | grep -q "^\[Service\]"'
-if command -v systemd-analyze >/dev/null; then
-	check "systemd-analyze verify" sh -c '! systemd-analyze verify ~/.config/systemd/user/autoflow-keep.service 2>&1 | grep -qiE "unknown|invalid|bad|failed to parse"'
-else
-	echo "  ⏩ no systemd-analyze; unit syntax not verified"
-fi
-check "uninstall" sh -c 'autoflow service uninstall >/dev/null; ! test -f ~/.config/systemd/user/autoflow-keep.service'
-check "keep --once and status" sh -c 'autoflow keep -c cfg --once --state st/keep.json >/dev/null 2>&1; autoflow status --state st/keep.json | grep -q hello'
+echo "--- removed commands"
+check "keep says it was removed" sh -c 'autoflow keep -c cfg --once 2>&1 | grep -q "autoflow keep was removed"'
+check "service says it was removed" sh -c 'autoflow service print 2>&1 | grep -q "autoflow service was removed"'
 
 echo "📊 secret service: ${ok} passed / ${bad} failed"
 [ $bad = 0 ]

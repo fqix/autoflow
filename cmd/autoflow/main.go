@@ -1,4 +1,4 @@
-// autoflow is a config-driven terminal automation tool: auto-answering interactive commands, multi-step flows, batch runs and session keepalive.
+// autoflow is a config-driven terminal automation tool: auto-answering interactive commands, multi-step flows and batch runs.
 package main
 
 import (
@@ -10,8 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -20,9 +18,7 @@ import (
 
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/flow"
-	"github.com/fqix/autoflow/internal/keep"
 	"github.com/fqix/autoflow/internal/secret"
-	"github.com/fqix/autoflow/internal/term"
 )
 
 // version is injected at build time with -ldflags "-X main.version=...".
@@ -57,7 +53,8 @@ const usage = `autoflow - config-driven terminal automation
 Usage:
   autoflow list                         list flows, parameters and inventory groups
   autoflow lint                         validate the config
-  autoflow check <flow> [-p k=v ...]    run only the check: exit 0 when satisfied, 1 otherwise
+  autoflow check <flow> [-p k=v ...]    run only the check: exit 0 when satisfied, 1 otherwise;
+                                        shows when the session expires if the check has expires / expires_in
   autoflow run <flow> [-p k=v ...]      run a flow (skipped when its check already passes)
         --dry-run                       show the plan: runs guards and checks, fetches no secret, runs no step
         --force                         ignore the top-level check
@@ -72,17 +69,6 @@ Usage:
   autoflow completion bash|zsh|fish     print a shell completion script (flows, parameters, targets, options)
   autoflow version
 
-Session keepalive (only entries listed under keep in the config):
-  autoflow keep [--once] [--reset]      daemon: run checks on schedule, renew sessions that expired or are about to
-        --once                          run one pass and exit
-        --reset                         clear disabled states and failure counts (after fixing a credential problem)
-        --test-notify                   run the config's notify command with a test event and exit
-  autoflow status [--json]              keep status: running or not, expiry and next check of each entry
-  autoflow service print|install|uninstall [--force]
-                                        write / remove the background service: launchd LaunchAgent on macOS,
-                                        systemd user unit on Linux (never calls launchctl / systemctl)
-        --state <path>                  state file (default ~/.local/state/autoflow/keep.json)
-
 Batch (run and check):
   --targets <list>       comma-separated; each item is an inventory group (expanded) or a single target
   --target-param <name>  parameter that receives the target; optional when the flow has one parameter
@@ -91,7 +77,9 @@ Batch (run and check):
   --json                 print results as JSON on stdout (command output goes only into the results)
 
 Common options:
-  -c <path>    config file or directory (default $AUTOFLOW_CONFIG, else ~/.config/autoflow)
+  -c <path>           config file or directory (default $AUTOFLOW_CONFIG, else ~/.config/autoflow)
+  --state-dir <dir>   browser sessions, OTP ledger and proxy locks (default $XDG_STATE_HOME/autoflow,
+                      else ~/.local/state/autoflow)
 
 Exit codes: 0 success / 1 failure / 2 usage or config error / 3 prompt repeated too often /
             4 fail pattern matched / 124 timeout
@@ -127,10 +115,7 @@ type opts struct {
 	parallel    int
 	failFast    bool
 	json        bool
-	once        bool
-	reset       bool
-	testNotify  bool
-	state       string
+	stateDir    string
 	keychain    string
 	yes         bool
 	codes       bool
@@ -155,16 +140,13 @@ func parse(name string, args []string, stderr io.Writer) (*opts, error) {
 	fs.StringVar(&o.config, "c", config.DefaultPath(), "config file or directory")
 	fs.Var(o.params, "p", "flow parameter key=value (repeatable)")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "show the plan only")
-	fs.BoolVar(&o.force, "force", false, "ignore the top-level check; with service install / otp add, replace an existing entry")
+	fs.BoolVar(&o.force, "force", false, "ignore the top-level check; with otp add / import, replace an existing account")
 	fs.StringVar(&o.targets, "targets", "", "batch targets: comma-separated groups or values")
 	fs.StringVar(&o.targetParam, "target-param", "", "parameter that receives each target")
 	fs.IntVar(&o.parallel, "parallel", defaultParallel, "batch concurrency")
 	fs.BoolVar(&o.failFast, "fail-fast", false, "start no new targets after a failure")
 	fs.BoolVar(&o.json, "json", false, "print JSON")
-	fs.BoolVar(&o.once, "once", false, "keep: run one pass and exit")
-	fs.BoolVar(&o.reset, "reset", false, "keep: clear disabled states")
-	fs.BoolVar(&o.testNotify, "test-notify", false, "keep: run the notify command with a test event and exit")
-	fs.StringVar(&o.state, "state", keep.DefaultStatePath(), "keep state file")
+	fs.StringVar(&o.stateDir, "state-dir", flow.DefaultStateDir(), "directory for browser sessions, the OTP ledger and proxy locks")
 	fs.StringVar(&o.keychain, "keychain", "", "otp: macOS keychain file (default: login keychain)")
 	fs.BoolVar(&o.yes, "yes", false, "otp rm: confirm the deletion")
 	fs.BoolVar(&o.codes, "codes", false, "otp list: also show each account's current code")
@@ -208,6 +190,11 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return cmdCompletion(rest, stdout, stderr)
 	case "__complete": // called by the completion scripts
 		return cmdComplete(rest, stdout)
+	case "keep", "status", "service", "launchd":
+		// Checked before the options are parsed, so an old service definition that still
+		// runs `autoflow keep --state ...` gets this message and not an unknown-option error.
+		fmt.Fprintf(stderr, "❌ autoflow %s was removed together with background session keepalive; sessions are renewed on demand by autoflow run and autoflow proxy\n", cmd)
+		return exitUsage
 	}
 	o, err := parse(cmd, rest, stderr)
 	if err != nil {
@@ -218,14 +205,6 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	}
 	// These subcommands do not need the config, or load it themselves.
 	switch cmd {
-	case "status":
-		return cmdStatus(o, stdout, stderr)
-	case "service":
-		return cmdService(o, runtime.GOOS, stdout, stderr)
-	case "launchd": // macOS name kept as an alias
-		return cmdService(o, runtime.GOOS, stdout, stderr)
-	case "keep":
-		return cmdKeep(o, stdout, stderr)
 	case "otp":
 		return cmdOTP(o, stdout, stderr)
 	case "proxy":
@@ -265,9 +244,9 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		}
 		r := &flow.Runner{
 			Cfg:      cfg,
-			Secrets:  withLedger(secret.NewResolver(cfg.Secrets), o.state),
+			Secrets:  withLedger(secret.NewResolver(cfg.Secrets), o.stateDir),
 			Exec:     secret.ExecRunner,
-			StateDir: filepath.Dir(o.state),
+			StateDir: o.stateDir,
 			Stdout:   stdout,
 			Stderr:   stderr,
 			DryRun:   o.dryRun,
@@ -282,17 +261,24 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 		if cmd == "check" {
-			ok, why, err := r.Check(ctx, o.args[0], o.params)
+			st, err := r.Inspect(ctx, o.args[0], o.params)
 			if err != nil {
 				fmt.Fprintln(stderr, "❌", err)
 				return flow.ExitCode(err)
 			}
-			if ok {
-				fmt.Fprintf(stdout, "✅ %s is satisfied (%s)\n", o.args[0], why)
-				return exitOK
+			if !st.OK {
+				fmt.Fprintf(stdout, "⏩ %s is not satisfied (%s)\n", o.args[0], st.Reason)
+				return exitFailed
 			}
-			fmt.Fprintf(stdout, "⏩ %s is not satisfied (%s)\n", o.args[0], why)
-			return exitFailed
+			expiry := ""
+			if st.HasExpires {
+				expiry = fmt.Sprintf(", expires %s (%s)", st.Expires.Local().Format("01-02 15:04"), left(time.Until(st.Expires)))
+			}
+			fmt.Fprintf(stdout, "✅ %s is satisfied (%s)%s\n", o.args[0], st.Reason, expiry)
+			if st.ExpiryErr != "" {
+				fmt.Fprintln(stderr, "🟡 cannot read the expiry:", st.ExpiryErr)
+			}
+			return exitOK
 		}
 		if err := r.Run(ctx, o.args[0], o.params); err != nil {
 			fmt.Fprintln(stderr, "❌", err)
@@ -498,264 +484,23 @@ func loadLinted(path string) (*config.Config, error) {
 	return cfg, nil
 }
 
-func cmdKeep(o *opts, stdout, stderr io.Writer) int {
-	if len(o.args) > 0 {
-		fmt.Fprintln(stderr, "❌ usage: autoflow keep [--once] [--reset] [--test-notify]")
-		return exitUsage
-	}
-	if o.testNotify {
-		return cmdTestNotify(o, stdout, stderr)
-	}
-	unlock, err := keep.Lock(o.state)
-	if err != nil {
-		if keep.Running(o.state) {
-			if o.reset {
-				// A running keep holds the lock: leave a marker so it resets itself on its next pass.
-				if err := keep.RequestReset(o.state); err != nil {
-					fmt.Fprintln(stderr, "❌", err)
-					return exitFailed
-				}
-				fmt.Fprintln(stdout, "✅ asked the running autoflow keep to clear disabled states and failure counts on its next pass (within a minute)")
-				return exitOK
-			}
-			if !o.once {
-				// Another instance is already running (e.g. under launchd): exit cleanly so KeepAlive does not keep relaunching us.
-				fmt.Fprintln(stderr, "⏩", err, "- exiting")
-				return exitOK
-			}
-		}
-		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
-	}
-	defer unlock()
-	res := withLedger(secret.NewResolver(nil), o.state) // shared across passes: OTP replay protection must survive config reloads
-	k := &keep.Keeper{
-		ConfigPath: o.config,
-		StatePath:  o.state,
-		Load:       func() (*config.Config, error) { return loadLinted(o.config) },
-		NewRunner: func(cfg *config.Config, w io.Writer) *flow.Runner {
-			res.Secrets = cfg.Secrets
-			return &flow.Runner{Cfg: cfg, Secrets: res, Exec: secret.ExecRunner, Stdout: w, Stderr: w, StateDir: filepath.Dir(o.state)}
-		},
-		Log: stderr,
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	for {
-		err := k.Init(o.reset)
-		if err == nil {
-			break
-		}
-		if o.once {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitUsage
-		}
-		// In daemon mode a bad config is not fatal (launchd would relaunch us in a loop): retry every minute and recover once it is fixed.
-		fmt.Fprintf(stderr, "%s 🟡 %v; retrying in a minute\n", time.Now().Format("2006-01-02 15:04:05"), err)
-		select {
-		case <-ctx.Done():
-			return exitOK
-		case <-time.After(time.Minute):
-		}
-	}
-	if o.once {
-		k.Pass(ctx, true) // --once: ignore the schedule and check every entry now
-		unlock()          // release the lock first, or status below would report this process as a running daemon
-		return cmdStatus(o, stdout, stderr)
-	}
-	if err := k.Loop(ctx); err != nil {
-		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
-	}
-	return exitOK
-}
-
-// cmdTestNotify runs the notify command once with a test event, so it can be tried without
-// breaking a session. It needs neither the keep lock nor any keep entry.
-func cmdTestNotify(o *opts, stdout, stderr io.Writer) int {
-	cfg, err := loadLinted(o.config)
-	if err != nil {
-		fmt.Fprintln(stderr, "❌", err)
-		return exitUsage
-	}
-	if cfg.Notify == nil {
-		fmt.Fprintf(stderr, "❌ the config has no notify command (%s)\n", o.config)
-		return exitUsage
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := keep.Send(ctx, cfg, keep.TestNotice(), stderr); err != nil {
-		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
-	}
-	fmt.Fprintln(stdout, "✅ notify command ran with AUTOFLOW_EVENT=test; check that the notification arrived")
-	return exitOK
-}
-
-func cmdStatus(o *opts, stdout, stderr io.Writer) int {
-	st, err := keep.ReadState(o.state)
-	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(stderr, "⏩ no keep state (%s does not exist): autoflow keep has not run yet\n", o.state)
-		return exitFailed
-	}
-	if err != nil {
-		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
-	}
-	running := keep.Running(o.state)
-	if o.json {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(struct {
-			Running bool `json:"running"`
-			*keep.File
-		}{running, st})
-		return exitOK
-	}
-	now := time.Now()
-	if running {
-		fmt.Fprintf(stdout, "✅ autoflow keep is running (pid %d), state updated %s ago\n", st.PID, ago(now.Sub(st.Updated)))
-	} else {
-		fmt.Fprintf(stdout, "💤 autoflow keep is not running; last state from %s ago\n", ago(now.Sub(st.Updated)))
-	}
-	icons := map[string]string{keep.StatusOK: "✅", keep.StatusRenewed: "✅", keep.StatusWaiting: "⏳",
-		keep.StatusFailed: "🔁", keep.StatusDisabled: "🛑", keep.StatusUnknown: "❓"}
-	rows := make([][]string, 0, len(st.Entries))
-	for _, e := range st.Entries {
-		exp, left := "-", "-"
-		if !e.Expires.IsZero() {
-			exp = e.Expires.Local().Format("01-02 15:04")
-			left = ago(e.Expires.Sub(now))
-		}
-		renew, next := "-", "-"
-		if !e.LastRenew.IsZero() {
-			renew = e.LastRenew.Local().Format("01-02 15:04")
-		}
-		if !e.NextCheck.IsZero() {
-			next = e.NextCheck.Local().Format("15:04:05")
-		}
-		note := e.Reason
-		if e.LastError != "" && e.Status != keep.StatusDisabled && e.LastError != e.Reason {
-			note += "; last error: " + e.LastError
-		}
-		rows = append(rows, []string{e.ID, icons[e.Status] + " " + e.Status, exp, left, renew, next, strings.ReplaceAll(note, "|", `\|`)})
-	}
-	fmt.Fprintln(stdout)
-	term.WriteTable(stdout, []string{"Entry", "Status", "Expires", "Left", "Last renewal", "Next check", "Note"}, rows)
-	for _, e := range st.Entries {
-		if e.Status == keep.StatusDisabled {
-			fmt.Fprintln(stdout, "\n🛑 Some entries are disabled: fix the cause, then run autoflow keep --reset (a running keep resets on its next pass)")
-			break
-		}
-	}
-	return exitOK
-}
-
-func ago(d time.Duration) string {
+// left renders the time until an expiry for people: "45s left", "12m left", "1h30m left".
+func left(d time.Duration) string {
 	if d < 0 {
-		return "expired " + (-d).Round(time.Minute).String()
+		return "expired " + span(-d) + " ago"
 	}
+	return span(d) + " left"
+}
+
+// span renders a duration in seconds below a minute, else in hours and minutes.
+func span(d time.Duration) string {
 	if d < time.Minute {
 		return d.Round(time.Second).String()
 	}
-	return d.Round(time.Minute).String()
-}
-
-// cmdService manages the background service for keep: a launchd LaunchAgent on macOS,
-// a systemd user unit on Linux. It only writes or removes files and prints the commands
-// that load them; it never calls launchctl or systemctl itself.
-func cmdService(o *opts, goos string, stdout, stderr io.Writer) int {
-	if len(o.args) != 1 {
-		fmt.Fprintln(stderr, "❌ usage: autoflow service print|install|uninstall [--force]")
-		return exitUsage
-	}
-	if goos != "darwin" && goos != "linux" {
-		fmt.Fprintf(stderr, "❌ background service is supported on macOS (launchd) and Linux (systemd), not %s\n", goos)
-		return exitUsage
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintln(stderr, "❌", err)
-		return exitFailed
-	}
-	path := keep.DefaultPlistPath(home)
-	if goos == "linux" {
-		path = keep.DefaultUnitPath(home)
-	}
-	uid := os.Getuid()
-	switch o.args[0] {
-	case "print", "install":
-		exe, err := os.Executable()
-		if err == nil {
-			exe, err = filepath.EvalSymlinks(exe)
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, "❌ cannot determine the autoflow executable path:", err)
-			return exitFailed
-		}
-		cfgPath, _ := filepath.Abs(o.config)
-		statePath, _ := filepath.Abs(o.state)
-		if _, err := loadLinted(cfgPath); err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitUsage
-		}
-		spec := keep.LaunchdSpec{Executable: exe, Config: cfgPath, State: statePath,
-			LogFile: keep.DefaultLogPath(home), PathEnv: os.Getenv("PATH"), Home: home}
-		var content string
-		if goos == "linux" {
-			content, err = keep.Unit(spec)
-		} else {
-			content, err = keep.Plist(spec)
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitFailed
-		}
-		if o.args[0] == "print" {
-			fmt.Fprint(stdout, content)
-			return exitOK
-		}
-		if goos == "darwin" {
-			if err := os.MkdirAll(filepath.Dir(keep.DefaultLogPath(home)), 0o755); err != nil {
-				fmt.Fprintln(stderr, "❌", err)
-				return exitFailed
-			}
-		}
-		changed, err := keep.InstallFile(path, content, o.force)
-		if err != nil {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitFailed
-		}
-		if changed {
-			fmt.Fprintf(stdout, "✅ wrote %s\n", path)
-		} else {
-			fmt.Fprintf(stdout, "⏩ %s is already up to date\n", path)
-		}
-		if goos == "linux" {
-			fmt.Fprintf(stdout, "👉 enable and start it: systemctl --user daemon-reload && systemctl --user enable --now %s\n", keep.UnitName)
-			fmt.Fprintln(stdout, "   to keep it running after logout: loginctl enable-linger $USER")
-			fmt.Fprintf(stdout, "📄 logs: journalctl --user -u %s\n", keep.UnitName)
-		} else {
-			fmt.Fprintf(stdout, "👉 load it (starts at login): launchctl bootstrap gui/%d %s\n", uid, path)
-			fmt.Fprintf(stdout, "   if it was loaded before, unload first: launchctl bootout gui/%d/%s\n", uid, keep.Label)
-			fmt.Fprintf(stdout, "📄 logs: %s\n", keep.DefaultLogPath(home))
-		}
-		return exitOK
-	case "uninstall":
-		if goos == "linux" {
-			fmt.Fprintf(stdout, "👉 stop and disable it first: systemctl --user disable --now %s\n", keep.UnitName)
-		} else {
-			fmt.Fprintf(stdout, "👉 stop and unload it first: launchctl bootout gui/%d/%s\n", uid, keep.Label)
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintln(stderr, "❌", err)
-			return exitFailed
-		}
-		fmt.Fprintf(stdout, "✅ removed %s (if it existed)\n", path)
-		return exitOK
-	default:
-		fmt.Fprintf(stderr, "❌ unknown action %q: use print, install or uninstall\n", o.args[0])
-		return exitUsage
+	d = d.Round(time.Minute)
+	if h, m := int(d/time.Hour), int(d%time.Hour/time.Minute); h > 0 {
+		return fmt.Sprintf("%dh%02dm", h, m)
+	} else {
+		return fmt.Sprintf("%dm", m)
 	}
 }
