@@ -47,7 +47,8 @@ Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles wit
 `releases/latest/download/<asset>`.
 
 `.github/workflows/image.yml` builds the `Dockerfile` for amd64 and arm64 on every push and pull
-request, runs flows in the image (with and without its secret store), and publishes it to
+request, runs flows in the image (without a secret store, with its keyring, and with a store
+file), and publishes it to
 `ghcr.io/fqix/autoflow` (`:main` from main, `:vX.Y.Z` and `:latest` from a tag). It uses plain
 `docker` commands, no extra actions. The image's entry point is `scripts/docker-entrypoint.sh`:
 given a keyring password it starts a session bus and gnome-keyring before it execs autoflow.
@@ -134,6 +135,13 @@ Things that span several files and are easy to break:
   stored in the clear: `PassStore.Meta` reads them without the key, which is what
   `{{.pass.<name>.user}}` and `--dry-run` rely on. `pass export` writes ciphertext unless
   `--plain`; nothing else may print a password except `pass show` and `pass gen` on stdout.
+- **A store file is the platform store by another name.** `AUTOFLOW_STORE_FILE` (read in
+  `opts.loadMasterKeys`) travels as `OTPStore.File`, `PassStore.File` and `Resolver.StoreFile`,
+  and `items` / `Keyring` branch on it (`internal/secret/filestore.go`): code that builds a
+  store or a resolver must pass it on, or it reaches for the keychain instead. The file never
+  holds a plain entry: `OTPStore.put` refuses a write without a key, and the first write
+  records the key (`initFile`), which only write paths call, never a read or a `--dry-run`.
+  The generic `keychain` source does not use it.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
   was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
   `config.Lint` still recognise the old commands and the `keep` / `notify` config sections, only

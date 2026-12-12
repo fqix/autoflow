@@ -77,6 +77,7 @@ type opts struct {
 	otpCfg      *config.Config    // otp commands: the config, if it could be loaded (for otp_key)
 	otpCfgNote  string            // otp commands: why it could not
 	keychain    string
+	storeFile   string // from AUTOFLOW_STORE_FILE: OTP accounts and passwords live in this file
 	yes         bool
 	codes       bool
 	qr          string
@@ -246,6 +247,7 @@ func secretsCheck(ctx context.Context, cfg *config.Config, names []string, o *op
 	}
 	res := secret.NewResolver(cfg.Secrets)
 	res.OTPKey = o.otpKey
+	res.StoreFile = o.storeFile
 	failed := 0
 	for _, n := range names {
 		s, ok := cfg.Secrets[n]

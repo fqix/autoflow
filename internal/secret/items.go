@@ -18,6 +18,7 @@ type items struct {
 	Run       Runner
 	GOOS      string
 	Keychain  string
+	File      string // a store file instead of the platform store (see filestore.go)
 	RunStderr func(ctx context.Context, name string, args ...string) ([]byte, error)
 	service   string
 }
@@ -28,7 +29,9 @@ type item struct {
 	Meta string
 }
 
-func (s items) ring() Keyring { return Keyring{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain} }
+func (s items) ring() Keyring {
+	return Keyring{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, File: s.File}
+}
 
 func (s items) runStderr() func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	if s.RunStderr != nil {
@@ -45,6 +48,9 @@ func (s items) get(ctx context.Context, account string) ([]byte, error) {
 // write stores value as the item of account, with meta next to it. The value is passed on
 // stdin (security -i / secret-tool store), never in argv.
 func (s items) write(ctx context.Context, account, label, meta string, value []byte, exists bool, scrub func(string) string) error {
+	if s.File != "" {
+		return s.fileWrite(ctx, account, label, meta, value)
+	}
 	r := s.ring()
 	if r.goos() == "linux" {
 		// secret-tool store replaces an item only when every attribute matches, so a changed
@@ -102,6 +108,10 @@ func (s items) write(ctx context.Context, account, label, meta string, value []b
 // exists checks for the account. On macOS this does not read the value; secret-tool has no
 // attribute-only lookup, so on Linux the value is read and wiped immediately.
 func (s items) exists(ctx context.Context, account string) (bool, error) {
+	if s.File != "" {
+		_, ok, err := s.fileMeta(account)
+		return ok, err
+	}
 	r := s.ring()
 	if r.goos() == "linux" {
 		v, err := s.get(ctx, account)
@@ -124,6 +134,9 @@ func (s items) exists(ctx context.Context, account string) (bool, error) {
 // meta returns the non-secret part of one entry without reading its value, and whether the
 // entry exists.
 func (s items) meta(ctx context.Context, account string) (string, bool, error) {
+	if s.File != "" {
+		return s.fileMeta(account)
+	}
 	r := s.ring()
 	if err := r.check(); err != nil {
 		return "", false, err
@@ -154,6 +167,9 @@ func (s items) meta(ctx context.Context, account string) (string, bool, error) {
 
 // remove deletes the item of account.
 func (s items) remove(ctx context.Context, account string) error {
+	if s.File != "" {
+		return s.fileRemove(ctx, account)
+	}
 	r := s.ring()
 	if r.goos() == "linux" {
 		if _, err := s.Run(ctx, nil, "secret-tool", "clear", "service", s.service, "account", account); err != nil {
@@ -170,6 +186,9 @@ func (s items) remove(ctx context.Context, account string) error {
 
 // list returns the non-secret part of every entry whose account passes valid, sorted by name.
 func (s items) list(ctx context.Context, valid func(string) bool) ([]item, error) {
+	if s.File != "" {
+		return s.fileList(valid)
+	}
 	r := s.ring()
 	if err := r.check(); err != nil {
 		return nil, err

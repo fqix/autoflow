@@ -45,6 +45,9 @@ type OTPStore struct {
 	GOOS string // defaults to runtime.GOOS
 	// Keychain optionally names a macOS keychain file; empty means the default keychain.
 	Keychain string
+	// File, when set, is a store file that takes the place of the platform store (see
+	// filestore.go): it only holds encrypted entries, so writing to it needs Key.
+	File string
 	// RunStderr runs a command with stdout discarded and returns its stderr; used for
 	// secret-tool search, which prints attributes on stderr and secrets on stdout.
 	// Defaults to ExecStderr.
@@ -54,11 +57,27 @@ type OTPStore struct {
 	Key *MasterKey
 }
 
-func (s OTPStore) ring() Keyring { return Keyring{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain} }
+func (s OTPStore) ring() Keyring {
+	return Keyring{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, File: s.File}
+}
 
 // items is where the accounts live in the secret store.
 func (s OTPStore) items() items {
-	return items{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, RunStderr: s.RunStderr, service: OTPService}
+	return items{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, File: s.File, RunStderr: s.RunStderr, service: OTPService}
+}
+
+// initFile makes a store file that has no master key yet a protected one, with the key at
+// hand: the first write decides which key the file belongs to. It does nothing for a
+// platform store, where that is what `otp key migrate` is for.
+func (s OTPStore) initFile(ctx context.Context) error {
+	if s.File == "" || s.Key == nil {
+		return nil
+	}
+	mark, err := s.KeyID(ctx)
+	if err != nil || mark != "" {
+		return err
+	}
+	return s.setKeyID(ctx, s.Key.ID())
 }
 
 // pass is the password entries that share this store's master key.
@@ -95,6 +114,8 @@ func (s OTPStore) guard(ctx context.Context) error {
 		return nil
 	case s.Key == nil:
 		return ErrOTPLocked
+	case mark == "" && s.File != "":
+		return nil // a new store file: nothing in it yet, and the first write records the key
 	case mark == "":
 		return ErrOTPUnprotected
 	case mark != s.Key.ID():
@@ -113,6 +134,9 @@ func (s OTPStore) Add(ctx context.Context, name string, k OTPKey, overwrite bool
 	if err := s.ring().check(); err != nil {
 		return err
 	}
+	if err := s.initFile(ctx); err != nil {
+		return err
+	}
 	if err := s.guard(ctx); err != nil {
 		return err
 	}
@@ -129,6 +153,9 @@ func (s OTPStore) Add(ctx context.Context, name string, k OTPKey, overwrite bool
 // put writes the account, sealed with key when there is one, without checking the store's
 // key: Add, Migrate and Rotate do that in their own way.
 func (s OTPStore) put(ctx context.Context, name string, k OTPKey, key *MasterKey, exists bool) error {
+	if s.File != "" && key == nil {
+		return ErrFileNeedsKey
+	}
 	m := k.Meta()
 	m.Name = name
 	m.Sealed = key != nil

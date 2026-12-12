@@ -44,7 +44,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 
 - 给了密钥库密码，密钥库才会启动：密码放在 `AUTOFLOW_KEYRING_PASSWORD` 里，或放在 `AUTOFLOW_KEYRING_PASSWORD_FILE` 指向的文件里。之后 `keychain`、`otp` 两种来源和 `autoflow otp` 的用法和 Linux 桌面上一样。这个密码用来解锁密钥库，第一次则用它创建；密码不对时以退出码 2 退出。不挂卷的话，密钥库随容器一起消失。
 - 卷里的内容只靠这个密码保护：能带着它启动容器的人，都能读出里面存的东西。[主密钥](#主密钥)仍然可以在此之上加密 OTP 账号。
-- 不给密钥库密码就没有密钥库：秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。
+- 不给密钥库密码就没有密钥库：秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。OTP 账号和密码也可以放在卷上的一个[存储文件](#存储文件)里，它需要主密钥，但不需要密钥库：`-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`。
 - 没有 Chromium，也没有二维码识别工具，所以不能用 browser step 和 `--qr`。含 `handoff` 的 flow 要用 `docker run -it`。
 - 挂载进去的文件要让 uid 10001 读得到。
 
@@ -228,6 +228,22 @@ secret-tool store --label 'autoflow OTP master key' service autoflow account AUT
 ```
 
 `otp_key` 是为了方便，不是一道防线：这样添加的钥匙串条目不经询问就能读到，任何以你身份运行的进程又都能拿到验证码了，剩下的好处只是种子不再以明文存放。每次都要你确认的来源才能保住保护效果：macOS 上创建条目时加 `-T ""`（之后每次读取都会要求输入钥匙串密码，选「允许」，不要选「始终允许」），Linux 上用 `command` 来源接一个会询问的密码管理器。
+
+### 存储文件
+
+在没有钥匙串、也没有 Secret Service 的机器上（容器、没有桌面会话的服务器），用 `AUTOFLOW_STORE_FILE` 指定一个文件：OTP 账号和密码就存在这个文件里。
+
+```bash
+export AUTOFLOW_STORE_FILE=~/.local/share/autoflow/store.json
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp add teleport      # 第一次写入时记录主密钥
+autoflow otp key status                                                        # 显示正在使用哪个文件
+autoflow pass export --out backup.json                                         # 在有钥匙串的机器上：导出密文……
+AUTOFLOW_STORE_FILE=store.json AUTOFLOW_OTP_KEY=... autoflow pass import backup.json   # ……导入到用同一把主密钥的存储文件
+```
+
+- 文件里只放密文。没有[主密钥](#主密钥)时什么都不会写入；第一次写入会记录这个文件属于哪一把密钥，之后的每条命令都需要它，和受保护的密钥库一样。
+- 文件以 0600 权限写入，一步替换，并且加锁，所以两个 autoflow 进程不会互相覆盖对方的条目。名字、签发方、用户名和 URL 在文件里是明文，和它们在密钥库条目旁边时一样。
+- 只有 `otp`、`pass` 两种来源以及 `autoflow otp` / `autoflow pass` 命令使用它。`keychain` 来源仍然读系统密钥库；它也不能和 `--keychain` 同时使用。
 
 ## 密码
 

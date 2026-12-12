@@ -44,7 +44,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 
 - The secret store starts only when the container gets a keyring password, in `AUTOFLOW_KEYRING_PASSWORD` or in the file `AUTOFLOW_KEYRING_PASSWORD_FILE` names: `keychain` / `otp` sources and `autoflow otp` then work as on a Linux desktop. The password unlocks the keyring, or creates it the first time; a wrong one exits with 2. Without the volume the keyring is gone with the container.
 - That password is all that protects the volume: whoever can start the container with it can read what is stored. A [master key](#master-key) still encrypts OTP accounts on top of it.
-- Without a keyring password there is no secret store: use `env` or `command` sources, and a `totp` source for codes.
+- Without a keyring password there is no secret store: use `env` or `command` sources, and a `totp` source for codes. OTP accounts and passwords can also live in a [store file](#store-file) on a volume, which needs the master key but no keyring: `-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`.
 - No Chromium and no QR decoder, so no browser steps and no `--qr`. A flow with `handoff` needs `docker run -it`.
 - Mounted files have to be readable by uid 10001.
 
@@ -228,6 +228,22 @@ secret-tool store --label 'autoflow OTP master key' service autoflow account AUT
 ```
 
 `otp_key` is a convenience, not a barrier: a keychain item added like this is handed out without asking, so every process running as you can get codes again; what remains is that the seeds are not stored in the clear. A source that asks you each time keeps the protection: on macOS add `-T ""` when creating the item (macOS then asks for the keychain password on every read; answer "Allow", not "Always Allow"), on Linux use a `command` source with a password manager that asks.
+
+### Store file
+
+On a machine without a keychain or a Secret Service (a container, a server without a desktop session), name a file in `AUTOFLOW_STORE_FILE`: OTP accounts and passwords are then kept in it instead.
+
+```bash
+export AUTOFLOW_STORE_FILE=~/.local/share/autoflow/store.json
+AUTOFLOW_OTP_KEY=$(pass show autoflow/otp-key) autoflow otp add teleport      # the first write records the master key
+autoflow otp key status                                                        # says which file is in use
+autoflow pass export --out backup.json                                         # where the keychain is: an encrypted export ...
+AUTOFLOW_STORE_FILE=store.json AUTOFLOW_OTP_KEY=... autoflow pass import backup.json   # ... goes into a store file with the same key
+```
+
+- The file only holds encrypted entries. Nothing is written to it without a [master key](#master-key), and the first write records which key the file belongs to; every later command needs that key, as with a protected secret store.
+- It is written with mode 0600, in one step and under a lock, so two autoflow processes do not lose each other's entries. Names, issuers, user names and URLs are in it in the clear, as they are next to the items of a secret store.
+- Only `otp` and `pass` sources and the `autoflow otp` / `autoflow pass` commands use it. A `keychain` source still reads the platform secret store, and `--keychain` cannot be combined with it.
 
 ## Passwords
 

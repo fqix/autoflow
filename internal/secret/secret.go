@@ -40,6 +40,9 @@ type Resolver struct {
 	// Ledger, if set, extends OTP replay protection across processes (see OTPLedger).
 	// A ledger that cannot be read or written is skipped, leaving the in-process guard.
 	Ledger *OTPLedger
+	// StoreFile, when set, is the store file that otp and pass sources read instead of the
+	// platform secret store (see filestore.go). A keychain source is not affected.
+	StoreFile string
 	// OTPKey is the master key of the accounts behind otp sources and of the entries behind
 	// pass sources, or nil (see MasterKey).
 	OTPKey *MasterKey
@@ -140,7 +143,7 @@ func (r *Resolver) PassFields(ctx context.Context, name string) (map[string]stri
 			break
 		}
 	}
-	m, err := PassStore{Run: r.Run, RunStderr: r.RunStderr, GOOS: r.GOOS, Keychain: keychain}.Meta(ctx, name)
+	m, err := PassStore{Run: r.Run, RunStderr: r.RunStderr, GOOS: r.GOOS, Keychain: keychain, File: r.StoreFile}.Meta(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -239,14 +242,14 @@ func (r *Resolver) fetch(ctx context.Context, s config.Secret, depth int) ([]byt
 		defer Wipe(seed)
 		return TOTP(seed, r.Now(), s.TOTP.Period, s.TOTP.Digits, s.TOTP.Algorithm)
 	case "otp":
-		k, err := OTPStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.OTP.Keychain, Key: r.OTPKey}.Get(ctx, s.OTP.Name)
+		k, err := OTPStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.OTP.Keychain, File: r.StoreFile, Key: r.OTPKey}.Get(ctx, s.OTP.Name)
 		if err != nil {
 			return nil, err
 		}
 		defer Wipe(k.Secret)
 		return TOTP(k.Secret, r.Now(), k.Period, k.Digits, k.Algorithm)
 	case "pass":
-		return PassStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.Pass.Keychain, Key: r.OTPKey}.Get(ctx, s.Pass.Name)
+		return PassStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.Pass.Keychain, File: r.StoreFile, Key: r.OTPKey}.Get(ctx, s.Pass.Name)
 	case "command":
 		out, err := r.Run(ctx, nil, "/bin/sh", "-c", s.Command)
 		if err != nil {

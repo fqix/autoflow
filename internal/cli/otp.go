@@ -32,7 +32,11 @@ keeps the store encrypted; it is then needed by every otp command and every flow
 account: AUTOFLOW_OTP_KEY=<key>, or AUTOFLOW_OTP_KEY_FILE=<file with mode 0600>; with neither,
 the secret that the config (-c) names as otp_key, if it names one; else it is asked for on the
 terminal (hidden, gives up after 1 minute). The key is taken out of the environment of
-everything autoflow starts.`
+everything autoflow starts.
+
+Where there is no secret store (a container, a server without a desktop session),
+AUTOFLOW_STORE_FILE=<file> keeps the accounts and the passwords in that file instead. It only
+holds encrypted entries: the first write needs a master key and records it.`
 
 // How a command wants the master key before it touches the store.
 const (
@@ -45,6 +49,10 @@ const (
 // except to learn where the master key is kept (otp_key), so it is loaded leniently here.
 func (a *app) otpStore(ctx context.Context, key int) (secret.OTPStore, error) {
 	o := a.o
+	if o.storeFile != "" && o.keychain != "" {
+		fmt.Fprintf(a.stderr, "❌ --keychain cannot be combined with %s: the store file is used instead of a keychain\n", secret.StoreFileEnv)
+		return secret.OTPStore{}, exit(exitUsage)
+	}
 	o.otpCfg, o.otpCfgNote = otpConfig(o.config)
 	if key != keyAsIs {
 		// Asked for now, before anything is read or written.
@@ -53,7 +61,7 @@ func (a *app) otpStore(ctx context.Context, key int) (secret.OTPStore, error) {
 			return secret.OTPStore{}, exit(exitUsage)
 		}
 	}
-	return secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain, Key: o.otpKey}, nil
+	return secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain, File: o.storeFile, Key: o.otpKey}, nil
 }
 
 // keychainFlag declares --keychain for a group of commands.

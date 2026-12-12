@@ -106,6 +106,8 @@ type PassStore struct {
 	GOOS string // defaults to runtime.GOOS
 	// Keychain optionally names a macOS keychain file; empty means the default keychain.
 	Keychain string
+	// File is as in OTPStore.
+	File string
 	// RunStderr is as in OTPStore.
 	RunStderr func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// Key is the master key. Reading a password and every change need it.
@@ -113,7 +115,7 @@ type PassStore struct {
 } // the same fields as OTPStore: the two convert into each other
 
 func (s PassStore) items() items {
-	return items{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, RunStderr: s.RunStderr, service: PassService}
+	return items{Run: s.Run, GOOS: s.GOOS, Keychain: s.Keychain, File: s.File, RunStderr: s.RunStderr, service: PassService}
 }
 
 // otp is the OTP accounts of the same store. The record of the store's master key lives
@@ -130,6 +132,12 @@ func (s PassStore) guardWrite(ctx context.Context) error {
 		return err
 	}
 	switch {
+	case mark == "" && s.File != "":
+		// A new store file: the write that follows records the key (see OTPStore.initFile).
+		if s.Key == nil {
+			return ErrFileNeedsKey
+		}
+		return nil
 	case mark == "":
 		return ErrPassNeedsKey
 	case s.Key == nil:
@@ -153,6 +161,9 @@ func (s PassStore) Add(ctx context.Context, name string, password []byte, m Pass
 		return err
 	}
 	if err := s.items().ring().check(); err != nil {
+		return err
+	}
+	if err := s.otp().initFile(ctx); err != nil {
 		return err
 	}
 	if err := s.guardWrite(ctx); err != nil {

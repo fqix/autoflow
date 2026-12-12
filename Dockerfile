@@ -27,15 +27,16 @@ FROM debian:trixie-slim
 # secret-tool make up the secret store behind keychain / otp sources and `autoflow otp`:
 # the entry point starts them only when it is given a keyring password (see
 # scripts/docker-entrypoint.sh), and the keyring is kept in ~/.local/share/keyrings.
-# Browser steps (Chromium) are not here. The image runs as uid 10001, so whatever is
-# mounted into it has to be readable by that user.
+# Without a keyring, OTP accounts and passwords can live in a store file (AUTOFLOW_STORE_FILE):
+# /store is there for a volume that holds it. Browser steps (Chromium) are not here. The
+# image runs as uid 10001, so whatever is mounted into it has to be readable by that user.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates openssh-client \
 		dbus-daemon gnome-keyring libsecret-tools \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& useradd --create-home --uid 10001 --shell /bin/sh autoflow \
-	&& mkdir -p /config /home/autoflow/.local/share/keyrings \
-	&& chown -R autoflow:autoflow /config /home/autoflow/.local
+	&& mkdir -p /config /store /home/autoflow/.local/share/keyrings \
+	&& chown -R autoflow:autoflow /config /store /home/autoflow/.local
 COPY --from=build /out/autoflow /usr/local/bin/autoflow
 COPY --chmod=0755 scripts/docker-entrypoint.sh /usr/local/bin/autoflow-entrypoint
 COPY LICENSE /usr/share/doc/autoflow/LICENSE

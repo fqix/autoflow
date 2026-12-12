@@ -134,7 +134,7 @@ func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains 
 	id := ""
 	for _, kc := range keychains {
 		// A store that cannot be read is reported by the command itself.
-		if v, err := (secret.OTPStore{Run: secret.ExecRunner, Keychain: kc}).KeyID(ctx); err == nil && v != "" {
+		if v, err := (secret.OTPStore{Run: secret.ExecRunner, Keychain: kc, File: o.storeFile}).KeyID(ctx); err == nil && v != "" {
 			id = v
 			break
 		}
@@ -205,6 +205,8 @@ func otpKeychains(cfg *config.Config, secrets []string) []string {
 // autoflow starts (steps, command secrets, ssh under proxy) inherits the environment, and
 // the key must not travel with it.
 func (o *opts) loadMasterKeys() error {
+	// Read here as well: it decides which store the key belongs to.
+	o.storeFile = os.Getenv(secret.StoreFileEnv)
 	var err error
 	if o.otpKey, o.otpKeySrc, err = loadMasterKey(secret.MasterKeyEnv, secret.MasterKeyFileEnv); err != nil {
 		return err
@@ -415,6 +417,9 @@ func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, s
 		}
 	}
 	ok := true
+	if store.File != "" {
+		fmt.Fprintf(stdout, "📄 store file %s (%s)\n", store.File, secret.StoreFileEnv)
+	}
 	if st.StoreKeyID == "" {
 		fmt.Fprintln(stdout, "⏩ the OTP accounts are not protected by a master key")
 	} else {
@@ -450,5 +455,6 @@ func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, s
 
 // otpKeyErr reports whether err is about the master key rather than about one account.
 func otpKeyErr(err error) bool {
-	return errors.Is(err, secret.ErrOTPLocked) || errors.Is(err, secret.ErrOTPKeyMismatch) || errors.Is(err, secret.ErrOTPUnprotected)
+	return errors.Is(err, secret.ErrOTPLocked) || errors.Is(err, secret.ErrOTPKeyMismatch) || errors.Is(err, secret.ErrOTPUnprotected) ||
+		errors.Is(err, secret.ErrFileNeedsKey)
 }

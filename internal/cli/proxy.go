@@ -142,6 +142,7 @@ func newResolver(cfg *config.Config, o *opts) *secret.Resolver {
 	r := secret.NewResolver(cfg.Secrets)
 	r.Ledger = &secret.OTPLedger{Path: filepath.Join(o.stateDir, "otp-ledger.json")}
 	r.OTPKey = o.otpKey
+	r.StoreFile = o.storeFile
 	return r
 }
 

@@ -29,6 +29,9 @@ type Keyring struct {
 	// Keychain optionally names a macOS keychain file (empty: default keychain).
 	// It is not supported on Linux.
 	Keychain string
+	// File, when set, is a store file that takes the place of the platform store (see
+	// filestore.go). Only the stores of OTP accounts and passwords set it.
+	File string
 }
 
 func (k Keyring) goos() string {
@@ -39,6 +42,9 @@ func (k Keyring) goos() string {
 }
 
 func (k Keyring) check() error {
+	if k.File != "" {
+		return nil // a file works on any OS
+	}
 	switch k.goos() {
 	case "darwin":
 		return nil
@@ -63,6 +69,9 @@ func (k Keyring) kc() []string {
 func (k Keyring) Get(ctx context.Context, service, account string) ([]byte, error) {
 	if err := k.check(); err != nil {
 		return nil, err
+	}
+	if k.File != "" {
+		return fileGet(k.File, service, account)
 	}
 	if k.goos() == "linux" {
 		args := []string{"lookup", "service", service}

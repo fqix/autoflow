@@ -98,6 +98,21 @@ jobs:
           if docker run --rm "${keyring[@]}" -e AUTOFLOW_KEYRING_PASSWORD=wrong autoflow:ci otp list; then
             echo "a wrong keyring password opened the keyring"; exit 1
           fi
+
+          # Without the keyring: a store file on a volume, and the master key it belongs to.
+          # The same flow answers its prompts from the file.
+          docker volume create store
+          AUTOFLOW_OTP_KEY=$(docker run --rm autoflow:ci otp key new 2>/dev/null)
+          export AUTOFLOW_OTP_KEY
+          store=(-v store:/store -e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v "$PWD/flows:/config:ro")
+          sed -e 's/stored: {keychain: {service: ci, account: demo}}/stored: {pass: {name: demo}}/' flows/keyring.yaml > flows/keyring.yaml.new
+          mv flows/keyring.yaml.new flows/keyring.yaml
+          printf JBSWY3DPEHPK3PXP | docker run -i --rm "${store[@]}" autoflow:ci otp add demo
+          printf 's3cret\n' | docker run -i --rm "${store[@]}" autoflow:ci pass add demo
+          docker run --rm "${store[@]}" autoflow:ci run keyring
+          if printf x | docker run -i --rm -v store:/store -e AUTOFLOW_STORE_FILE=/store/other.json autoflow:ci pass add demo; then
+            echo "a store file took an entry without a master key"; exit 1
+          fi
       - name: Push ${{ env.TAG }}-${{ matrix.arch }}
         if: github.event_name == 'push'
         env:

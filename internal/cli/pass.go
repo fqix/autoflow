@@ -25,7 +25,10 @@ secrets: {x: {pass: {name: <name>}}}, and its user name with {{.pass.<name>.user
 
 A password is only ever stored encrypted with the master key of the OTP accounts (see
 autoflow otp key). A store without a master key takes no password: run autoflow otp key new
-and autoflow otp key migrate first.`
+and autoflow otp key migrate first.
+
+AUTOFLOW_STORE_FILE=<file> keeps the passwords and the OTP accounts in that file instead of
+the OS secret store (see autoflow otp --help).`
 
 // passStdin is the input for pass add and pass import -; replaceable in tests.
 var passStdin = os.Stdin

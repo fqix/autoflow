@@ -154,6 +154,11 @@ func (s OTPStore) Import(ctx context.Context, e *Export, overwrite, dryRun bool)
 	if err := s.ring().check(); err != nil {
 		return nil, err
 	}
+	if !dryRun {
+		if err := s.initFile(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.guard(ctx); err != nil {
 		return nil, err
 	}
