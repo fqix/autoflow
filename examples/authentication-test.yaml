@@ -131,6 +131,27 @@ flows:
             - wait_url: '^https://authenticationtest\.com/loginSuccess/'
           fail: ['Login Failure']
 
+  authtest-question:
+    desc: Security Question Challenge - one of three questions, and the answer that goes with it
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/questionChallenge
+            - fill: {selector: 'input[name=email]', text: question@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - read: {selector: 'label[for=answer]', as: question}        # which one is asked this time
+            - if: {read: question, match: '(?i)city'}
+              fill: {selector: 'input[name=answer]', text: Chicago}
+            - if: {read: question, match: '(?i)car'}
+              fill: {selector: 'input[name=answer]', text: Bentley}
+            - if: {read: question, match: '(?i)prom'}
+              fill: {selector: 'input[name=answer]', text: Nobody}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
   authtest-frame:
     desc: IFrame Challenge - the form is in an iframe, and so is the answer to the login
     steps:

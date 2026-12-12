@@ -45,7 +45,11 @@ type Action struct {
 	Option   string // select: the option's value attribute, or its label when ByLabel
 	ByLabel  bool
 	Name     string // read: the name the text is kept under; fill: the name to type (Value is nil)
-	Window   string // window: "new" or "main"
+	Window   string // window: "new", "main" or "url" (the window whose URL matches Pattern)
+	// IfName and IfPattern are a condition on any action: it runs only when what was read
+	// as IfName matches IfPattern.
+	IfName    string
+	IfPattern *regexp.Regexp
 }
 
 // Options configures one login run.
@@ -172,12 +176,20 @@ func (s *session) pageText() string {
 // visible text of anything else.
 const readText = `el => (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) ? el.value : el.innerText`
 
-// newWindow waits for a window that is not in seen and makes it the one the actions act on.
-func (s *session) newWindow(ctx context.Context, timeout time.Duration, fail []*regexp.Regexp, seen map[playwright.Page]bool) error {
+// newWindow waits for a window and makes it the one the actions act on: one whose URL
+// matches url, or without url one that is not in seen.
+func (s *session) newWindow(ctx context.Context, timeout time.Duration, fail []*regexp.Regexp, seen map[playwright.Page]bool, url *regexp.Regexp) error {
 	var found playwright.Page
-	err := s.waitUntil(ctx, "a new window", timeout, fail, func() bool {
+	what := "a new window"
+	if url != nil {
+		what = "a window at /" + url.String() + "/"
+	}
+	err := s.waitUntil(ctx, what, timeout, fail, func() bool {
 		for _, p := range s.bctx.Pages() {
-			if !seen[p] && !p.IsClosed() {
+			if p.IsClosed() {
+				continue
+			}
+			if (url == nil && !seen[p]) || (url != nil && url.MatchString(p.URL())) {
 				found = p
 				return true
 			}
@@ -274,6 +286,14 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	for i, a := range o.Actions {
 		var err error
+		if a.IfPattern != nil {
+			// Nothing read under that name (its read was skipped) is no match either. The log
+			// does not say why in terms of the text, which may be a secret.
+			if text, ok := res.Read[a.IfName]; !ok || !a.IfPattern.Match(text) {
+				logf("skip %s: what was read as %s does not match /%s/", a.Kind, a.IfName, a.IfPattern)
+				continue
+			}
+		}
 		switch a.Kind {
 		case "goto":
 			logf("goto %s", a.URL)
@@ -351,11 +371,12 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				break
 			}
 			logf("enter the frame %s", a.Selector)
-			// From the page, not from the frame the actions were in: frames are not entered one inside another.
-			s.frame = s.page.Locator(a.Selector).First().ContentFrame()
+			// Looked for where the actions are now, so a frame inside a frame can be entered.
+			// It only has to be in the document: a frame that is not shown can still be read.
+			s.frame = s.locator(a.Selector).ContentFrame()
 			err = s.waitUntil(ctx, "frame "+a.Selector, timeout, o.Fail, func() bool {
-				ok, _ := s.frame.Owner().IsVisible()
-				return ok
+				n, _ := s.frame.Owner().Count()
+				return n > 0
 			})
 		case "window":
 			if a.Window == "main" {
@@ -363,8 +384,13 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				s.page, s.frame = s.main, nil
 				break
 			}
+			if a.Window == "url" {
+				logf("switch to the window at /%s/", a.Pattern)
+				err = s.newWindow(ctx, timeout, o.Fail, seen, a.Pattern)
+				break
+			}
 			logf("switch to the new window")
-			err = s.newWindow(ctx, timeout, o.Fail, seen)
+			err = s.newWindow(ctx, timeout, o.Fail, seen, nil)
 		case "wait_for":
 			logf("wait for %s", a.Selector)
 			loc := s.locator(a.Selector)

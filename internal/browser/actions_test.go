@@ -79,6 +79,17 @@ func newFormSite(t *testing.T) *formSite {
 	mux.HandleFunc("/framed", func(w http.ResponseWriter, r *http.Request) {
 		page(w, `<h1>Outer page</h1><iframe id="login" src="/inner" style="width:400px;height:200px"></iframe>`)
 	})
+	// /nested has the framed login one frame deeper; /hidden has a frame that is not shown.
+	mux.HandleFunc("/nested", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<h1>Outermost page</h1><iframe id="outer" src="/framed" style="width:500px;height:300px"></iframe>`)
+	})
+	mux.HandleFunc("/hidden", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<h1>Page</h1><iframe id="quiet" src="/code" style="visibility:hidden;width:0;height:0;border:0"></iframe>`)
+	})
+	// /popups opens two windows at once: only one of them is the login.
+	mux.HandleFunc("/popups", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<button id="open" onclick="window.open('/home', 'a', 'width=300,height=200'); window.open('/inner', 'b', 'width=400,height=300')">Log in</button>`)
+	})
 	mux.HandleFunc("/popup", func(w http.ResponseWriter, r *http.Request) {
 		page(w, `<button id="open" onclick="window.open('/inner', '_blank', 'width=400,height=300')">Log in</button>`)
 	})
@@ -253,5 +264,94 @@ func TestNewWindow(t *testing.T) {
 	})
 	if !errors.Is(err, term.ErrTimeout) || !strings.Contains(err.Error(), "a new window") {
 		t.Errorf("no new window: want a timeout, got %v", err)
+	}
+}
+
+func TestNestedAndHiddenFrame(t *testing.T) {
+	needBrowser(t)
+	site := newFormSite(t)
+	// A frame is looked for inside the frame the actions are in.
+	if _, log, err := runLogged(t, []Action{
+		{Kind: "goto", URL: site.URL + "/nested"},
+		{Kind: "frame", Selector: "#outer"},
+		{Kind: "frame", Selector: "#login"},
+		{Kind: "fill", Selector: "#pass", Label: "secret pw", Secret: true, Value: val(fakePass)},
+		{Kind: "click", Selector: "text=Sign in"},
+		{Kind: "wait_for", Selector: "#in"},
+		{Kind: "frame", Selector: ""},
+		{Kind: "wait_for", Selector: "text=Outermost page"},
+	}); err != nil {
+		t.Fatalf("nested frames: %v\n%s", err, log)
+	}
+	// From the page the inner frame is not there: it is one level down.
+	if _, _, err := runLogged(t, []Action{
+		{Kind: "goto", URL: site.URL + "/nested"},
+		{Kind: "frame", Selector: "#login"},
+	}); !errors.Is(err, term.ErrTimeout) {
+		t.Errorf("the inner frame from the page: want a timeout, got %v", err)
+	}
+	// A frame that is not shown can be entered and read.
+	res, log, err := runLogged(t, []Action{
+		{Kind: "goto", URL: site.URL + "/hidden"},
+		{Kind: "frame", Selector: "#quiet"},
+		{Kind: "read", Selector: "#token", Name: "token"},
+	})
+	if err != nil || string(res.Read["token"]) != "tok-"+site.code {
+		t.Fatalf("hidden frame: %v read=%q\n%s", err, res.Read["token"], log)
+	}
+}
+
+func TestWindowByURL(t *testing.T) {
+	needBrowser(t)
+	site := newFormSite(t)
+	if _, log, err := runLogged(t, []Action{
+		{Kind: "goto", URL: site.URL + "/popups"},
+		{Kind: "click", Selector: "#open"},
+		{Kind: "window", Window: "url", Pattern: regexp.MustCompile(`/inner$`)},
+		{Kind: "fill", Selector: "#pass", Label: "secret pw", Secret: true, Value: val(fakePass)},
+		{Kind: "click", Selector: "text=Sign in"},
+		{Kind: "wait_for", Selector: "#in"},
+		{Kind: "window", Window: "url", Pattern: regexp.MustCompile(`/home$`)}, // the other one
+		{Kind: "wait_for", Selector: "#anon"},                                  // loaded before the login
+		{Kind: "window", Window: "main"},
+		{Kind: "wait_for", Selector: "#open"},
+	}); err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	_, _, err := runLogged(t, []Action{
+		{Kind: "goto", URL: site.URL + "/popups"},
+		{Kind: "click", Selector: "#open"},
+		{Kind: "window", Window: "url", Pattern: regexp.MustCompile(`/nowhere$`)},
+	})
+	if !errors.Is(err, term.ErrTimeout) || !strings.Contains(err.Error(), "a window at /") {
+		t.Errorf("no window at that address: want a timeout, got %v", err)
+	}
+}
+
+func TestIfRunsAnActionOnlyWhenTheTextMatches(t *testing.T) {
+	needBrowser(t)
+	site := newFormSite(t)
+	res, log, err := runLogged(t, []Action{
+		{Kind: "goto", URL: site.URL + "/code"},
+		{Kind: "read", Selector: "#hint", Name: "hint"},
+		{Kind: "read", Selector: "#code", Name: "code"},
+		// The first fill would be wrong, and is skipped; the second one runs.
+		{Kind: "fill", Selector: "input[name=code]", Label: "text", Value: val("000000"), IfName: "hint", IfPattern: regexp.MustCompile(`code was`)},
+		{Kind: "fill", Selector: "input[name=code]", Name: "code", Label: "what was read as code", Secret: true, IfName: "hint", IfPattern: regexp.MustCompile(`code is \d+`)},
+		// A name that was never read matches nothing.
+		{Kind: "goto", URL: site.URL + "/form", IfName: "never", IfPattern: regexp.MustCompile(`.*`)},
+		{Kind: "press", Selector: "input[name=code]", Key: "Enter"},
+		{Kind: "wait_for", Selector: "#welcome"},
+	})
+	if err != nil || !strings.HasSuffix(res.URL, "/home") {
+		t.Fatalf("%v %+v\n%s", err, res, log)
+	}
+	for _, want := range []string{"skip fill: what was read as hint does not match /code was/", "skip goto: what was read as never does not match"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, site.code) {
+		t.Errorf("what was read leaked into the log:\n%s", log)
 	}
 }

@@ -238,6 +238,9 @@ flows:
             - fill: {selector: "#in", from: code}
             - frame: ""
             - window: new
+            - window: {url: '/login$'}
+            - if: {read: code, match: '^\d+$'}
+              click: "#go"
             - window: main
         outputs: [code]
       - run: [echo, "{{.steps.s.outputs.code}}"]
@@ -247,7 +250,8 @@ flows:
 		t.Fatal(err)
 	}
 	for _, want := range []string{"enter the frame #login", `select the option with value "yes" in select`, "read #code as code",
-		"fill #in with what was read as code", "back to the page", "switch to the new window", "back to the main window", "dry-run: echo ‹s.code›"} {
+		"fill #in with what was read as code", "back to the page", "switch to the new window", "switch to the window at //login$/",
+		"if what was read as code matches /^\\d+$/: click #go", "back to the main window", "dry-run: echo ‹s.code›"} {
 		if !strings.Contains(e.stderr.String(), want) {
 			t.Errorf("dry-run output lacks %q:\n%s", want, e.stderr.String())
 		}

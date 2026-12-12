@@ -282,6 +282,9 @@ type Browser struct {
 // BrowserAction is one step on the page; exactly one field is set. Selectors are Playwright
 // selectors (CSS, text=..., role=...). Waits poll the page and stop early on a Fail match.
 type BrowserAction struct {
+	// If is not an action but a condition on the one next to it: the action is skipped
+	// unless what an earlier read took from the page matches.
+	If      *BrowserIf     `yaml:"if"`
 	Goto    string         `yaml:"goto"`
 	Fill    *BrowserFill   `yaml:"fill"`
 	Click   string         `yaml:"click"`
@@ -290,12 +293,37 @@ type BrowserAction struct {
 	Read    *BrowserRead   `yaml:"read"`
 	WaitFor string         `yaml:"wait_for"` // a selector that must become visible
 	WaitURL string         `yaml:"wait_url"` // a regexp the page URL must match
-	// Frame is the selector of an iframe: the actions after it act inside that frame. An
-	// empty selector goes back to the page itself. A pointer, so that "" is a value.
+	// Frame is the selector of an iframe: the actions after it act inside that frame, and a
+	// further frame is looked for inside it. An empty selector goes back to the page itself.
+	// A pointer, so that "" is a value.
 	Frame *string `yaml:"frame"`
-	// Window switches the page the actions act on: "new" is the window the page has just
-	// opened (it is waited for), "main" the one the step started in.
-	Window string `yaml:"window"`
+	// Window switches the page the actions act on (see BrowserWindow).
+	Window *BrowserWindow `yaml:"window"`
+}
+
+// BrowserIf is the condition of an action: Read names what a read action took from the
+// page, and Match is a regexp it has to match for the action to run.
+type BrowserIf struct {
+	Read  string `yaml:"read"`
+	Match string `yaml:"match"`
+}
+
+// BrowserWindow says which window the actions act on next. As a word: "new" is a window
+// that the actions have not been in yet (it is waited for), "main" the one the step started
+// in. As {url: regexp}: the window whose address matches, for a page that opens several.
+type BrowserWindow struct {
+	Which string `yaml:"-"`
+	URL   string `yaml:"url"`
+}
+
+// UnmarshalYAML accepts the word or the {url: ...} form.
+func (w *BrowserWindow) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		w.Which = n.Value
+		return nil
+	}
+	type raw BrowserWindow
+	return n.Decode((*raw)(w))
 }
 
 // BrowserActionKinds lists the action names, in the order the documentation gives them.
@@ -306,7 +334,7 @@ func (a BrowserAction) Kind() string {
 	var kinds []string
 	for k, set := range map[string]bool{"goto": a.Goto != "", "fill": a.Fill != nil, "click": a.Click != "",
 		"press": a.Press != nil, "select": a.Select != nil, "read": a.Read != nil,
-		"wait_for": a.WaitFor != "", "wait_url": a.WaitURL != "", "frame": a.Frame != nil, "window": a.Window != ""} {
+		"wait_for": a.WaitFor != "", "wait_url": a.WaitURL != "", "frame": a.Frame != nil, "window": a.Window != nil} {
 		if set {
 			kinds = append(kinds, k)
 		}

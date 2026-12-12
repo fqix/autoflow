@@ -512,6 +512,15 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 				readSoFar := map[string]bool{} // names read by the actions before this one
 				for j, a := range b.Actions {
 					actx := fmt.Sprintf("%s.actions[%d]", bctx, j)
+					if a.If != nil {
+						if !readSoFar[a.If.Read] {
+							add("%s: %s.if.read refers to %q, which no earlier read action of this step reads", where, actx, a.If.Read)
+						}
+						if a.If.Match == "" {
+							add("%s: %s.if.match must not be empty", where, actx)
+						}
+						checkRe(actx+".if.match", a.If.Match)
+					}
 					switch a.Kind() {
 					case "":
 						add("%s: %s must set exactly one of %s", where, actx, BrowserActionKinds)
@@ -543,8 +552,14 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 					case "frame":
 						checkTmpl(actx+".frame", *a.Frame)
 					case "window":
-						if a.Window != "new" && a.Window != "main" {
-							add("%s: %s.window must be new (the window the page has just opened) or main", where, actx)
+						w := a.Window
+						switch {
+						case w.URL != "" && w.Which != "":
+							add("%s: %s.window must be a word or {url: regexp}, not both", where, actx)
+						case w.URL != "":
+							checkRe(actx+".window.url", w.URL)
+						case w.Which != "new" && w.Which != "main":
+							add("%s: %s.window must be new (a window the actions have not been in), main, or {url: regexp}", where, actx)
 						}
 					case "goto":
 						checkTmpl(actx+".goto", a.Goto)

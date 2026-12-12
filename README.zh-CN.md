@@ -361,7 +361,8 @@ flows:
 
 - 动作：`goto`、`fill`（`text` / `send` / `send_reg` / `from`）、`click`、`press`、`select`（选下拉框的选项，按 `value` 或按 `label`）、`read`、`wait_for`（选择器）、`wait_url`（正则）、`frame`、`window`。选择器是 Playwright 选择器。
 - `read: {selector: ..., as: 名字}` 读出元素的文字（表单字段则是它的值），起个名字存下来；加上 `match: 正则` 时只保留第一个分组。同一步骤里后面的 `fill` 用 `from: 名字` 把它填进去；步骤带 `id` 并在 `outputs` 或 `sensitive_outputs` 里列出这个名字时，后面的步骤也能用。读到的值不进日志，填过它的步骤不会重试。
-- `frame: <选择器>` 让之后的动作在这个 iframe 里执行，`frame: ''` 回到页面本身。`window: new` 等待页面刚打开的新窗口并切过去，`window: main` 切回最初的窗口。
+- `frame: <选择器>` 让之后的动作在这个 iframe 里执行，再写一个 `frame` 就在它里面继续往里找；`frame: ''` 回到页面本身。`window: new` 等待一个动作还没进去过的窗口并切过去；页面同时打开好几个窗口时用 `window: {url: 正则}` 按地址选；`window: main` 切回最初的窗口。
+- 动作旁边写 `if: {read: 名字, match: 正则}`，只有读到的那个值匹配时这个动作才执行：页面从几个问题里随机问一个时，可以给出对应的答案。
 - 每个动作之后都会用 `fail` 匹配页面文字：密码错误或出现人机验证时立即中止（退出码 4），不重试。
 - 配了 `state` 时，会话保存到 `~/.local/state/autoflow/browser/<state>.json`（权限 0600，要当密码对待），`check.browser` 会复用它（打开 `goto`，停在 `expect_url` 上和 / 或出现 `expect_selector` 即通过），只有会话失效才重新登录。`state` 可以用模板，例如 `web-{{.params.host}}`。
 - `headed: true` 打开可见窗口，用于调试。

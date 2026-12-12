@@ -88,6 +88,15 @@ func (r *Runner) browserStep(ctx context.Context, s config.Step, data tmpl.Data,
 	for i, a := range b.Actions {
 		ba := browser.Action{Kind: a.Kind()}
 		var err error
+		cond := ""
+		if a.If != nil {
+			ba.IfName = a.If.Read
+			if ba.IfPattern, err = regexp.Compile(a.If.Match); err != nil {
+				return nil, fmt.Errorf("browser.actions[%d]: %w: invalid if.match regexp: %w", i, ErrUsage, err)
+			}
+			cond = fmt.Sprintf("if what was read as %s matches /%s/: ", ba.IfName, a.If.Match)
+		}
+		planned := len(plan)
 		switch ba.Kind {
 		case "goto":
 			ba.URL, err = render(a.Goto)
@@ -141,10 +150,18 @@ func (r *Runner) browserStep(ctx context.Context, s config.Step, data tmpl.Data,
 				plan = append(plan, "enter the frame "+ba.Selector)
 			}
 		case "window":
-			ba.Window = a.Window
-			if a.Window == "main" {
+			switch {
+			case a.Window.URL != "":
+				ba.Window = "url"
+				if ba.Pattern, err = regexp.Compile(a.Window.URL); err != nil {
+					err = fmt.Errorf("%w: invalid window.url regexp: %w", ErrUsage, err)
+				}
+				plan = append(plan, "switch to the window at /"+a.Window.URL+"/")
+			case a.Window.Which == "main":
+				ba.Window = "main"
 				plan = append(plan, "back to the main window")
-			} else {
+			default:
+				ba.Window = "new"
 				plan = append(plan, "switch to the new window")
 			}
 		default:
@@ -152,6 +169,9 @@ func (r *Runner) browserStep(ctx context.Context, s config.Step, data tmpl.Data,
 		}
 		if err != nil {
 			return nil, fmt.Errorf("browser.actions[%d]: %w", i, err)
+		}
+		if cond != "" && len(plan) > planned {
+			plan[planned] = cond + plan[planned]
 		}
 		actions = append(actions, ba)
 	}
