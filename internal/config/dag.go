@@ -224,6 +224,15 @@ func stepTexts(s Step) []string {
 			if a.Press != nil {
 				texts = append(texts, a.Press.Selector)
 			}
+			if a.Select != nil {
+				texts = append(texts, a.Select.Selector, a.Select.Value, a.Select.Label)
+			}
+			if a.Read != nil {
+				texts = append(texts, a.Read.Selector)
+			}
+			if a.Frame != nil {
+				texts = append(texts, *a.Frame)
+			}
 		}
 	}
 	if e := s.Ensure; e != nil {

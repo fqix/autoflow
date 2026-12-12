@@ -383,8 +383,23 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 				if kind != "steps" {
 					add("%s: %s: outputs only apply to steps, not on_fail", where, ctx)
 				}
-				if k := s.Kind(); k != "run" && k != "interact" {
-					add("%s: %s: outputs only apply to run and interact steps", where, ctx)
+				switch s.Kind() {
+				case "run", "interact":
+				case "browser":
+					// A browser step has no $AUTOFLOW_OUTPUT: its outputs are what read actions took from the page.
+					read := map[string]bool{}
+					for _, a := range s.Browser.Actions {
+						if a.Read != nil {
+							read[a.Read.As] = true
+						}
+					}
+					for _, k := range append(append([]string{}, s.Outputs...), s.SensitiveOutputs...) {
+						if !read[k] {
+							add("%s: %s: output %q of a browser step needs a read action with as: %s", where, ctx, k, k)
+						}
+					}
+				default:
+					add("%s: %s: outputs only apply to run, interact and browser steps", where, ctx)
 				}
 				seenOut := map[string]bool{}
 				for _, k := range append(append([]string{}, s.Outputs...), s.SensitiveOutputs...) {
@@ -491,11 +506,43 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 				for j, re := range b.Fail {
 					checkRe(fmt.Sprintf("%s.fail[%d]", bctx, j), re)
 				}
+				readSoFar := map[string]bool{} // names read by the actions before this one
 				for j, a := range b.Actions {
 					actx := fmt.Sprintf("%s.actions[%d]", bctx, j)
 					switch a.Kind() {
 					case "":
-						add("%s: %s must set exactly one of goto / fill / click / press / wait_for / wait_url", where, actx)
+						add("%s: %s must set exactly one of %s", where, actx, BrowserActionKinds)
+					case "select":
+						sl := a.Select
+						if sl.Selector == "" {
+							add("%s: %s.select.selector must not be empty", where, actx)
+						}
+						if (sl.Value == "") == (sl.Label == "") {
+							add("%s: %s.select must set exactly one of value (the option's value attribute) or label (its text)", where, actx)
+						}
+						checkTmpl(actx+".select.selector", sl.Selector)
+						checkTmpl(actx+".select.value", sl.Value)
+						checkTmpl(actx+".select.label", sl.Label)
+					case "read":
+						rd := a.Read
+						if rd.Selector == "" {
+							add("%s: %s.read.selector must not be empty", where, actx)
+						}
+						checkTmpl(actx+".read.selector", rd.Selector)
+						checkRe(actx+".read.match", rd.Match)
+						switch {
+						case !OutputKeyRe.MatchString(rd.As):
+							add("%s: %s.read.as %q must start with a letter or _ and contain only letters, digits and _", where, actx, rd.As)
+						case readSoFar[rd.As]:
+							add("%s: %s.read.as %q is already read by an earlier action of this step", where, actx, rd.As)
+						}
+						readSoFar[rd.As] = true
+					case "frame":
+						checkTmpl(actx+".frame", *a.Frame)
+					case "window":
+						if a.Window != "new" && a.Window != "main" {
+							add("%s: %s.window must be new (the window the page has just opened) or main", where, actx)
+						}
 					case "goto":
 						checkTmpl(actx+".goto", a.Goto)
 					case "click":
@@ -516,14 +563,18 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 						}
 						checkTmpl(actx+".fill.selector", fl.Selector)
 						n := 0
-						for _, v := range []string{fl.Send, fl.Text, fl.SendReg} {
+						for _, v := range []string{fl.Send, fl.Text, fl.SendReg, fl.From} {
 							if v != "" {
 								n++
 							}
 						}
 						switch {
 						case n != 1:
-							add("%s: %s.fill must set exactly one of send (secret name), text (literal) or send_reg (register name)", where, actx)
+							add("%s: %s.fill must set exactly one of send (secret name), text (literal), send_reg (register name) or from (a name read earlier in this step)", where, actx)
+						case fl.From != "":
+							if !readSoFar[fl.From] {
+								add("%s: %s.fill.from refers to %q, which no earlier read action of this step reads", where, actx, fl.From)
+							}
 						case fl.Send != "":
 							if _, ok := c.Secrets[fl.Send]; !ok {
 								add("%s: %s.fill.send refers to unknown secret %q", where, actx, fl.Send)

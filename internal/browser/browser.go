@@ -34,14 +34,18 @@ const (
 
 // Action is one step on the page. Value is called only when a fill happens, so OTPs are fresh.
 type Action struct {
-	Kind     string // goto, fill, click, press, wait_for, wait_url
-	Selector string
+	Kind     string         // goto, fill, click, press, select, read, wait_for, wait_url, frame, window
+	Selector string         // the element; for frame, the iframe ("" is the page itself)
 	URL      string         // goto
 	Key      string         // press
-	Pattern  *regexp.Regexp // wait_url
+	Pattern  *regexp.Regexp // wait_url; read: what to keep of the text (nil: all of it)
 	Label    string         // what a fill types, for logs (a secret name, never its value)
 	Secret   bool
 	Value    func(ctx context.Context) ([]byte, error)
+	Option   string // select: the option's value attribute, or its label when ByLabel
+	ByLabel  bool
+	Name     string // read: the name the text is kept under; fill: the name to type (Value is nil)
+	Window   string // window: "new" or "main"
 }
 
 // Options configures one login run.
@@ -59,6 +63,9 @@ type Options struct {
 type Result struct {
 	SecretSent bool   // a secret was typed into the page: do not retry
 	URL        string // the page URL when the run ended
+	// Read holds what the read actions took from the page, by name. The caller owns the
+	// values and wipes them; they are only complete when the run succeeded.
+	Read map[string][]byte
 }
 
 // CheckOptions configures a session check.
@@ -70,13 +77,24 @@ type CheckOptions struct {
 	Timeout        time.Duration
 }
 
-// session is an open browser with one page.
+// session is an open browser. page is the window the actions act on (main is the one the
+// run started in), and frame, when set, an iframe of it that they act inside.
 type session struct {
 	pw           *playwright.Playwright
 	browser      playwright.Browser
 	bctx         playwright.BrowserContext
 	page         playwright.Page
+	main         playwright.Page
+	frame        playwright.FrameLocator
 	ignoredState string // why a saved session could not be loaded (fallback only)
+}
+
+// locator finds an element in the frame the actions are in, else on the page.
+func (s *session) locator(selector string) playwright.Locator {
+	if s.frame != nil {
+		return s.frame.Locator(selector).First()
+	}
+	return s.page.Locator(selector).First()
 }
 
 // settle gives a navigation started by a click or key press a moment to finish, so the
@@ -126,23 +144,53 @@ func open(ctx context.Context, statePath string, headed bool, timeout time.Durat
 		cleanup()
 		return nil, nil, fmt.Errorf("open a page: %w", err)
 	}
-	s.page.SetDefaultTimeout(float64(timeout.Milliseconds()))
-	s.page.SetDefaultNavigationTimeout(float64(timeout.Milliseconds()))
+	s.main = s.page
+	s.bctx.SetDefaultTimeout(float64(timeout.Milliseconds())) // also for windows the page opens
+	s.bctx.SetDefaultNavigationTimeout(float64(timeout.Milliseconds()))
 	// Playwright calls do not take a context: closing the browser aborts whatever is running.
 	stop := context.AfterFunc(ctx, func() { _ = s.browser.Close() })
 	return s, func() { stop(); cleanup() }, nil
 }
 
 // pageText returns the visible text of the page (bounded), or "" when it cannot be read.
+// Inside a frame the frame's text follows: a page does not include the text of its iframes.
 func (s *session) pageText() string {
-	t, err := s.page.Locator("body").InnerText(playwright.LocatorInnerTextOptions{Timeout: playwright.Float(2000)})
-	if err != nil {
-		return ""
+	opts := playwright.LocatorInnerTextOptions{Timeout: playwright.Float(2000)}
+	t, _ := s.page.Locator("body").InnerText(opts)
+	if s.frame != nil {
+		if ft, err := s.frame.Locator("body").First().InnerText(opts); err == nil {
+			t += "\n" + ft
+		}
 	}
 	if len(t) > pageTextMax {
 		t = t[:pageTextMax]
 	}
 	return t
+}
+
+// readText is what a read action takes from an element: the value of a form control, the
+// visible text of anything else.
+const readText = `el => (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) ? el.value : el.innerText`
+
+// newWindow waits for a window that is not in seen and makes it the one the actions act on.
+func (s *session) newWindow(ctx context.Context, timeout time.Duration, fail []*regexp.Regexp, seen map[playwright.Page]bool) error {
+	var found playwright.Page
+	err := s.waitUntil(ctx, "a new window", timeout, fail, func() bool {
+		for _, p := range s.bctx.Pages() {
+			if !seen[p] && !p.IsClosed() {
+				found = p
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return err
+	}
+	seen[found] = true
+	s.page, s.frame = found, nil
+	s.settle()
+	return nil
 }
 
 func matchFail(fail []*regexp.Regexp, text string) *regexp.Regexp {
@@ -201,6 +249,8 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			wipe(v)
 		}
 	}()
+	res.Read = map[string][]byte{}
+	seen := map[playwright.Page]bool{s.main: true} // windows the actions have been in
 	scrub := func(err error) error {
 		msg := err.Error()
 		changed := false
@@ -230,7 +280,13 @@ func Run(ctx context.Context, o Options) (Result, error) {
 			_, err = s.page.Goto(a.URL)
 		case "fill":
 			var v []byte
-			if v, err = a.Value(ctx); err != nil {
+			if a.Value == nil { // what a read action took from the page
+				read, ok := res.Read[a.Name]
+				if !ok {
+					return fail(i, a, fmt.Errorf("nothing was read as %q", a.Name))
+				}
+				v = append([]byte(nil), read...)
+			} else if v, err = a.Value(ctx); err != nil {
 				return fail(i, a, fmt.Errorf("get %s: %w", a.Label, err))
 			}
 			if a.Secret {
@@ -238,23 +294,80 @@ func Run(ctx context.Context, o Options) (Result, error) {
 				res.SecretSent = true
 			}
 			logf("fill %s with %s", a.Selector, a.Label)
-			err = s.page.Locator(a.Selector).First().Fill(string(v))
+			err = s.locator(a.Selector).Fill(string(v))
 			if !a.Secret {
 				wipe(v)
 			}
 		case "click":
 			logf("click %s", a.Selector)
-			if err = s.page.Locator(a.Selector).First().Click(); err == nil {
+			if err = s.locator(a.Selector).Click(); err == nil {
 				s.settle()
 			}
 		case "press":
 			logf("press %s in %s", a.Key, a.Selector)
-			if err = s.page.Locator(a.Selector).First().Press(a.Key); err == nil {
+			if err = s.locator(a.Selector).Press(a.Key); err == nil {
 				s.settle()
 			}
+		case "select":
+			want := playwright.SelectOptionValues{Values: &[]string{a.Option}}
+			by := "value"
+			if a.ByLabel {
+				want, by = playwright.SelectOptionValues{Labels: &[]string{a.Option}}, "label"
+			}
+			logf("select the option with %s %q in %s", by, a.Option, a.Selector)
+			_, err = s.locator(a.Selector).SelectOption(want)
+		case "read":
+			logf("read %s as %s", a.Selector, a.Name)
+			var got any
+			if got, err = s.locator(a.Selector).Evaluate(readText, nil); err != nil {
+				break
+			}
+			text := strings.TrimSpace(fmt.Sprint(got))
+			if a.Pattern != nil {
+				m := a.Pattern.FindStringSubmatch(text)
+				if m == nil {
+					// The text may be the secret itself: say what failed, not what was read.
+					err = fmt.Errorf("the text of %s does not match /%s/", a.Selector, a.Pattern)
+					break
+				}
+				text = m[len(m)-1]
+				if len(m) > 1 {
+					text = m[1]
+				}
+			}
+			if text == "" {
+				err = fmt.Errorf("%s has no text to read", a.Selector)
+				break
+			}
+			if old, ok := res.Read[a.Name]; ok {
+				wipe(old)
+			}
+			res.Read[a.Name] = []byte(text)
+			secrets = append(secrets, []byte(text)) // keep it out of error messages as well
+		case "frame":
+			if a.Selector == "" {
+				logf("back to the page")
+				s.frame = nil
+				break
+			}
+			logf("enter the frame %s", a.Selector)
+			// From the page, not from the frame the actions were in: frames are not entered one inside another.
+			s.frame = s.page.Locator(a.Selector).First().ContentFrame()
+			err = s.waitUntil(ctx, "frame "+a.Selector, timeout, o.Fail, func() bool {
+				ok, _ := s.frame.Owner().IsVisible()
+				return ok
+			})
+		case "window":
+			if a.Window == "main" {
+				logf("back to the main window")
+				s.page, s.frame = s.main, nil
+				break
+			}
+			logf("switch to the new window")
+			err = s.newWindow(ctx, timeout, o.Fail, seen)
 		case "wait_for":
 			logf("wait for %s", a.Selector)
-			loc := s.page.Locator(a.Selector).First()
+			loc := s.locator(a.Selector)
 			err = s.waitUntil(ctx, a.Selector, timeout, o.Fail, func() bool {
 				ok, _ := loc.IsVisible()
 				return ok

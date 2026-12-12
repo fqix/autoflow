@@ -282,19 +282,31 @@ type Browser struct {
 // BrowserAction is one step on the page; exactly one field is set. Selectors are Playwright
 // selectors (CSS, text=..., role=...). Waits poll the page and stop early on a Fail match.
 type BrowserAction struct {
-	Goto    string        `yaml:"goto"`
-	Fill    *BrowserFill  `yaml:"fill"`
-	Click   string        `yaml:"click"`
-	Press   *BrowserPress `yaml:"press"`
-	WaitFor string        `yaml:"wait_for"` // a selector that must become visible
-	WaitURL string        `yaml:"wait_url"` // a regexp the page URL must match
+	Goto    string         `yaml:"goto"`
+	Fill    *BrowserFill   `yaml:"fill"`
+	Click   string         `yaml:"click"`
+	Press   *BrowserPress  `yaml:"press"`
+	Select  *BrowserSelect `yaml:"select"`
+	Read    *BrowserRead   `yaml:"read"`
+	WaitFor string         `yaml:"wait_for"` // a selector that must become visible
+	WaitURL string         `yaml:"wait_url"` // a regexp the page URL must match
+	// Frame is the selector of an iframe: the actions after it act inside that frame. An
+	// empty selector goes back to the page itself. A pointer, so that "" is a value.
+	Frame *string `yaml:"frame"`
+	// Window switches the page the actions act on: "new" is the window the page has just
+	// opened (it is waited for), "main" the one the step started in.
+	Window string `yaml:"window"`
 }
+
+// BrowserActionKinds lists the action names, in the order the documentation gives them.
+const BrowserActionKinds = "goto / fill / click / press / select / read / wait_for / wait_url / frame / window"
 
 // Kind returns the action kind, or "" when none or more than one is set.
 func (a BrowserAction) Kind() string {
 	var kinds []string
 	for k, set := range map[string]bool{"goto": a.Goto != "", "fill": a.Fill != nil, "click": a.Click != "",
-		"press": a.Press != nil, "wait_for": a.WaitFor != "", "wait_url": a.WaitURL != ""} {
+		"press": a.Press != nil, "select": a.Select != nil, "read": a.Read != nil,
+		"wait_for": a.WaitFor != "", "wait_url": a.WaitURL != "", "frame": a.Frame != nil, "window": a.Window != ""} {
 		if set {
 			kinds = append(kinds, k)
 		}
@@ -305,13 +317,34 @@ func (a BrowserAction) Kind() string {
 	return kinds[0]
 }
 
-// BrowserFill types a value into an input: exactly one of Text (literal), Send (secret name)
-// or SendReg (register name), as in interact answers.
+// BrowserFill types a value into an input: exactly one of Text (literal), Send (secret name),
+// SendReg (register name), as in interact answers, or From (a value an earlier read action
+// of the same step took from the page).
 type BrowserFill struct {
 	Selector string `yaml:"selector"`
 	Text     string `yaml:"text"`
 	Send     string `yaml:"send"`
 	SendReg  string `yaml:"send_reg"`
+	From     string `yaml:"from"`
+}
+
+// BrowserSelect chooses an option of a <select>: by its value attribute or by its label
+// (the text shown), exactly one of the two.
+type BrowserSelect struct {
+	Selector string `yaml:"selector"`
+	Value    string `yaml:"value"`
+	Label    string `yaml:"label"`
+}
+
+// BrowserRead takes the text of an element (the value, for an input, a textarea or a select)
+// and keeps it under the name As: a later fill of the same step types it with from, and a
+// step that declares the name in outputs / sensitive_outputs hands it to later steps. Match
+// is an optional regexp: its first group, or the whole match without one, is what is kept.
+// The value is never logged.
+type BrowserRead struct {
+	Selector string `yaml:"selector"`
+	As       string `yaml:"as"`
+	Match    string `yaml:"match"`
 }
 
 // BrowserPress presses a key (e.g. Enter) in the element.

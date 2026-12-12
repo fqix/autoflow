@@ -358,7 +358,9 @@ flows:
           fail: ['Invalid username or password', '(?i)captcha']
 ```
 
-- Actions: `goto`, `fill` (`text` / `send` / `send_reg`), `click`, `press`, `wait_for` (a selector), `wait_url` (a regexp). Selectors are Playwright selectors.
+- Actions: `goto`, `fill` (`text` / `send` / `send_reg` / `from`), `click`, `press`, `select` (an option of a drop-down, by `value` or by `label`), `read`, `wait_for` (a selector), `wait_url` (a regexp), `frame`, `window`. Selectors are Playwright selectors.
+- `read: {selector: ..., as: name}` takes the text of an element (the value, for a form field) and keeps it under a name; with `match: regexp` it keeps the first group. A later `fill` of the same step types it with `from: name`, and a step with an `id` that lists the name under `outputs` or `sensitive_outputs` hands it to later steps. What is read is never logged, and a step that has typed it is not retried.
+- `frame: <selector>` makes the actions after it act inside that iframe, and `frame: ''` goes back to the page. `window: new` waits for the window the page has just opened and acts in it; `window: main` returns to the first one.
 - The page text is matched against `fail` after every action: a wrong password or a challenge stops the run at once (exit 4), with no retry.
 - With `state`, the session is saved to `~/.local/state/autoflow/browser/<state>.json` (mode 0600; treat it like a password) and `check.browser` reuses it (it opens `goto` and passes on `expect_url` and / or `expect_selector`), so logging in only happens when it is gone. `state` may be a template, e.g. `web-{{.params.host}}`.
 - `headed: true` opens a visible window for debugging.

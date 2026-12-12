@@ -56,9 +56,15 @@ func (r *Runner) browserStatePath(name string) string {
 	return filepath.Join(dir, "browser", name+".json")
 }
 
-// fillValue returns the value source of a fill: a secret, a register or a literal.
+// fillValue returns the value source of a fill: a secret, a register or a literal. For
+// from (what a read action of the same step took from the page) value is nil: the browser
+// package has it.
 func (r *Runner) fillValue(f *config.BrowserFill, data tmpl.Data) (label string, secret bool, value func(context.Context) ([]byte, error), err error) {
 	switch {
+	case f.From != "":
+		// Typed like a secret: it may be a one-time code, so it is not logged, and a run that
+		// has submitted it is not retried.
+		return "what was read as " + f.From, true, nil, nil
 	case f.Send != "":
 		name := f.Send
 		return "secret " + name, true, func(ctx context.Context) ([]byte, error) { return r.Secrets.Resolve(ctx, name) }, nil
@@ -103,10 +109,44 @@ func (r *Runner) browserStep(ctx context.Context, s config.Step, data tmpl.Data,
 			}
 			plan = append(plan, "wait for the URL to match /"+a.WaitURL+"/")
 		case "fill":
+			ba.Name = a.Fill.From
 			if ba.Selector, err = render(a.Fill.Selector); err == nil {
 				ba.Label, ba.Secret, ba.Value, err = r.fillValue(a.Fill, data)
 			}
 			plan = append(plan, "fill "+ba.Selector+" with "+ba.Label)
+		case "select":
+			by := "value"
+			if ba.Selector, err = render(a.Select.Selector); err == nil {
+				if a.Select.Label != "" {
+					by, ba.ByLabel = "label", true
+					ba.Option, err = render(a.Select.Label)
+				} else {
+					ba.Option, err = render(a.Select.Value)
+				}
+			}
+			plan = append(plan, fmt.Sprintf("select the option with %s %q in %s", by, ba.Option, ba.Selector))
+		case "read":
+			ba.Name = a.Read.As
+			if ba.Selector, err = render(a.Read.Selector); err == nil && a.Read.Match != "" {
+				if ba.Pattern, err = regexp.Compile(a.Read.Match); err != nil {
+					err = fmt.Errorf("%w: invalid read.match regexp: %w", ErrUsage, err)
+				}
+			}
+			plan = append(plan, "read "+ba.Selector+" as "+ba.Name)
+		case "frame":
+			ba.Selector, err = render(*a.Frame)
+			if ba.Selector == "" {
+				plan = append(plan, "back to the page")
+			} else {
+				plan = append(plan, "enter the frame "+ba.Selector)
+			}
+		case "window":
+			ba.Window = a.Window
+			if a.Window == "main" {
+				plan = append(plan, "back to the main window")
+			} else {
+				plan = append(plan, "switch to the new window")
+			}
 		default:
 			err = fmt.Errorf("%w: invalid browser action", ErrUsage)
 		}
@@ -156,6 +196,24 @@ func (r *Runner) browserStep(ctx context.Context, s config.Step, data tmpl.Data,
 		Log:       func(format string, a ...any) { r.logf(depth+1, "↳ "+format, a...) },
 	})
 	reg := &tmpl.Reg{Out: res.URL}
+	// What the read actions took from the page becomes the step's outputs, as far as it
+	// declares them; the rest was only for this step.
+	if hasOutputs(s) {
+		reg.Outputs, reg.SecretOutputs = map[string]string{}, map[string][]byte{}
+		for _, k := range s.Outputs {
+			if v, ok := res.Read[k]; ok {
+				reg.Outputs[k] = string(v)
+			}
+		}
+		for _, k := range s.SensitiveOutputs {
+			if v, ok := res.Read[k]; ok {
+				reg.SecretOutputs[k] = append([]byte(nil), v...)
+			}
+		}
+	}
+	for _, v := range res.Read {
+		wipe(v)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			err = fmt.Errorf("%w (%s)", term.ErrTimeout, timeout)

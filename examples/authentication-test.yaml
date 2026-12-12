@@ -95,9 +95,7 @@ flows:
             - goto: https://authenticationtest.com/complexAuth/
             - fill: {selector: 'input[name=email]', text: complex@authenticationtest.com}
             - fill: {selector: 'input[name=password]', send: authtest_pw}
-            # There is no action for choosing an option: typing its first letter into the
-            # drop-down picks "Please Log Me In".
-            - press: {selector: 'select[name=selectLogin]', key: p}
+            - select: {selector: 'select[name=selectLogin]', label: Please Log Me In}
             - click: 'input[name=loveForm]'                              # the check box
             - click: 'input[type=submit]'
             - wait_url: '^https://authenticationtest\.com/loginSuccess/'
@@ -115,6 +113,57 @@ flows:
             - fill: {selector: 'input[name=password]', send: authtest_pw}
             - click: 'input[type=submit]'
             - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-code:
+    desc: Interactive Auth - the page shows a code and wants it typed back
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/bootstrapAuth/
+            - fill: {selector: 'input[name=email]', text: bootstrap@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - read: {selector: 'label[for=captcha] code', as: code}     # the code is in the label of the field
+            - fill: {selector: 'input[name=captcha]', from: code}
+            - click: 'input[type=submit]'
+            - wait_url: '^https://authenticationtest\.com/loginSuccess/'
+          fail: ['Login Failure']
+
+  authtest-frame:
+    desc: IFrame Challenge - the form is in an iframe, and so is the answer to the login
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/iframeChallenge/
+            - frame: iframe                          # the actions below act inside it
+            - fill: {selector: 'input[name=email]', text: iframe@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_for: 'text=You are logged in'     # the answer, still in the frame
+            - frame: ''                              # back to the page itself
+          fail: ['Login Failure']
+
+  authtest-window:
+    desc: New Window Challenge - a button opens the form in a window of its own
+    steps:
+      - name: sign in
+        timeout: 1m
+        browser:
+          actions:
+            - goto: https://authenticationtest.com/newWindowChallenge/
+            - click: 'button:has-text("Log In")'
+            - window: new                            # waits for the window, then acts in it
+            - fill: {selector: 'input[name=email]', text: newwindow@authenticationtest.com}
+            - fill: {selector: 'input[name=password]', send: authtest_pw}
+            - click: 'input[type=submit]'
+            - wait_for: 'text=Logged In'
+            - click: 'text=Click here'               # the window reloads the first one and closes
+            - window: main                           # the window the step started in
+            - wait_for: 'a[href*="mode=logout"]'     # "Sign Out": it is signed in now
           fail: ['Login Failure']
 
   authtest-totp:
