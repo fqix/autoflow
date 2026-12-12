@@ -124,7 +124,7 @@ flows:
         sensitive: true            # 输出不转发、不进日志、模板里不能引用，只能用 send_reg 发送
       - interact:
           run: [prog, arg]
-          answers:                 # send（secret 名）/ text（字面量）/ send_reg（register 名）三选一
+          answers:                 # send（secret 名）/ text（字面量）/ send_reg（register 名）三选一；配了 success 时可以不写
             - {expect: '正则', send: secret名, max: 1}
             - {expect: 'Token:', send_reg: tok}
             - {expect: 'Continue\?', text: "y"}
@@ -331,6 +331,7 @@ flows:
 ### 交还终端（handoff）
 
 - interact 加上 `handoff: true`：命中 `success` 规则后（没配时，每条应答都用过一次后），把终端交还给你，例如自动过完 OTP 后直接进入远程 shell。
+- 配了 `success` 规则的 interact 可以完全不写 `answers`：它启动程序，规则一出现就继续往下，或者把终端交还给你。适合需要终端、也需要人参与的程序，比如最后要粘贴验证码的登录。
 - 交还后按键原样透传，不再自动应答、不再检查 `fail`、不再有超时；程序的退出码也不再算作失败。
 - 只能在交互式终端里用，不能批量执行，一次运行最多一个 handoff。
 - 如果提示可能根本不出现（ssh 复用了 ControlMaster 连接），加一条 `success` 规则（例如匹配 shell 提示符），否则会一直等到超时。

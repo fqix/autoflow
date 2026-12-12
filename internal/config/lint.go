@@ -455,8 +455,11 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 						add("%s: %s: a proxy step cannot retry (the ssh stream may already be consumed)", where, ctx)
 					}
 				}
-				if len(in.Answers) == 0 && !in.Proxy {
-					add("%s: %s.interact.answers must not be empty", where, ctx)
+				// Without answers the step still has something to do when it waits for a
+				// success pattern: start a program, and go on (or hand the terminal over) once
+				// it is ready.
+				if len(in.Answers) == 0 && len(in.Success) == 0 && !in.Proxy {
+					add("%s: %s.interact needs answers, or a success pattern to wait for", where, ctx)
 				}
 				for j, a := range in.Answers {
 					actx := fmt.Sprintf("%s.interact.answers[%d]", ctx, j)

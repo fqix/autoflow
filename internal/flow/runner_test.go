@@ -655,3 +655,24 @@ flows:
 		t.Fatal("dry-run ran the step")
 	}
 }
+
+// An interact step without answers waits for its success pattern: it passes when the
+// program prints it, and fails when the program ends without it.
+func TestInteractWithoutAnswers(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  ok:
+    steps:
+      - interact: {run: [sh, -c, 'echo booting; echo "listening on :8080"'], success: ['listening on']}
+  never:
+    steps:
+      - interact: {run: [sh, -c, 'echo booting'], success: ['listening on']}
+`)
+	if err := r.Run(context.Background(), "ok", nil); err != nil {
+		t.Fatalf("ok: %v\n%s", err, e.stderr.String())
+	}
+	if err := r.Run(context.Background(), "never", nil); !errors.Is(err, term.ErrNoSuccess) {
+		t.Fatalf("never: want ErrNoSuccess, got %v", err)
+	}
+}

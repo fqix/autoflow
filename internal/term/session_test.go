@@ -622,3 +622,37 @@ func TestProxyModeCancelAfterConnectIsClean(t *testing.T) {
 		t.Fatalf("cancel before connect: %v", err)
 	}
 }
+
+// Without answers a handoff waits for the success pattern, then the terminal is the user's.
+func TestHandoffOnSuccessWithoutAnswers(t *testing.T) {
+	userPty, userTTY, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = userPty.Close(); _ = userTTY.Close() }()
+	var out safeBuf
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(context.Background(), Options{
+			Argv:    []string{"sh", "-c", `printf 'starting\n'; sleep 1; printf 'ready> '; read -r l; echo "you typed: $l"`},
+			Handoff: true, Stdin: userTTY, Out: &out, Timeout: 10 * time.Second,
+			Success: []*regexp.Regexp{regexp.MustCompile(`ready> $`)},
+		})
+		done <- err
+	}()
+	waitFor(t, &out, "ready> ")
+	if _, err := userPty.Write([]byte("hello\r")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the program did not exit after handoff:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "you typed: hello") {
+		t.Fatalf("user input should pass through after the success pattern:\n%s", out.String())
+	}
+}

@@ -124,7 +124,7 @@ flows:
         sensitive: true            # never forwarded, logged or usable in templates; only via send_reg
       - interact:
           run: [prog, arg]
-          answers:                 # exactly one of send (secret) / text (literal) / send_reg (register)
+          answers:                 # exactly one of send (secret) / text (literal) / send_reg (register); may be left out when success is set
             - {expect: 'regexp', send: secret-name, max: 1}
             - {expect: 'Token:', send_reg: tok}
             - {expect: 'Continue\?', text: "y"}
@@ -331,6 +331,7 @@ flows:
 ### Handing the terminal back (handoff)
 
 - With `handoff: true` on an interact step, the terminal is handed to you once a `success` pattern matches (or, without one, once every answer has been used): you land in the remote shell right after the OTP.
+- An interact step may have no `answers` at all when it has a `success` pattern: it starts the program and goes on, or hands the terminal over, as soon as the pattern shows. That is for a program that needs a terminal and a person, such as a sign-in that ends with a code to paste.
 - From then on keystrokes pass straight through and answers, `fail` patterns and the timeout no longer apply; the program's exit status is not treated as a failure.
 - It needs an interactive terminal, cannot run in batch, and a run may contain one handoff at most.
 - If a prompt may not appear at all (ssh reusing a ControlMaster connection), add a `success` pattern such as the shell prompt; otherwise the run waits for the timeout.

@@ -300,6 +300,7 @@ func TestLintFindsProblems(t *testing.T) {
 		"env sensitive reg":          {"flows: {a: {steps: [{run: r, register: tok, sensitive: true}, {run: s, env: {T: '{{.reg.tok.out}}'}}]}}", "sensitive register"},
 		"env bad tmpl":               {"flows: {a: {steps: [{run: r, cwd: '{{.params'}]}}", "cwd template error"},
 		"dag env not needed":         {"flows: {a: {steps: [{id: x, run: r, register: out}, {id: y, needs: [], run: z}, {id: z, needs: [y], run: q, env: {V: '{{.reg.out.out}}'}}]}}", "which it does not need"},
+		"interact nothing to do":     {"flows: {a: {steps: [{interact: {run: [x]}}]}}", "interact needs answers, or a success pattern"},
 		"browser no actions":         {"flows: {a: {steps: [{browser: {state: s}}]}}", "browser.actions must not be empty"},
 		"browser bad state":          {"flows: {a: {steps: [{browser: {state: 'a/b', actions: [{goto: x}]}}]}}", "session name"},
 		"browser bad tmpl":           {"flows: {a: {steps: [{browser: {state: 'web-{{.params', actions: [{goto: x}]}}]}}", "state template error"},

@@ -2,8 +2,9 @@
 # long-lived token that stays in autoflow's password store.
 #
 # The sign-in itself happens on Anthropic's page in your browser, which autoflow does not
-# drive: the flow starts `claude auth login` and waits until you have finished there. What it
-# adds is the check, so that a second run does nothing and other flows can `ensure` the login.
+# drive: the flow starts `claude auth login` and hands the terminal to you, to finish there
+# and to paste the code if the page ends with one. What it adds is the check, so that a
+# second run does nothing and other flows can `ensure` the login.
 #
 # An API key needs no login command. Claude Code takes it from ANTHROPIC_API_KEY, or from the
 # command that `apiKeyHelper` names in ~/.claude/settings.json; point that at autoflow and the
@@ -28,13 +29,16 @@ flows:
       run: [claude, auth, status]
     steps:
       - name: claude auth login
-        # claude opens the browser, prints the same link and waits for the sign-in to come
-        # back to it. Add --email <address> to fill in the address, --sso to force SSO, or
-        # --console for a Console account (API billing) instead of a subscription.
-        # Where the page ends with a code to paste (over ssh, in a container), run
-        # `claude auth login` yourself: a run step has no terminal to paste it into.
-        timeout: 10m
-        run: [claude, auth, login]
+        timeout: 1m                     # until the prompt is up; none after the handoff
+        interact:
+          # Add --email <address> to fill in the address, --sso to force SSO, or --console for
+          # a Console account (API billing) instead of a subscription.
+          run: [claude, auth, login]
+          # There is nothing to answer: claude opens the browser and prints the same link.
+          # Once its prompt is up the terminal is yours, also for the code that the page
+          # gives where the browser cannot hand the sign-in back by itself (over ssh).
+          success: ['Paste code here if prompted >']
+          handoff: true
 
   claude-review:
     desc: review the staged changes of a checkout with Claude Code, signing in first when needed
