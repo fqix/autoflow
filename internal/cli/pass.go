@@ -55,8 +55,8 @@ func newPassCmd(a *app) *cobra.Command {
 }
 
 // passStore returns the password store, after asking for the master key if it is needed.
-func (a *app) passStore(ctx context.Context) (secret.PassStore, secret.OTPStore, error) {
-	otp, err := a.otpStore(ctx, keyIfProtected)
+func (a *app) passStore(ctx context.Context, key int) (secret.PassStore, secret.OTPStore, error) {
+	otp, err := a.otpStore(ctx, key)
 	return secret.PassStore(otp), otp, err
 }
 
@@ -78,7 +78,7 @@ it is never taken from the command line.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx := context.Background()
-			store, _, err := a.passStore(ctx)
+			store, _, err := a.passStore(ctx, keyToWrite)
 			if err != nil {
 				return err
 			}
@@ -100,7 +100,7 @@ least one character of every class in use: lower case, upper case, digits and, u
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx := context.Background()
-			store, _, err := a.passStore(ctx)
+			store, _, err := a.passStore(ctx, keyToWrite)
 			if err != nil {
 				return err
 			}
@@ -123,7 +123,7 @@ func newPassListCmd(a *app) *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			ctx := context.Background()
-			store, otp, err := a.passStore(ctx)
+			store, otp, err := a.passStore(ctx, keyIfProtected)
 			if err != nil {
 				return err
 			}
@@ -141,7 +141,7 @@ func newPassShowCmd(a *app) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx := context.Background()
-			store, _, err := a.passStore(ctx)
+			store, _, err := a.passStore(ctx, keyIfProtected)
 			if err != nil {
 				return err
 			}
@@ -170,7 +170,7 @@ func newPassEditCmd(a *app) *cobra.Command {
 				return exit(exitUsage)
 			}
 			ctx := context.Background()
-			store, _, err := a.passStore(ctx)
+			store, _, err := a.passStore(ctx, keyIfProtected)
 			if err != nil {
 				return err
 			}
@@ -205,7 +205,7 @@ func newPassRmCmd(a *app) *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx := context.Background()
-			store, _, err := a.passStore(ctx)
+			store, _, err := a.passStore(ctx, keyIfProtected)
 			if err != nil {
 				return err
 			}
@@ -237,7 +237,7 @@ decrypts them: treat that output like the passwords themselves.`,
   autoflow pass export teleport --plain`,
 		RunE: func(_ *cobra.Command, names []string) error {
 			ctx := context.Background()
-			_, otp, err := a.passStore(ctx)
+			_, otp, err := a.passStore(ctx, keyIfProtected)
 			if err != nil {
 				return err
 			}
@@ -260,7 +260,7 @@ exported with; either way everything is stored under this store's own key.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx := context.Background()
-			_, otp, err := a.passStore(ctx)
+			_, otp, err := a.passStore(ctx, a.writeKey())
 			if err != nil {
 				return err
 			}

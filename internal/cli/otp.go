@@ -36,12 +36,14 @@ everything autoflow starts.
 
 Where there is no secret store (a container, a server without a desktop session),
 AUTOFLOW_STORE_FILE=<file> keeps the accounts and the passwords in that file instead. It only
-holds encrypted entries: the first write needs a master key and records it.`
+holds encrypted entries: the first write needs a master key and records it (given none, it
+is asked for on the terminal, twice).`
 
 // How a command wants the master key before it touches the store.
 const (
 	keyAsIs        = iota // whatever was given; the command reports a missing key itself
 	keyIfProtected        // ask for it when the accounts are protected
+	keyToWrite            // the same, and for a store file that has no key yet: the write records it
 	keyAlways             // ask for it even when nothing is protected yet: the command is about the key
 )
 
@@ -56,12 +58,22 @@ func (a *app) otpStore(ctx context.Context, key int) (secret.OTPStore, error) {
 	o.otpCfg, o.otpCfgNote = otpConfig(o.config)
 	if key != keyAsIs {
 		// Asked for now, before anything is read or written.
-		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, key == keyAlways, a.stderr); err != nil {
+		// A store file takes nothing without a key, so a command that writes asks for one.
+		always := key == keyAlways || (key == keyToWrite && o.storeFile != "")
+		if err := o.needMasterKey(ctx, o.otpCfg, []string{o.keychain}, always, a.stderr); err != nil {
 			fmt.Fprintln(a.stderr, "❌", err)
 			return secret.OTPStore{}, exit(exitUsage)
 		}
 	}
 	return secret.OTPStore{Run: secret.ExecRunner, Keychain: o.keychain, File: o.storeFile, Key: o.otpKey}, nil
+}
+
+// writeKey is how a command that writes entries wants the key: a dry run writes nothing.
+func (a *app) writeKey() int {
+	if a.o.dryRun {
+		return keyIfProtected
+	}
+	return keyToWrite
 }
 
 // keychainFlag declares --keychain for a group of commands.
@@ -100,7 +112,7 @@ directory and is deleted right after decoding.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx := context.Background()
-			store, err := a.otpStore(ctx, keyIfProtected)
+			store, err := a.otpStore(ctx, keyToWrite)
 			if err != nil {
 				return err
 			}
@@ -241,7 +253,7 @@ name and is left alone unless --force, so importing twice is safe. HOTP and MD5 
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			ctx := context.Background()
-			store, err := a.otpStore(ctx, keyIfProtected)
+			store, err := a.otpStore(ctx, a.writeKey())
 			if err != nil {
 				return err
 			}
@@ -261,7 +273,7 @@ func newOTPImportCotpCmd(a *app) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			ctx := context.Background()
-			store, err := a.otpStore(ctx, keyIfProtected)
+			store, err := a.otpStore(ctx, a.writeKey())
 			if err != nil {
 				return err
 			}

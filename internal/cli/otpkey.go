@@ -128,6 +128,14 @@ func readNewTypedKey(what string) (*secret.MasterKey, error) {
 // against the accounts right away. All of this happens here, before anything runs, so that
 // a login never waits on it halfway through. cfg may be nil.
 func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains []string, always bool, stderr io.Writer) error {
+	if o.storeFile != "" {
+		// The store file stands in for every keychain; say so where the config names one.
+		for _, kc := range keychains {
+			if kc != "" {
+				fmt.Fprintf(stderr, "🟡 the keychain %s named in the config is not used: %s is set\n", kc, secret.StoreFileEnv)
+			}
+		}
+	}
 	if o.otpKey != nil {
 		return nil
 	}
@@ -150,11 +158,14 @@ func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains 
 		if note != "" {
 			fmt.Fprintln(stderr, "🟡", note)
 		}
-		ask := readTypedKey
+		ask, what := readTypedKey, "OTP master key"
 		if id == "" {
 			ask = readNewTypedKey // it becomes the accounts' key, and nothing can confirm it yet
+			if o.storeFile != "" {
+				what = "OTP master key for the new store file"
+			}
 		}
-		k, err = ask("OTP master key")
+		k, err = ask(what)
 		src = "the terminal"
 	}
 	if err != nil {

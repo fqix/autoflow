@@ -241,9 +241,9 @@ autoflow pass export --out backup.json                                         #
 AUTOFLOW_STORE_FILE=store.json AUTOFLOW_OTP_KEY=... autoflow pass import backup.json   # ... goes into a store file with the same key
 ```
 
-- The file only holds encrypted entries. Nothing is written to it without a [master key](#master-key), and the first write records which key the file belongs to; every later command needs that key, as with a protected secret store.
+- The file only holds encrypted entries. Nothing is written to it without a [master key](#master-key), and the first write records which key the file belongs to (run from a terminal without one, that command asks for it, twice); every later command needs that key, as with a protected secret store.
 - It is written with mode 0600, in one step and under a lock, so two autoflow processes do not lose each other's entries. Names, issuers, user names and URLs are in it in the clear, as they are next to the items of a secret store.
-- Only `otp` and `pass` sources and the `autoflow otp` / `autoflow pass` commands use it. A `keychain` source still reads the platform secret store, and `--keychain` cannot be combined with it.
+- Only `otp` and `pass` sources and the `autoflow otp` / `autoflow pass` commands use it. A `keychain` source still reads the platform secret store, and `--keychain` cannot be combined with it; a `keychain:` that the config names for an `otp` or `pass` entry is not used, and autoflow says so.
 
 ## Passwords
 

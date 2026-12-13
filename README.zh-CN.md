@@ -241,9 +241,9 @@ autoflow pass export --out backup.json                                         #
 AUTOFLOW_STORE_FILE=store.json AUTOFLOW_OTP_KEY=... autoflow pass import backup.json   # ……导入到用同一把主密钥的存储文件
 ```
 
-- 文件里只放密文。没有[主密钥](#主密钥)时什么都不会写入；第一次写入会记录这个文件属于哪一把密钥，之后的每条命令都需要它，和受保护的密钥库一样。
+- 文件里只放密文。没有[主密钥](#主密钥)时什么都不会写入；第一次写入会记录这个文件属于哪一把密钥（在终端里运行而没有给密钥时，这条命令会询问，要输入两遍），之后的每条命令都需要它，和受保护的密钥库一样。
 - 文件以 0600 权限写入，一步替换，并且加锁，所以两个 autoflow 进程不会互相覆盖对方的条目。名字、签发方、用户名和 URL 在文件里是明文，和它们在密钥库条目旁边时一样。
-- 只有 `otp`、`pass` 两种来源以及 `autoflow otp` / `autoflow pass` 命令使用它。`keychain` 来源仍然读系统密钥库；它也不能和 `--keychain` 同时使用。
+- 只有 `otp`、`pass` 两种来源以及 `autoflow otp` / `autoflow pass` 命令使用它。`keychain` 来源仍然读系统密钥库；它也不能和 `--keychain` 同时使用；配置里给 `otp` 或 `pass` 条目写的 `keychain:` 不会被用到，autoflow 会提示这一点。
 
 ## 密码
 

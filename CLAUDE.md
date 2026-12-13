@@ -141,6 +141,8 @@ Things that span several files and are easy to break:
   store or a resolver must pass it on, or it reaches for the keychain instead. The file never
   holds a plain entry: `OTPStore.put` refuses a write without a key, and the first write
   records the key (`initFile`), which only write paths call, never a read or a `--dry-run`.
+  The commands that write take the store with `keyToWrite`, so that a new file's key is asked
+  for on the terminal when none was given.
   The generic `keychain` source does not use it.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
   was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
