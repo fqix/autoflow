@@ -205,6 +205,44 @@ func (s *session) newWindow(ctx context.Context, timeout time.Duration, fail []*
 	return nil
 }
 
+// scrubText masks the secrets in an error message. A value of fewer than four bytes (a
+// digit that was read from the page, say) is masked only where it stands alone: as a
+// plain substring it would also take the "3" out of "Timeout 30000ms exceeded".
+func scrubText(msg string, secrets [][]byte) string {
+	for _, v := range secrets {
+		if len(v) == 0 {
+			continue
+		}
+		if len(v) >= 4 {
+			msg = strings.ReplaceAll(msg, string(v), "******")
+			continue
+		}
+		var b strings.Builder
+		rest := msg
+		for {
+			i := strings.Index(rest, string(v))
+			if i < 0 {
+				break
+			}
+			end := i + len(v)
+			if (i > 0 && wordByte(rest[i-1])) || (end < len(rest) && wordByte(rest[end])) {
+				b.WriteString(rest[:end])
+			} else {
+				b.WriteString(rest[:i])
+				b.WriteString("******")
+			}
+			rest = rest[end:]
+		}
+		b.WriteString(rest)
+		msg = b.String()
+	}
+	return msg
+}
+
+func wordByte(c byte) bool {
+	return c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
 func matchFail(fail []*regexp.Regexp, text string) *regexp.Regexp {
 	for _, re := range fail {
 		if re.MatchString(text) {
@@ -264,15 +302,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	res.Read = map[string][]byte{}
 	seen := map[playwright.Page]bool{s.main: true} // windows the actions have been in
 	scrub := func(err error) error {
-		msg := err.Error()
-		changed := false
-		for _, v := range secrets {
-			if len(v) > 0 && strings.Contains(msg, string(v)) {
-				msg = strings.ReplaceAll(msg, string(v), "******")
-				changed = true
-			}
-		}
-		if changed {
+		if msg := scrubText(err.Error(), secrets); msg != err.Error() {
 			return errors.New(msg)
 		}
 		return err

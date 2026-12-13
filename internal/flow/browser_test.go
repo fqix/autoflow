@@ -222,6 +222,54 @@ func TestBrowserReadBecomesOutputs(t *testing.T) {
 	}
 }
 
+// The same in a dependency graph: the steps that need the browser step get its outputs, also
+// when they run side by side.
+func TestBrowserOutputsInADependencyGraph(t *testing.T) {
+	needsBrowser(t)
+	site := codeSite(t)
+	e := newEnv(t)
+	r := e.runner(strings.ReplaceAll(`
+flows:
+  web:
+    steps:
+      - id: login
+        browser:
+          actions:
+            - goto: "$URL/code"
+            - read: {selector: "#code", as: code}
+            - select: {selector: "select[name=mode]", label: "Yes please"}
+            - fill: {selector: "input[name=code]", from: code}
+            - click: "text=Go"
+            - wait_for: "#me"
+            - read: {selector: "#ticket", as: ticket, match: 'T-(\d+)'}
+        outputs: [ticket]
+        sensitive_outputs: [code]
+      - id: side
+        run: [echo, side]
+      - id: show
+        needs: [login, side]
+        run: [sh, -c, 'echo "ticket $1"', sh, "{{.steps.login.outputs.ticket}}"]
+      - id: send
+        needs: [login]
+        interact:
+          run: [sh, -c, 'printf "Code: "; read -r c; if [ "$c" = 246810 ]; then echo accepted; else echo refused; exit 1; fi']
+          answers: [{expect: 'Code: $', send_reg: login.code}]
+          success: ['accepted']
+`, "$URL", site.URL))
+	if err := r.Run(context.Background(), "web", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, e.stderr.String())
+	}
+	out := e.stderr.String() + e.stdout.String()
+	for _, want := range []string{"ticket 77", "answered register login.code", "accepted"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "246810") {
+		t.Errorf("the code that was read leaked:\n%s", out)
+	}
+}
+
 func TestBrowserNewActionsDryRun(t *testing.T) {
 	e := newEnv(t)
 	r := e.runner(`

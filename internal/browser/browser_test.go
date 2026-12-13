@@ -286,3 +286,29 @@ func TestCorruptSessionAndLateFailAndDirMode(t *testing.T) {
 		t.Fatalf("a wrong password on the last click must fail: %v", err)
 	}
 }
+
+// A secret is masked wherever it shows up in an error message; a very short one (a digit
+// that was read from the page) only where it stands alone, so that the rest stays readable.
+func TestScrubText(t *testing.T) {
+	for _, c := range []struct {
+		msg    string
+		secret []string
+		want   string
+	}{
+		{"fill #pw with hunter22: Timeout 30000ms exceeded", []string{"hunter22"}, "fill #pw with ******: Timeout 30000ms exceeded"},
+		{"Timeout 30000ms exceeded, got 3", []string{"3"}, "Timeout 30000ms exceeded, got ******"},
+		{`<b id="n">42</b> is not 420 or x42`, []string{"42"}, `<b id="n">******</b> is not 420 or x42`},
+		{"3", []string{"3"}, "******"},
+		{"验证码7，共7位", []string{"7"}, "验证码******，共******位"},
+		{"abc and abcd", []string{"abcd", "", "abc"}, "****** and ******"},
+		{"nothing to hide", nil, "nothing to hide"},
+	} {
+		var secrets [][]byte
+		for _, v := range c.secret {
+			secrets = append(secrets, []byte(v))
+		}
+		if got := scrubText(c.msg, secrets); got != c.want {
+			t.Errorf("scrubText(%q, %q) = %q, want %q", c.msg, c.secret, got, c.want)
+		}
+	}
+}
