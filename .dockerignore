@@ -5,7 +5,9 @@
 bin
 dist
 examples
-scripts
+# scripts/* and not scripts: Apple's "container build" fails with "changes out of order" when
+# a file is taken back out of a directory that is excluded as a whole.
+scripts/*
 !scripts/docker-entrypoint.sh
 *.md
 *.test
