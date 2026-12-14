@@ -78,12 +78,13 @@ knows (flows, `-p` names and values, targets, secret names) as `ValidArgsFunctio
 | Package | Role |
 |---|---|
 | `internal/cli` | The command line: the cobra command tree, option parsing, completion callbacks, master key handling (`otpkey.go`) and the `otp` / `pass` / `proxy` / `browser` commands. Tests drive it through `Main`. |
-| `internal/config` | YAML types, loading/merging (`KnownFields` on, so unknown keys fail), and all static validation (`lint.go`, `dag.go`). Executes nothing. |
+| `internal/config` | YAML types, loading/merging (`KnownFields` on, so unknown keys fail), and all static validation (`lint.go`; `dag.go` with the needs graph on `heimdalr/dag`; `shell.go`, which parses string commands as bash with `mvdan.cc/sh/v3/syntax` after replacing each `{{...}}` by a placeholder of the same length). Executes nothing. |
 | `internal/tmpl` | `text/template` rendering over `Data{Vars, Params, Reg, Steps, Fail, Pass}`; a missing key is an error. `Data.Secret` rides along but templates cannot read it. `Pass` is a lookup, called for the entries a template names (`PassRefs` walks the parse tree). |
 | `internal/secret` | `Resolver` for the secret sources (keychain, cotp, totp, otp, pass, gopass, command, env; `gopass.go` embeds gopass's Go API, read only), the platform `Keyring`, `OTPStore` behind `autoflow otp`, `PassStore` behind `autoflow pass` (both on `items`), export / import, and the cross-process `OTPLedger`. |
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
+| `internal/when` | The `when` condition: an `expr-lang/expr` expression over `Env{Vars, Params, Reg, Steps, Fail}` that must be a boolean. `Compile` type-checks it, `Refs` walks its syntax tree for what it reads (lint and the reference collectors use it), `Eval` runs it for both executors and `on_fail`, `FromTemplate` writes lint's rewrite of a template-style `when`. It never gets `Data.Secret`, `Pass` or a sensitive register's output. |
 | `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding via OS tools. |
 
 Things that span several files and are easy to break:
@@ -105,6 +106,10 @@ Things that span several files and are easy to break:
   the struct in `config/config.go`, `config/lint.go`, the reference collectors in `config/dag.go`
   (`stepTexts`, `StepIDRefs`, `stepRegRefs` — a template-bearing field missing there escapes the
   "may only read what it needs" check), the runner, the `--dry-run` path, and both READMEs.
+  A field that holds an expression rather than a template is not a `stepTexts` entry: like
+  `when`, it is compiled in lint (`checkWhen`) and its `when.Refs` feed `StepIDRefs` /
+  `stepRegRefs` (`whenRefs`). A field that holds a shell command string goes through `checkCmd`
+  (or `shellSyntax` when it is not a template), so lint parses it.
 - **Steps run through two executors.** `Runner.run` has the ordered loop; `runDAG` takes over as
   soon as any step has `needs` (`Flow.IsDAG`). Step semantics (`when`, `ignore_error`,
   `recordStep` outcomes, dry-run placeholders) must be changed in both.
@@ -188,7 +193,9 @@ Things that span several files and are easy to break:
   `README.zh-CN.md` and the bilingual `examples/README.md`). Progress lines start with a
   single-codepoint status emoji (`⏳ ✅ ❌ 🟡 ⏩ 🔁` and a few others); reuse the existing ones
   with the same meaning, since tests assert on log output.
-- Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`, and `gopass`, whose
-  Go API the gopass source embeds and which brings most of the module graph); raw mode is done
+- Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`,
+  `heimdalr/dag` for the needs and ensure graphs, `mvdan.cc/sh/v3` for its `syntax` parser only,
+  `expr-lang/expr` for `when`, and `gopass`, whose Go API the gopass source embeds and which
+  brings most of the module graph); raw mode is done
   with termios ioctls from the standard library rather than `golang.org/x/term`.
 - Commit messages follow Conventional Commits (`feat:`, `docs:`, `ci:`, `refactor:`), in English.
