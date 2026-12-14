@@ -548,6 +548,8 @@ autoflow check kube-api --targets dev --json          # batch check, JSON on std
 - [gopass](#gopass) entries are only as safe as the passphrase of the age identities: keep it where `gopass_key` asks you (a keychain item created with `-T ""`) rather than in a variable. If gopass's age agent unlocks the store instead, any process of your user can read it while the agent is unlocked, so give it a timeout.
 - Secrets and TOTP seeds live on this machine, so the second factor is as strong as the machine. A [master key](#master-key) keeps the seeds encrypted in the secret store, and stored [passwords](#passwords) always are.
 
+Found a way around one of these? Please report it privately: see [SECURITY.md](SECURITY.md).
+
 ## Project status
 
 autoflow is pre-1.0: the config schema and the command line can still change between minor versions. A change that breaks existing configs or commands carries `!` or a `BREAKING CHANGE:` note in its commit message; each [release](https://github.com/fqix/autoflow/releases) links to the full list of changes since the one before. Commands and config sections that were removed are still recognised, so that autoflow can say what replaced them instead of failing on an unknown name.
@@ -555,6 +557,8 @@ autoflow is pre-1.0: the config schema and the command line can still change bet
 ## Contributing
 
 Bug reports and pull requests are welcome in the [issue tracker](https://github.com/fqix/autoflow/issues). For a bug, the output of the failing command and of the same flow with `--dry-run` (it prints the plan and fetches no secret) is usually enough, together with the config with hosts and names replaced. Never paste a password, a TOTP seed or a master key.
+
+A security problem does not belong in a public issue: report it privately, as [SECURITY.md](SECURITY.md) describes.
 
 ```bash
 git clone https://github.com/fqix/autoflow && cd autoflow

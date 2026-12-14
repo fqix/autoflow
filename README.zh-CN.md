@@ -548,6 +548,8 @@ autoflow check kube-api --targets dev --json          # 批量 check，结果 JS
 - [gopass](#gopass) 条目的安全取决于 age 身份的口令：把口令放在每次都会问你的地方（用 `-T ""` 创建的钥匙串条目），由 `gopass_key` 读取，而不要放在环境变量里。如果改由 gopass 的 age agent 解锁，agent 解锁期间你这个用户的任何进程都能读取，所以要给它设超时。
 - 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密，保存的[密码](#密码)则始终加密。
 
+发现了绕过上面某一条的办法？请私下报告，见 [SECURITY.md](SECURITY.md)。
+
 ## 项目状态
 
 autoflow 还没到 1.0：配置格式和命令行在次版本之间仍可能变化。会影响已有配置或命令的改动，提交信息里带有 `!` 或 `BREAKING CHANGE:` 说明；每个[版本](https://github.com/fqix/autoflow/releases)都链接到相对上一个版本的完整改动列表。已经移除的命令和配置段仍会被识别，这样 autoflow 能告诉你它们被什么取代了，而不是报一个不认识的名字。
@@ -555,6 +557,8 @@ autoflow 还没到 1.0：配置格式和命令行在次版本之间仍可能变�
 ## 参与贡献
 
 欢迎在 [issue](https://github.com/fqix/autoflow/issues) 里报告问题或提交 pull request。报告 bug 时，附上出错命令的输出、同一个 flow 加 `--dry-run` 的输出（只打印计划，不读取秘密），以及把主机名和名字替换掉之后的配置，通常就够复现了。不要贴密码、TOTP 种子或主密钥。
+
+安全问题不要提公开的 issue：请按 [SECURITY.md](SECURITY.md) 的说明私下报告。
 
 ```bash
 git clone https://github.com/fqix/autoflow && cd autoflow
