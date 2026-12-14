@@ -2,11 +2,14 @@ package flow
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fqix/autoflow/internal/config"
 )
 
 func TestDAGRunsIndependentStepsInParallel(t *testing.T) {
@@ -163,6 +166,23 @@ flows:
 		if !strings.Contains(log, want) {
 			t.Errorf("dry-run lacks %q:\n%s", want, log)
 		}
+	}
+}
+
+// A step's level follows its longest chain of needs; within a level steps keep flow order,
+// also when a step is listed before the steps it needs.
+func TestDAGLevels(t *testing.T) {
+	steps := []config.Step{
+		{ID: "z", Needs: []string{"a", "c"}},
+		{ID: "c", Needs: []string{"b"}},
+		{ID: "b", Needs: []string{"a"}},
+		{ID: "y"},
+		{ID: "a"},
+		{ID: "x", Needs: []string{"a"}},
+	}
+	got := fmt.Sprint(dagLevels(steps))
+	if want := "[[3 4] [2 5] [1] [0]]"; got != want {
+		t.Fatalf("levels %s, want %s", got, want)
 	}
 }
 

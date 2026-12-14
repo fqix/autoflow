@@ -323,7 +323,7 @@ func TestLintFindsProblems(t *testing.T) {
 		"check browser none":         {"flows: {a: {check: {browser: {state: s, goto: u}}, steps: [{run: z}]}}", "needs expect_url and / or expect_selector"},
 		"dag unknown need":           {"flows: {a: {steps: [{id: x, run: r}, {needs: [nope], run: r}]}}", "unknown step id"},
 		"dag self need":              {"flows: {a: {steps: [{id: x, needs: [x], run: r}]}}", "needs itself"},
-		"dag cycle":                  {"flows: {a: {steps: [{id: x, needs: [y], run: r}, {id: y, needs: [x], run: r}]}}", "needs cycle"},
+		"dag cycle":                  {"flows: {a: {steps: [{id: x, needs: [y], run: r}, {id: y, needs: [x], run: r}]}}", "flow a: needs cycle: edge between 'x' and 'y' would create a loop"},
 		"dag dup id":                 {"flows: {a: {steps: [{id: x, run: r}, {id: x, needs: [x], run: r}]}}", "duplicate step id"},
 		"dag reg not needed":         {"flows: {a: {steps: [{id: x, run: r, register: out}, {id: y, needs: [], run: z}, {id: z, needs: [y], run: 'echo {{.reg.out.out}}'}]}}", "which it does not need"},
 		"dag handoff":                {"flows: {a: {steps: [{id: x, run: r}, {needs: [x], interact: {run: s, answers: [{expect: p, text: t}], handoff: true}}]}}", "cannot use handoff or proxy"},
@@ -378,7 +378,7 @@ func TestLintFindsProblems(t *testing.T) {
 		"ensure missing":             {"flows: {a: {steps: [{ensure: nope}]}}", "refers to unknown flow"},
 		"ensure nocheck":             {"flows: {a: {steps: [{ensure: b}]}, b: {steps: [{run: x}]}}", "has no check, so it cannot tell"},
 		"ensure param":               {"flows: {a: {steps: [{ensure: {flow: b, params: {zz: 1}}}]}, b: {check: {run: x}, steps: [{run: y}]}}", "which flow \"b\" does not declare"},
-		"cycle":                      {"flows: {a: {check: {run: x}, steps: [{ensure: b}]}, b: {check: {run: x}, steps: [{ensure: a}]}}", "ensure dependency cycle"},
+		"cycle":                      {"flows: {a: {check: {run: x}, steps: [{ensure: b}]}, b: {check: {run: x}, steps: [{ensure: a}]}}", "ensure dependency cycle: edge between 'a' and 'b' would create a loop"},
 		"default allow":              {"flows: {a: {params: {h: {allow: [x], default: y}}, steps: [{run: z}]}}", "is not in allow"},
 		"guard empty":                {"flows: {a: {guards: [{}], steps: [{run: z}]}}", "guards[0]"},
 		"bad name":                   {"flows: {1a: {steps: [{run: z}]}}", "name must start with a letter"},
@@ -396,7 +396,7 @@ func TestLintFindsProblems(t *testing.T) {
 		"send_reg later":             {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send_reg: tok}]}}, {run: y, register: tok}]}}", "is defined after this step"},
 		"handoff echo":               {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true, echo: false}}]}}", "handoff requires echo"},
 		"two handoffs":               {"flows: {a: {check: {run: x}, steps: [{ensure: b}, {interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}, b: {check: {run: x}, steps: [{interact: {run: x, answers: [{expect: p, text: y}], handoff: true}}]}}", "can hand the terminal back only once"},
-		"on_fail ensure":             {"flows: {a: {check: {run: x}, steps: [{run: x}], on_fail: [{ensure: a}]}}", "ensure dependency cycle"},
+		"on_fail ensure":             {"flows: {a: {check: {run: x}, steps: [{run: x}], on_fail: [{ensure: a}]}}", "ensure dependency cycle: flow a ensures itself"},
 		"from default":               {"inventory: {g: [x]}\nflows: {a: {params: {h: {allow_from: g, default: y}}, steps: [{run: z}]}}", "is not in allow / allow_from"},
 	}
 	for name, c := range cases {
@@ -413,6 +413,63 @@ func TestLintFindsProblems(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s: want an error containing %q, got %v", name, c.want, errs)
+		}
+	}
+}
+
+func TestLintReportsEveryCycle(t *testing.T) {
+	doc := `
+flows:
+  a:
+    steps:
+      - {id: p, needs: [r], run: x}
+      - {id: q, needs: [p], run: x}
+      - {id: r, needs: [q], run: x}
+      - {id: s, needs: [t], run: x}
+      - {id: t, needs: [s, p], run: x}
+  e1: {check: {run: x}, steps: [{ensure: e2}]}
+  e2: {check: {run: x}, steps: [{ensure: e1}]}
+  e3: {check: {run: x}, steps: [{ensure: e3}], on_fail: [{ensure: e3}]}
+`
+	cfg, err := Parse([]byte(doc), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range Lint(cfg) {
+		if strings.Contains(e.Error(), "cycle") {
+			got = append(got, e.Error())
+		}
+	}
+	want := []string{
+		"flow a: needs cycle: edge between 'q' and 'r' would create a loop",
+		"flow a: needs cycle: edge between 's' and 't' would create a loop",
+		"ensure dependency cycle: edge between 'e1' and 'e2' would create a loop",
+		"ensure dependency cycle: flow e3 ensures itself",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("cycles:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestAncestors(t *testing.T) {
+	steps := []Step{
+		{ID: "a"},
+		{ID: "b", Needs: []string{"a"}},
+		{ID: "c", Needs: []string{"b", "nope"}},
+		{ID: "d"},
+		{Needs: []string{"c"}}, // no id: a vertex of its own all the same
+	}
+	anc := Ancestors(steps)
+	want := []map[int]bool{{}, {0: true}, {0: true, 1: true}, {}, {0: true, 1: true, 2: true}}
+	for i := range want {
+		if len(anc[i]) != len(want[i]) {
+			t.Fatalf("steps[%d]: ancestors %v, want %v", i, anc[i], want[i])
+		}
+		for j := range want[i] {
+			if !anc[i][j] {
+				t.Fatalf("steps[%d]: ancestors %v, want %v", i, anc[i], want[i])
+			}
 		}
 	}
 }

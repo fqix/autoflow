@@ -1,10 +1,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/heimdalr/dag"
 
 	"github.com/fqix/autoflow/internal/tmpl"
 )
@@ -23,39 +26,58 @@ func StepIDs(steps []Step) map[string]int {
 	return ids
 }
 
+// NeedsGraph returns the needs of a flow's steps as a DAG: a vertex per step holding its index
+// (named by its id, or steps[i] when it has none) and an edge from each step to the steps that
+// need it. An edge that would close a cycle is left out and returned as an error; unknown
+// needs and a step that needs itself are left out silently, lint reports them.
+func NeedsGraph(steps []Step) (*dag.DAG, []error) {
+	ids := StepIDs(steps)
+	vid := stepVertexIDs(steps)
+	g := dag.NewDAG()
+	for i := range steps {
+		_ = g.AddVertexByID(vid[i], i) // ids are unique and non-empty, values distinct
+	}
+	var errs []error
+	for i, s := range steps {
+		for _, n := range s.Needs {
+			if j, ok := ids[n]; ok && j != i {
+				if err := g.AddEdge(vid[j], vid[i]); errors.As(err, new(dag.EdgeLoopError)) {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	return g, errs
+}
+
+// stepVertexIDs names the vertices of NeedsGraph: a step's id, or steps[i] for a step without
+// one and for all but the last of a duplicate id (needs resolve to the last, see StepIDs).
+func stepVertexIDs(steps []Step) []string {
+	ids := StepIDs(steps)
+	vid := make([]string, len(steps))
+	for i, s := range steps {
+		vid[i] = s.ID
+		if s.ID == "" || ids[s.ID] != i {
+			vid[i] = fmt.Sprintf("steps[%d]", i)
+		}
+	}
+	return vid
+}
+
 // Ancestors returns, for each step of a dependency-graph flow, the set of steps it needs
 // directly or indirectly (by index). Unknown needs are ignored here; lint reports them.
 func Ancestors(steps []Step) []map[int]bool {
-	ids := StepIDs(steps)
-	memo := make([]map[int]bool, len(steps))
-	var visit func(i int, seen map[int]bool) map[int]bool
-	visit = func(i int, seen map[int]bool) map[int]bool {
-		if memo[i] != nil {
-			return memo[i]
-		}
-		out := map[int]bool{}
-		if seen[i] { // cycle: lint reports it
-			return out
-		}
-		seen[i] = true
-		for _, n := range steps[i].Needs {
-			j, ok := ids[n]
-			if !ok {
-				continue
-			}
-			out[j] = true
-			for k := range visit(j, seen) {
-				out[k] = true
-			}
-		}
-		delete(seen, i)
-		memo[i] = out
-		return out
-	}
+	g, _ := NeedsGraph(steps)
+	vid := stepVertexIDs(steps)
+	anc := make([]map[int]bool, len(steps))
 	for i := range steps {
-		visit(i, map[int]bool{})
+		anc[i] = map[int]bool{}
+		vs, _ := g.GetAncestors(vid[i])
+		for _, v := range vs {
+			anc[i][v.(int)] = true
+		}
 	}
-	return memo
+	return anc
 }
 
 // stepRegRefs lists the registers a step reads: in templates and through send_reg.
@@ -86,43 +108,6 @@ func stepRegRefs(s Step) []string {
 	return refs
 }
 
-// findStepCycle returns a needs cycle such as "a -> b -> a", or "".
-func findStepCycle(steps []Step) string {
-	ids := StepIDs(steps)
-	state := make([]int, len(steps)) // 0 new, 1 on stack, 2 done
-	var path []string
-	var walk func(i int) string
-	walk = func(i int) string {
-		state[i] = 1
-		path = append(path, steps[i].ID)
-		for _, n := range steps[i].Needs {
-			j, ok := ids[n]
-			if !ok {
-				continue
-			}
-			if state[j] == 1 {
-				return strings.Join(append(path, n), " -> ")
-			}
-			if state[j] == 0 {
-				if c := walk(j); c != "" {
-					return c
-				}
-			}
-		}
-		path = path[:len(path)-1]
-		state[i] = 2
-		return ""
-	}
-	for i := range steps {
-		if state[i] == 0 {
-			if c := walk(i); c != "" {
-				return c
-			}
-		}
-	}
-	return ""
-}
-
 // lintDAG checks a dependency-graph flow: IDs, needs references, cycles, steps that need the
 // terminal, and that every register a step reads comes from a step it needs (otherwise the
 // value could still be missing when the step runs in parallel).
@@ -151,8 +136,9 @@ func lintDAG(c *Config, name string, f *Flow, add func(string, ...any)) {
 			}
 		}
 	}
-	if cyc := findStepCycle(f.Steps); cyc != "" {
-		add("%s: needs cycle: %s", where, cyc)
+	_, cycles := NeedsGraph(f.Steps)
+	for _, err := range cycles {
+		add("%s: needs cycle: %w", where, err)
 	}
 	if f.MaxParallel < 0 {
 		add("%s: max_parallel must not be negative", where)

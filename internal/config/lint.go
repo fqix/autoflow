@@ -1,11 +1,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/heimdalr/dag"
 
 	"github.com/fqix/autoflow/internal/tmpl"
 )
@@ -73,9 +76,7 @@ func Lint(c *Config) []error {
 			add("flow %s: has %d handoff steps (including those pulled in by ensure); a run can hand the terminal back only once", name, n)
 		}
 	}
-	if cyc := findEnsureCycle(c); cyc != "" {
-		add("ensure dependency cycle: %s", cyc)
-	}
+	lintEnsureCycles(c, add)
 	return errs
 }
 
@@ -646,51 +647,33 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 	lintSteps("on_fail", f.OnFail)
 }
 
-// findEnsureCycle finds an ensure cycle with DFS and describes it as a -> b -> a.
-func findEnsureCycle(c *Config) string {
-	const (
-		white = iota
-		gray
-		black
-	)
-	color := map[string]int{}
-	var stack []string
-	var visit func(string) string
-	visit = func(n string) string {
-		color[n] = gray
-		stack = append(stack, n)
-		if f := c.Flows[n]; f != nil {
-			for _, s := range append(append([]Step{}, f.Steps...), f.OnFail...) {
-				if s.Ensure == nil {
-					continue
-				}
-				m := s.Ensure.Flow
-				if _, ok := c.Flows[m]; !ok {
-					continue
-				}
-				switch color[m] {
-				case gray:
-					i := slices.Index(stack, m)
-					return strings.Join(append(append([]string{}, stack[i:]...), m), " -> ")
-				case white:
-					if cyc := visit(m); cyc != "" {
-						return cyc
-					}
-				}
-			}
-		}
-		stack = stack[:len(stack)-1]
-		color[n] = black
-		return ""
+// lintEnsureCycles reports flows that ensure themselves, directly or through other flows:
+// each ensure is an edge from the ensured flow to the flow that ensures it, and an edge that
+// would close a cycle is reported.
+func lintEnsureCycles(c *Config, add func(string, ...any)) {
+	g := dag.NewDAG()
+	for _, n := range c.FlowNames() {
+		_ = g.AddVertexByID(n, n) // flow names are unique and non-empty
 	}
 	for _, n := range c.FlowNames() {
-		if color[n] == white {
-			if cyc := visit(n); cyc != "" {
-				return cyc
+		f := c.Flows[n]
+		self := false
+		for _, s := range append(append([]Step{}, f.Steps...), f.OnFail...) {
+			if s.Ensure == nil {
+				continue
+			}
+			if m := s.Ensure.Flow; m == n {
+				self = true
+			} else if _, ok := c.Flows[m]; ok {
+				if err := g.AddEdge(m, n); errors.As(err, new(dag.EdgeLoopError)) {
+					add("ensure dependency cycle: %w", err)
+				}
 			}
 		}
+		if self {
+			add("ensure dependency cycle: flow %s ensures itself", n)
+		}
 	}
-	return ""
 }
 
 func sortedKeys[V any](m map[string]V) []string {

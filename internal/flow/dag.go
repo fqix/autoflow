@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/heimdalr/dag"
+
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/tmpl"
 )
@@ -38,30 +40,21 @@ func stepLabel(i int, s config.Step) string {
 }
 
 // dagLevels groups steps by depth: level 1 needs nothing, level n needs something from n-1.
+// Within a level steps keep their order in the flow.
 func dagLevels(steps []config.Step) [][]int {
-	ids := config.StepIDs(steps)
+	g, _ := config.NeedsGraph(steps) // lint rejects cycles
 	depth := make([]int, len(steps))
-	var level func(i int, seen map[int]bool) int
-	level = func(i int, seen map[int]bool) int {
-		if depth[i] > 0 {
-			return depth[i]
-		}
-		if seen[i] {
-			return 1 // a cycle; lint rejects it
-		}
-		seen[i] = true
+	g.OrderedWalk(visitFunc(func(v dag.Vertexer) { // parents before children
+		id, i := v.Vertex()
 		d := 1
-		for _, n := range steps[i].Needs {
-			if j, ok := ids[n]; ok {
-				d = max(d, level(j, seen)+1)
-			}
+		parents, _ := g.GetParents(id)
+		for _, p := range parents {
+			d = max(d, depth[p.(int)]+1)
 		}
-		depth[i] = d
-		return d
-	}
+		depth[i.(int)] = d
+	}))
 	var levels [][]int
-	for i := range steps {
-		d := level(i, map[int]bool{})
+	for i, d := range depth {
 		for len(levels) < d {
 			levels = append(levels, nil)
 		}
@@ -69,6 +62,11 @@ func dagLevels(steps []config.Step) [][]int {
 	}
 	return levels
 }
+
+// visitFunc adapts a function to dag.Visitor.
+type visitFunc func(dag.Vertexer)
+
+func (f visitFunc) Visit(v dag.Vertexer) { f(v) }
 
 // graphLines draws the graph as text, one step per line, grouped by level:
 //
