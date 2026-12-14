@@ -89,6 +89,7 @@ secrets:                      # exactly one source per secret
   tok:  {command: "gopass show -o x"}                    # stdout, trailing newline removed
   tp:   {otp: {name: teleport}}                          # an account managed by `autoflow otp`
   tpw:  {pass: {name: teleport}}                         # a password managed by `autoflow pass` (see "Passwords")
+  gp:   {gopass: {name: work/vpn, field: user}}          # an entry of the gopass store: its password, a field, or with otp: true a code (see "gopass")
 
 otp_key: tok                  # optional: the secret that provides the OTP master key (see "Master key"); nothing is read without it
 
@@ -214,7 +215,7 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 - `rotate` re-encrypts with the key in `AUTOFLOW_OTP_KEY_NEW` (or `_NEW_FILE`) and can be repeated after an interruption. There is no way back to plain storage and no recovery: lose the key, and every account has to be enrolled again.
 - A store that was never migrated keeps working without a key.
 
-To skip typing the key, name a secret that holds it with the top-level `otp_key` (any `keychain`, `command` or `env` source). Nothing is read without it, and the `otp` commands read the config (`-c`) for this one setting:
+To skip typing the key, name a secret that holds it with the top-level `otp_key` (any `keychain`, `gopass`, `command` or `env` source). Nothing is read without it, and the `otp` commands read the config (`-c`) for this one setting:
 
 ```yaml
 secrets:
@@ -279,6 +280,26 @@ flows:
 - The user name and URL are stored in the clear next to the entry and need no key, so `--dry-run` shows them. The master key covers the password only.
 - An encrypted export holds the values as they are stored: only the same master key opens them, and only under the same names. `--plain` decrypts; treat that file like the passwords themselves. An import stores everything under the target store's own key.
 - `autoflow otp key rotate` re-encrypts passwords together with the accounts, and `otp key status` counts them.
+
+## gopass
+
+A `gopass` source reads an entry of your [gopass](https://github.com/gopasspw/gopass) password store. autoflow embeds gopass's Go API: it uses the same configuration, stores and agents as the `gopass` command, without running it. The `gopass` command is still what sets up the store, adds entries and unlocks it.
+
+```yaml
+secrets:
+  vpn_pw:     {gopass: {name: work/vpn}}                 # the entry's password (its first line)
+  vpn_user:   {gopass: {name: work/vpn, field: user}}    # the value of a "user: ..." line
+  vpn_otp:    {gopass: {name: work/vpn, otp: true}}      # a TOTP code from the seed the entry holds
+  otp-master: {gopass: {name: autoflow/otp-key}}         # the OTP master key can live in gopass too
+otp_key: otp-master
+```
+
+- With `otp: true` the seed is found where `gopass otp` looks for it: the `field` given; else an `otpauth` field, an `otpauth://` line, a `totp` field, and last the password. It is an `otpauth://totp/` link or a bare base32 seed (SHA1, 6 digits, 30 s). autoflow computes the code and never sends the same one twice, as with the other code sources. HOTP entries are refused.
+- autoflow only reads: nothing is written to the store, committed or pushed, and gopass prints nothing (its messages would otherwise go to stdout, which is the ssh stream under `autoflow proxy`).
+- Unlocking is gopass's own: gpg-agent for a GPG store, the age agent for an age store. gopass uses the age agent only once it is turned on (`gopass config age.agent-enabled true`; it is off by default). The embedded gopass does not start the agent, only the `gopass` command does; while none runs, every read asks for the passphrase through pinentry. On a machine without a desktop, where no pinentry window can appear, unlock first in a terminal: `gopass age agent unlock`. The agent stays unlocked until `gopass age lock`, or until `age.agent-timeout` seconds without use (`gopass config age.agent-timeout 28800`; by default it never locks).
+- A passphrase prompt counts against the step's timeout: when the step times out (or on Ctrl-C) autoflow stops waiting, though the prompt window may stay open until you close it.
+- On a machine where gopass has never run, the first read writes gopass's default configuration (`~/.config/gopass/config`), as the `gopass` command would.
+- `--dry-run` reads nothing; `autoflow secrets check <name>` decrypts and shows the length only. gopass keeps the values it decrypts as Go strings, which cannot be wiped; autoflow wipes its own copy.
 
 ## Advanced flows
 
@@ -441,6 +462,7 @@ autoflow check kube-api --targets dev --json          # batch check, JSON on std
 - A `fail` match, a prompt seen more than `max` times (default 1), or a failed step that already sent a secret is **never retried**: retrying burns OTPs and risks a lockout.
 - An OTP code is never sent twice, within one run or across processes.
 - `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts.
+- [gopass](#gopass) entries are decrypted with gopass's own keys and agent: while the agent is unlocked, any process of your user can read them, so give it a timeout.
 - Secrets and TOTP seeds live on this machine, so the second factor is as strong as the machine. A [master key](#master-key) keeps the seeds encrypted in the secret store, and stored [passwords](#passwords) always are.
 
 ## License

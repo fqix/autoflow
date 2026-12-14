@@ -45,6 +45,7 @@ type Secret struct {
 	TOTP     *TOTPRef     `yaml:"totp"`
 	OTP      *OTPRef      `yaml:"otp"`
 	Pass     *PassRef     `yaml:"pass"`
+	Gopass   *GopassRef   `yaml:"gopass"`
 	Command  string       `yaml:"command"`
 	Env      string       `yaml:"env"`
 }
@@ -76,6 +77,15 @@ type PassRef struct {
 	Keychain string `yaml:"keychain"`
 }
 
+// GopassRef reads an entry of the gopass password store, through gopass's Go API: the
+// entry's password (its first line), or the value of Field. With OTP, autoflow computes a
+// TOTP code from the seed the entry holds instead (see secret.GopassSeed).
+type GopassRef struct {
+	Name  string `yaml:"name"`
+	Field string `yaml:"field"`
+	OTP   bool   `yaml:"otp"`
+}
+
 // TOTPRef makes autoflow compute the OTP itself (RFC 6238). Seed names the secret holding the base32 seed.
 type TOTPRef struct {
 	Seed      string `yaml:"seed"`
@@ -102,6 +112,9 @@ func (s Secret) Source() string {
 	if s.Pass != nil {
 		kinds = append(kinds, "pass")
 	}
+	if s.Gopass != nil {
+		kinds = append(kinds, "gopass")
+	}
 	if s.Command != "" {
 		kinds = append(kinds, "command")
 	}
@@ -112,6 +125,18 @@ func (s Secret) Source() string {
 		return ""
 	}
 	return kinds[0]
+}
+
+// ProducesCodes reports whether the secret is a one-time code rather than a stored value:
+// such a secret cannot be a TOTP seed or the master key, and is never handed out twice.
+func (s Secret) ProducesCodes() bool {
+	switch s.Source() {
+	case "cotp", "totp", "otp":
+		return true
+	case "gopass":
+		return s.Gopass.OTP
+	}
+	return false
 }
 
 // Flow is a runnable sequence of steps.

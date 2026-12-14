@@ -53,10 +53,10 @@ func Lint(c *Config) []error {
 		switch src := s.Source(); {
 		case !ok:
 			add("otp_key: refers to unknown secret %q", c.OTPKey)
-		case src == "otp" || src == "totp" || src == "cotp":
-			add("otp_key: secret %q is a %s source, which produces codes; the master key needs a keychain, command or env source", c.OTPKey, src)
+		case s.ProducesCodes():
+			add("otp_key: secret %q is a %s source that produces codes; the master key needs a keychain, gopass, command or env source", c.OTPKey, src)
 		case src == "pass":
-			add("otp_key: secret %q is a pass source, which the master key itself protects; the master key needs a keychain, command or env source", c.OTPKey)
+			add("otp_key: secret %q is a pass source, which the master key itself protects; the master key needs a keychain, gopass, command or env source", c.OTPKey)
 		}
 	}
 	const removed = "%s: autoflow keep was removed, so this section has no effect; delete it (sessions are renewed on demand by autoflow run and autoflow proxy)"
@@ -108,7 +108,7 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 	}
 	switch s.Source() {
 	case "":
-		add("%s: set exactly one source (keychain / cotp / totp / otp / pass / command / env)", where)
+		add("%s: set exactly one source (keychain / cotp / totp / otp / pass / gopass / command / env)", where)
 	case "keychain":
 		if s.Keychain.Service == "" {
 			add("%s: keychain.service must not be empty", where)
@@ -124,6 +124,18 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 			add("%s: pass.name must not be empty (see autoflow pass list)", where)
 		} else if !otpNameRe.MatchString(s.Pass.Name) {
 			add("%s: pass.name %q is invalid: start with a letter; use letters, digits, ., _ and -", where, s.Pass.Name)
+		}
+	case "gopass":
+		g := s.Gopass
+		switch {
+		case g.Name == "":
+			add("%s: gopass.name must not be empty (an entry as gopass list shows it)", where)
+		case strings.HasPrefix(g.Name, "/") || strings.HasPrefix(g.Name, "-") || strings.TrimSpace(g.Name) != g.Name ||
+			slices.ContainsFunc(strings.Split(g.Name, "/"), func(p string) bool { return p == "" || p == "." || p == ".." }):
+			add("%s: gopass.name %q is invalid: a path such as work/vpn, without leading /, empty or . / .. parts", where, g.Name)
+		}
+		if g.Field != "" && strings.TrimSpace(g.Field) != g.Field {
+			add("%s: gopass.field %q must not start or end with spaces", where, g.Field)
 		}
 	case "cotp":
 		if s.Cotp.Issuer == "" {
@@ -146,6 +158,8 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 			add("%s: totp.seed refers to unknown secret %q", where, t.Seed)
 		} else if src := seed.Source(); src == "totp" || src == "cotp" {
 			add("%s: totp.seed must point to a secret that stores the seed, not a %s source", where, src)
+		} else if src == "gopass" && seed.Gopass.OTP {
+			add("%s: totp.seed must point to a secret that stores the seed, not a gopass source with otp: true (that one computes the code itself)", where)
 		}
 		if t.Digits != 0 && (t.Digits < 6 || t.Digits > 10) {
 			add("%s: totp.digits must be between 6 and 10", where)
