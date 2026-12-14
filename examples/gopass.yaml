@@ -1,22 +1,29 @@
 # Passwords and OTP seeds kept in a gopass password store (https://github.com/gopasspw/gopass),
-# read through the gopass Go API that autoflow embeds: no `gopass` process at read time, but
-# the same configuration, stores and agents as the gopass command.
+# read through the gopass Go API that autoflow embeds, with gopass's own configuration and
+# directories. No gopass command is needed: autoflow sets the store up and writes it.
 #
-# The entry work/bastion, added once with `gopass edit work/bastion`:
+#   autoflow gopass init                                   # an age store, the passphrase twice
+#   autoflow gopass set work/bastion                       # the password
+#   autoflow gopass set work/bastion --field user --force  # user: alice
+#   pbpaste | autoflow gopass set work/bastion --field otpauth --force   # otpauth://totp/...
+#
+# The entry work/bastion then holds:
 #
 #   the-bastion-password
-#   user: alice
 #   otpauth: otpauth://totp/Bastion:alice?secret=BASE32SEED&issuer=Bastion
+#   user: alice
 #
-# Unlock the store before a run where no passphrase window can appear (a server without a
-# desktop): `gopass age agent unlock` for an age store (whose agent is off until
-# `gopass config age.agent-enabled true`), gpg-agent for a gpg one.
+# The passphrase of the age store comes from gopass_key below; without it autoflow asks on the
+# terminal before the flow starts. Keep it in a keychain item, e.g.
+#   security add-generic-password -s autoflow -a gopass-age -T "" -w
 version: 1
 
 secrets:
+  gp_age:         {keychain: {service: autoflow, account: gopass-age}}   # the age store's passphrase
   gp_bastion_pw:  {gopass: {name: work/bastion}}                # the password: the first line
   gp_bastion_otp: {gopass: {name: work/bastion, otp: true}}     # a TOTP code from the otpauth line
   # A field other than the password: {gopass: {name: work/bastion, field: user}}
+gopass_key: gp_age
 
 flows:
   gopass-bastion:

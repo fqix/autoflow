@@ -23,12 +23,20 @@ import (
 )
 
 // The tests never ask on the real terminal and never read the developer's own config (whose
-// otp_key would lead to the real master key): by default there is no terminal, and the
-// default config path points at nothing. A test that wants the prompt replaces askMasterKey
-// (see typeKey); one that wants a config passes -c.
+// otp_key would lead to the real master key) or gopass store: by default there is no
+// terminal, the default config path points at nothing, and gopass's home is an empty
+// directory. A test that wants the prompt replaces askMasterKey (see typeKey); one that
+// wants a config passes -c; one that wants a gopass store calls isolateGopass.
+var testGopassHome string // removed by TestMain
+
 func init() {
 	askMasterKey = func(string) ([]byte, error) { return nil, errNoTerminal }
 	_ = os.Setenv("AUTOFLOW_CONFIG", filepath.Join(os.TempDir(), "autoflow-tests-no-such-config"))
+	if dir, err := os.MkdirTemp("", "autoflow-tests-gopass"); err == nil {
+		testGopassHome = dir
+		_ = os.Setenv("GOPASS_HOMEDIR", dir)
+	}
+	secret.GopassScryptWorkFactor = 10 // cheap to unlock in tests
 }
 
 // typeKey makes the master key prompt answer with text (or fail with err) until the test
@@ -51,7 +59,9 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	_ = os.RemoveAll(testGopassHome)
+	os.Exit(code)
 }
 
 func writeConfig(t *testing.T, body string) string {

@@ -3,6 +3,7 @@ module github.com/fqix/autoflow
 go 1.27
 
 require (
+	filippo.io/age v1.4.0
 	github.com/creack/pty v1.1.24
 	github.com/expr-lang/expr v1.18.2
 	github.com/gopasspw/gopass v1.17.8
@@ -15,7 +16,6 @@ require (
 
 require (
 	dario.cat/mergo v1.0.0 // indirect
-	filippo.io/age v1.4.0 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
 	filippo.io/nistec v0.0.4 // indirect

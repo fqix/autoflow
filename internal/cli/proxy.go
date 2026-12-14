@@ -78,8 +78,15 @@ func cmdProxy(o *opts, name string, stdin *os.File, stdout, stderr io.Writer) in
 	// so the program is still stopped and cleaned up.
 	signal.Ignore(syscall.SIGPIPE)
 	if !o.dryRun {
-		// Like ssh's own prompts, the master key is asked for on the terminal, not on stdin
-		// (the stream). Done before the login lock is taken, so nobody waits behind a prompt.
+		// Like ssh's own prompts, the gopass passphrase and the master key are asked for on
+		// the terminal, not on stdin (the stream). Done before the login lock is taken, so
+		// nobody waits behind a prompt.
+		if usesGopass(cfg, cfg.FlowSecrets(name)) {
+			if err := o.needGopassKey(ctx, cfg, stderr); err != nil {
+				fmt.Fprintf(stderr, "❌ autoflow proxy %s: %v\n", name, err)
+				return exitUsage
+			}
+		}
 		if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.FlowSecrets(name)), false, stderr); err != nil {
 			fmt.Fprintf(stderr, "❌ autoflow proxy %s: %v\n", name, err)
 			return exitUsage
@@ -143,6 +150,7 @@ func newResolver(cfg *config.Config, o *opts) *secret.Resolver {
 	r.Ledger = &secret.OTPLedger{Path: filepath.Join(o.stateDir, "otp-ledger.json")}
 	r.OTPKey = o.otpKey
 	r.StoreFile = o.storeFile
+	r.GopassKey = o.gopassKey
 	return r
 }
 

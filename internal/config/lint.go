@@ -63,6 +63,17 @@ func Lint(c *Config) []error {
 			add("otp_key: secret %q is a pass source, which the master key itself protects; the master key needs a keychain, gopass, command or env source", c.OTPKey)
 		}
 	}
+	if c.GopassKey != "" {
+		s, ok := c.Secrets[c.GopassKey]
+		switch src := s.Source(); {
+		case !ok:
+			add("gopass_key: refers to unknown secret %q", c.GopassKey)
+		case src != "keychain" && src != "command" && src != "env":
+			// gopass would need the passphrase to open itself; a code is no passphrase; a
+			// pass source needs the master key, which otp_key may keep in gopass.
+			add("gopass_key: secret %q is a %s source; the gopass passphrase needs a keychain, command or env source", c.GopassKey, src)
+		}
+	}
 	const removed = "%s: autoflow keep was removed, so this section has no effect; delete it (sessions are renewed on demand by autoflow run and autoflow proxy)"
 	if !c.Keep.IsZero() {
 		add(removed, "keep")

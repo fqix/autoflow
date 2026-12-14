@@ -58,14 +58,16 @@ func otpConfig(path string) (*config.Config, string) {
 // cannot be asked is not fatal either: note says why, and the terminal is next. The source
 // may want the user's consent first (a macOS keychain item created with -T "", a password
 // manager), so it gets as long as the terminal prompt would wait.
-func readConfiguredKey(ctx context.Context, cfg *config.Config) (k *secret.MasterKey, src, note string, err error) {
+func readConfiguredKey(ctx context.Context, cfg *config.Config, gopassKey []byte) (k *secret.MasterKey, src, note string, err error) {
 	if cfg == nil || cfg.OTPKey == "" {
 		return nil, "", "", nil
 	}
 	src = "otp_key (secret " + cfg.OTPKey + ")"
 	lctx, cancel := context.WithTimeout(ctx, masterKeyWait)
 	defer cancel()
-	text, rerr := secret.NewResolver(cfg.Secrets).Resolve(lctx, cfg.OTPKey)
+	r := secret.NewResolver(cfg.Secrets)
+	r.GopassKey = gopassKey // otp_key may name a gopass source
+	text, rerr := r.Resolve(lctx, cfg.OTPKey)
 	defer secret.Wipe(text)
 	if v := cfg.Secrets[cfg.OTPKey].Env; v != "" {
 		// Like AUTOFLOW_OTP_KEY itself, a variable that holds the key must not be inherited
@@ -150,7 +152,13 @@ func (o *opts) needMasterKey(ctx context.Context, cfg *config.Config, keychains 
 	if id == "" && !always {
 		return nil
 	}
-	k, src, note, err := readConfiguredKey(ctx, cfg)
+	if cfg != nil && cfg.OTPKey != "" && cfg.Secrets[cfg.OTPKey].Gopass != nil {
+		// The key is kept in gopass: its passphrase comes first.
+		if err := o.needGopassKey(ctx, cfg, stderr); err != nil {
+			return err
+		}
+	}
+	k, src, note, err := readConfiguredKey(ctx, cfg, o.gopassKey)
 	if cfg == nil {
 		note = o.otpCfgNote
 	}
@@ -416,7 +424,13 @@ func otpKeyStatus(ctx context.Context, store secret.OTPStore, o *opts, stdout, s
 	}
 	if store.Key == nil && st.StoreKeyID != "" {
 		// No prompt here, but a key the config knows where to get counts as being at hand.
-		k, src, note, err := readConfiguredKey(ctx, o.otpCfg)
+		if o.otpCfg != nil && o.otpCfg.OTPKey != "" && o.otpCfg.Secrets[o.otpCfg.OTPKey].Gopass != nil {
+			// The status is shown either way; reading the key from gopass then fails with its reason.
+			if err := o.needGopassKey(ctx, o.otpCfg, stderr); err != nil {
+				fmt.Fprintln(stderr, "🟡", err)
+			}
+		}
+		k, src, note, err := readConfiguredKey(ctx, o.otpCfg, o.gopassKey)
 		switch {
 		case err != nil:
 			fmt.Fprintln(stderr, "❌", err)

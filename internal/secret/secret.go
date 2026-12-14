@@ -47,8 +47,11 @@ type Resolver struct {
 	// pass sources, or nil (see MasterKey).
 	OTPKey *MasterKey
 	// Gopass reads the entries behind gopass sources; nil means gopass itself (see gopassAPI).
-	Gopass   GopassReader
-	gopassMu sync.Mutex
+	Gopass GopassReader
+	// GopassKey is the passphrase of the age identities behind gopass sources (see
+	// GopassStore.Passphrase); nil leaves unlocking to gopass.
+	GopassKey []byte
+	gopassMu  sync.Mutex
 
 	// OTP replay protection: each OTP secret is resolved serially and never returns the previous code again.
 	// Servers such as Teleport reject a reused code when parallel batch logins share one account.

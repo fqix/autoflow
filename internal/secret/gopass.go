@@ -28,18 +28,22 @@ type GopassReader interface {
 
 // gopassAPI reads through gopass's Go API, the way the gopass command does: it uses the
 // user's gopass configuration and stores, and decrypts with gpg (and gpg-agent) or with the
-// age backend (and its agent, when age.agent-enabled is on; only the gopass command starts
-// it: without a running agent every read asks for the passphrase through pinentry). It only
-// reads: nothing is written to the store and nothing is committed or pushed, so the store is
-// never closed. gopass keeps its values as strings, which cannot be wiped.
+// age backend. The age identities are unlocked with pass when it is set (gopass_key, or the
+// passphrase asked for before the flow); else by gopass's age agent, when age.agent-enabled
+// is on and the gopass command started it, or through pinentry on every read. It only reads:
+// nothing is written to the store and nothing is committed or pushed, so the store is never
+// closed. gopass keeps its values as strings, which cannot be wiped.
 type gopassAPI struct {
 	// sem lets one read run at a time (gopass does not document its API as safe for
 	// concurrent use). It is a slot rather than a mutex so that a caller can stop waiting.
-	sem chan struct{}
-	g   *api.Gopass
+	sem  chan struct{}
+	g    *api.Gopass
+	pass []byte
 }
 
-func newGopassAPI() *gopassAPI { return &gopassAPI{sem: make(chan struct{}, 1)} }
+func newGopassAPI(pass []byte) *gopassAPI {
+	return &gopassAPI{sem: make(chan struct{}, 1), pass: pass}
+}
 
 // quiet keeps gopass from printing (its messages go to stdout, which under `autoflow proxy`
 // is the ssh stream) and from asking anything on the terminal, making a commit or using the
@@ -86,9 +90,13 @@ func untilDone[T any](ctx context.Context, sem chan struct{}, fn func() (T, erro
 
 func (r *gopassAPI) get(ctx context.Context, name string) (GopassEntry, error) {
 	if r.g == nil {
+		if len(r.pass) > 0 {
+			// The age backend takes it when the store is opened.
+			ctx = ctxutil.WithAgePassphrase(ctx, string(r.pass))
+		}
 		g, err := api.New(ctx)
 		if errors.Is(err, api.ErrNotInitialized) {
-			return nil, errors.New("there is no gopass password store yet: set one up with `gopass setup`")
+			return nil, errors.New("there is no gopass password store yet: set one up with `autoflow gopass init`")
 		}
 		if err != nil {
 			return nil, fmt.Errorf("open the gopass store: %w", err)
@@ -101,7 +109,7 @@ func (r *gopassAPI) get(ctx context.Context, name string) (GopassEntry, error) {
 	}
 	sec, err := r.g.Get(ctx, name, "latest")
 	if err != nil {
-		return nil, fmt.Errorf("decrypt gopass entry %q: %w (unlock the store first: for an age store turn its agent on with `gopass config age.agent-enabled true` and run `gopass age agent unlock`; for a gpg store, gpg-agent)", name, err)
+		return nil, fmt.Errorf("decrypt gopass entry %q: %w (for an age store, name the secret that holds its passphrase as gopass_key, run in a terminal to be asked for it, or unlock gopass's age agent; for a gpg store, gpg-agent)", name, err)
 	}
 	return gopassSecret{sec}, nil
 }
@@ -118,7 +126,7 @@ func (r *Resolver) gopassReader() GopassReader {
 	r.gopassMu.Lock()
 	defer r.gopassMu.Unlock()
 	if r.Gopass == nil {
-		r.Gopass = newGopassAPI()
+		r.Gopass = newGopassAPI(r.GopassKey)
 	}
 	return r.Gopass
 }

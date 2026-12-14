@@ -29,6 +29,10 @@ type Config struct {
 	// OTPKey names the secret that provides the OTP master key (see secret.MasterKey), for
 	// when it is not in the environment. Nothing is read unless this is set.
 	OTPKey string `yaml:"otp_key"`
+	// GopassKey names the secret that provides the passphrase of the gopass store's age
+	// identities, for gopass sources and autoflow gopass. Without it the passphrase is asked
+	// for on the terminal when gopass would otherwise ask through pinentry.
+	GopassKey string `yaml:"gopass_key"`
 	// Keep and Notify configured `autoflow keep`, which was removed. They are still read so
 	// that lint can say so instead of the YAML decoder reporting an unknown field.
 	Keep   yaml.Node `yaml:"keep"`
@@ -616,6 +620,13 @@ func (c *Config) merge(o *Config, file string) error {
 		}
 		c.OTPKey = o.OTPKey
 		c.origin["otp_key/"] = file
+	}
+	if o.GopassKey != "" {
+		if prev, ok := c.origin["gopass_key/"]; ok {
+			return fmt.Errorf("gopass_key is defined in both %s and %s", prev, file)
+		}
+		c.GopassKey = o.GopassKey
+		c.origin["gopass_key/"] = file
 	}
 	if !o.Keep.IsZero() {
 		c.Keep = o.Keep
