@@ -156,13 +156,15 @@ flows:
 func TestOTPKeyOption(t *testing.T) {
 	const flows = "flows: {a: {steps: [{run: x}]}}\n"
 	for name, c := range map[string]struct{ doc, want string }{
-		"keychain": {"secrets: {m: {keychain: {service: autoflow, account: K}}}\notp_key: m\n", ""},
-		"command":  {"secrets: {m: {command: 'pass show k'}}\notp_key: m\n", ""},
-		"env":      {"secrets: {m: {env: K}}\notp_key: m\n", ""},
-		"unset":    {"secrets: {m: {env: K}}\n", ""},
-		"unknown":  {"otp_key: nope\n", `otp_key: refers to unknown secret "nope"`},
-		"otp":      {"secrets: {m: {otp: {name: x}}}\notp_key: m\n", "is a otp source"},
-		"totp":     {"secrets: {s: {env: S}, m: {totp: {seed: s}}}\notp_key: m\n", "is a totp source"},
+		"keychain":   {"secrets: {m: {keychain: {service: autoflow, account: K}}}\notp_key: m\n", ""},
+		"command":    {"secrets: {m: {command: 'pass show k'}}\notp_key: m\n", ""},
+		"env":        {"secrets: {m: {env: K}}\notp_key: m\n", ""},
+		"gopass":     {"secrets: {m: {gopass: {name: autoflow/otp-key}}}\notp_key: m\n", ""},
+		"gopass otp": {"secrets: {m: {gopass: {name: autoflow/vpn, otp: true}}}\notp_key: m\n", "is a gopass source that produces codes"},
+		"unset":      {"secrets: {m: {env: K}}\n", ""},
+		"unknown":    {"otp_key: nope\n", `otp_key: refers to unknown secret "nope"`},
+		"otp":        {"secrets: {m: {otp: {name: x}}}\notp_key: m\n", "is a otp source"},
+		"totp":       {"secrets: {s: {env: S}, m: {totp: {seed: s}}}\notp_key: m\n", "is a totp source"},
 	} {
 		cfg, err := Parse([]byte(c.doc+flows), "t.yaml")
 		if err != nil {
@@ -290,6 +292,14 @@ func TestLintFindsProblems(t *testing.T) {
 		"pass computed name":         {"flows: {a: {steps: [{run: 'echo {{index .pass .params.x}}'}]}}", "index .pass needs the entry name"},
 		"pass unknown field":         {"flows: {a: {steps: [{run: 'echo {{.pass.x.password}}'}]}}", "a password entry has the fields user and url"},
 		"two sources":                {"secrets: {a: {env: X, command: y}}", "set exactly one source"},
+		"gopass no name":             {"secrets: {a: {gopass: {field: user}}}", "gopass.name must not be empty"},
+		"gopass absolute":            {"secrets: {a: {gopass: {name: /work/vpn}}}", "gopass.name \"/work/vpn\" is invalid"},
+		"gopass dot dot":             {"secrets: {a: {gopass: {name: work/../vpn}}}", "gopass.name"},
+		"gopass empty part":          {"secrets: {a: {gopass: {name: work//vpn}}}", "gopass.name"},
+		"gopass dash":                {"secrets: {a: {gopass: {name: -vpn}}}", "gopass.name"},
+		"gopass field spaces":        {"secrets: {a: {gopass: {name: vpn, field: ' user'}}}", "gopass.field"},
+		"gopass and env":             {"secrets: {a: {gopass: {name: vpn}, env: X}}", "set exactly one source"},
+		"totp seed gopass otp":       {"secrets: {s: {gopass: {name: vpn, otp: true}}, a: {totp: {seed: s}}}", "not a gopass source with otp: true"},
 		"totp self":                  {"secrets: {a: {totp: {seed: a}}}", "must not refer to itself"},
 		"totp bad seed":              {"secrets: {s: {cotp: {issuer: x}}, a: {totp: {seed: s}}}", "must point to a secret that stores the seed"},
 		"bad algorithm":              {"secrets: {s: {env: S}, a: {totp: {seed: s, algorithm: md5}}}", "algorithm"},

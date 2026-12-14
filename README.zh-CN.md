@@ -89,6 +89,7 @@ secrets:                      # 每个 secret 只能有一种来源
   tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
   tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号
   tpw:  {pass: {name: teleport}}                         # 由 autoflow pass 管理的密码（见「密码」）
+  gp:   {gopass: {name: work/vpn, field: user}}          # gopass 库里的条目：密码、某个字段，或加 otp: true 取验证码（见「gopass」）
 
 otp_key: tok                  # 可选：提供 OTP 主密钥的 secret（见「主密钥」）；不写就什么都不读
 
@@ -214,7 +215,7 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 - `rotate` 用 `AUTOFLOW_OTP_KEY_NEW`（或 `_NEW_FILE`）里的新密钥重新加密，中断后可以重新执行。没有恢复成明文的办法，也无法找回：密钥一丢，所有账号都要重新绑定。
 - 从未迁移过的密钥库不需要密钥，照常工作。
 
-不想每次输入密钥，可以用顶层的 `otp_key` 指定一个保存它的 secret（`keychain`、`command`、`env` 来源都可以）。不写就什么都不读；`otp` 系列命令会为这一个设置读取配置（`-c`）：
+不想每次输入密钥，可以用顶层的 `otp_key` 指定一个保存它的 secret（`keychain`、`gopass`、`command`、`env` 来源都可以）。不写就什么都不读；`otp` 系列命令会为这一个设置读取配置（`-c`）：
 
 ```yaml
 secrets:
@@ -279,6 +280,26 @@ flows:
 - 用户名和网址以明文放在条目旁边，读取不需要主密钥，所以 `--dry-run` 能显示它们。主密钥只保护密码。
 - 密文导出里是密钥库中原样的值：只有同一把主密钥能解开，而且只能用原来的名字。`--plain` 会解密，这个文件要当作密码本身来保管。导入时一律按目标密钥库自己的主密钥重新保存。
 - `autoflow otp key rotate` 会把密码和账号一起重新加密，`otp key status` 会统计密码数量。
+
+## gopass
+
+`gopass` 来源读取 [gopass](https://github.com/gopasspw/gopass) 密码库里的条目。autoflow 内嵌了 gopass 的 Go API：用的是和 `gopass` 命令相同的配置、库和 agent，但不运行这个命令。建库、添加条目和解锁仍然用 `gopass` 命令。
+
+```yaml
+secrets:
+  vpn_pw:     {gopass: {name: work/vpn}}                 # 条目的密码（第一行）
+  vpn_user:   {gopass: {name: work/vpn, field: user}}    # 「user: ...」这一行的值
+  vpn_otp:    {gopass: {name: work/vpn, otp: true}}      # 用条目里的种子算出的 TOTP 验证码
+  otp-master: {gopass: {name: autoflow/otp-key}}         # OTP 主密钥也可以放在 gopass 里
+otp_key: otp-master
+```
+
+- 加了 `otp: true` 时，种子的查找顺序和 `gopass otp` 相同：先看指定的 `field`；没指定就依次找 `otpauth` 字段、正文里的 `otpauth://` 行、`totp` 字段，最后用密码本身。种子可以是 `otpauth://totp/` 链接，也可以是纯 base32 种子（SHA1、6 位、30 秒）。验证码由 autoflow 计算，和其他验证码来源一样，同一个码不会发送两次。HOTP 条目会被拒绝。
+- autoflow 只读：不写入库，不提交也不推送；gopass 不会打印任何东西（否则它的消息会写到 stdout，而在 `autoflow proxy` 下 stdout 是 ssh 数据流）。
+- 解锁沿用 gopass 自己的方式：GPG 库用 gpg-agent，age 库用 age agent。age agent 要先开启才会被使用（`gopass config age.agent-enabled true`，默认是关闭的）。内嵌的 gopass 不会启动 agent，只有 `gopass` 命令会；agent 没在运行时，每次读取都会通过 pinentry 要口令。没有桌面、弹不出 pinentry 窗口的机器上，先在终端里解锁：`gopass age agent unlock`。agent 解锁后一直保持，直到 `gopass age lock`，或空闲超过 `age.agent-timeout` 秒（`gopass config age.agent-timeout 28800`；默认永不自动上锁）。
+- 等待输入口令的时间算在该步骤的超时里：步骤超时（或按 Ctrl-C）时 autoflow 不再等待，但口令窗口可能一直开着，直到你关掉它。
+- 在从没运行过 gopass 的机器上，第一次读取会写出 gopass 的默认配置（`~/.config/gopass/config`），和 `gopass` 命令的行为一样。
+- `--dry-run` 什么都不读；`autoflow secrets check <名字>` 会解密，但只显示长度。gopass 把解密出来的值保存为 Go 字符串，无法清零；autoflow 会清零自己的那份副本。
 
 ## 编排进阶
 
@@ -441,6 +462,7 @@ autoflow check kube-api --targets dev --json          # 批量 check，结果 JS
 - 命中 `fail`、同一提示超过 `max`（默认 1）次、或已经发送过秘密的步骤失败，都**不重试**：重试只会多消耗 OTP，增加锁号风险。
 - 同一个验证码不会发送两次，单次运行内和跨进程都是如此。
 - `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板。
+- [gopass](#gopass) 的条目用 gopass 自己的密钥和 agent 解密：agent 处于解锁状态时，你这个用户的任何进程都能读取，所以要给它设超时。
 - 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密，保存的[密码](#密码)则始终加密。
 
 ## License

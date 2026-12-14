@@ -1,0 +1,34 @@
+# Passwords and OTP seeds kept in a gopass password store (https://github.com/gopasspw/gopass),
+# read through the gopass Go API that autoflow embeds: no `gopass` process at read time, but
+# the same configuration, stores and agents as the gopass command.
+#
+# The entry work/bastion, added once with `gopass edit work/bastion`:
+#
+#   the-bastion-password
+#   user: alice
+#   otpauth: otpauth://totp/Bastion:alice?secret=BASE32SEED&issuer=Bastion
+#
+# Unlock the store before a run where no passphrase window can appear (a server without a
+# desktop): `gopass age agent unlock` for an age store (whose agent is off until
+# `gopass config age.agent-enabled true`), gpg-agent for a gpg one.
+version: 1
+
+secrets:
+  gp_bastion_pw:  {gopass: {name: work/bastion}}                # the password: the first line
+  gp_bastion_otp: {gopass: {name: work/bastion, otp: true}}     # a TOTP code from the otpauth line
+  # A field other than the password: {gopass: {name: work/bastion, field: user}}
+
+flows:
+  gopass-bastion:
+    desc: log in to the MFA bastion with the password and OTP seed kept in gopass (ssh ControlMaster)
+    # The password is only sent to the bastion itself, never through a ProxyJump / ProxyCommand.
+    guards: [{ssh_direct: bastion}]
+    check: {run: [ssh, -O, check, -o, "ControlPath=~/.ssh/cm-%r@%h:%p", bastion]}   # a running master connection means logged in
+    steps:
+      - interact:
+          run: [ssh, -fN, -o, ControlMaster=auto, -o, "ControlPath=~/.ssh/cm-%r@%h:%p", -o, ControlPersist=8h, bastion]
+          answers:
+            - {expect: '(?i)password:\s*$', send: gp_bastion_pw}
+            - {expect: '(?i)(verification code|otp).*:\s*$', send: gp_bastion_otp}
+          fail: ['(?i)permission denied|authentication failed']
+        timeout: 2m
