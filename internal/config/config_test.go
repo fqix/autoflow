@@ -188,6 +188,38 @@ func TestOTPKeyOption(t *testing.T) {
 	}
 }
 
+func TestGopassKeyOption(t *testing.T) {
+	const flows = "flows: {a: {steps: [{run: x}]}}\n"
+	for name, c := range map[string]struct{ doc, want string }{
+		"keychain": {"secrets: {p: {keychain: {service: gopass-age}}}\ngopass_key: p\n", ""},
+		"command":  {"secrets: {p: {command: 'op read x'}}\ngopass_key: p\n", ""},
+		"env":      {"secrets: {p: {env: P}}\ngopass_key: p\n", ""},
+		"unknown":  {"gopass_key: nope\n", `gopass_key: refers to unknown secret "nope"`},
+		"gopass":   {"secrets: {p: {gopass: {name: x}}}\ngopass_key: p\n", "is a gopass source; the gopass passphrase needs a keychain, command or env source"},
+		"pass":     {"secrets: {p: {pass: {name: x}}}\ngopass_key: p\n", "is a pass source"},
+		"otp":      {"secrets: {p: {otp: {name: x}}}\ngopass_key: p\n", "is a otp source"},
+	} {
+		cfg, err := Parse([]byte(c.doc+flows), "t.yaml")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		errs := Lint(cfg)
+		if c.want == "" && len(errs) != 0 || c.want != "" && (len(errs) != 1 || !strings.Contains(errs[0].Error(), c.want)) {
+			t.Errorf("%s: lint = %v, want %q", name, errs, c.want)
+		}
+	}
+	dir := t.TempDir()
+	for file, doc := range map[string]string{"a.yaml": "secrets: {p: {env: P}}\ngopass_key: p\n" + flows, "b.yaml": "gopass_key: p\n"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "gopass_key is defined in both") {
+		t.Fatalf("gopass_key in two files: %v", err)
+	}
+}
+
 // keep and notify configured the removed `autoflow keep`. A config that still has them loads
 // (from one file or several) and lint names the section instead of an unknown-field error.
 func TestRemovedKeepSections(t *testing.T) {

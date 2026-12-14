@@ -123,6 +123,7 @@ func newRootCmd(a *app) *cobra.Command {
 		newBrowserCmd(a),
 		newOTPCmd(a),
 		newPassCmd(a),
+		newGopassCmd(a),
 		newVersionCmd(a),
 	)
 	for _, name := range []string{"keep", "status", "service", "launchd"} {

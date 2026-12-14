@@ -45,7 +45,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 - The secret store starts only when the container gets a keyring password, in `AUTOFLOW_KEYRING_PASSWORD` or in the file `AUTOFLOW_KEYRING_PASSWORD_FILE` names: `keychain` / `otp` sources and `autoflow otp` then work as on a Linux desktop. The password unlocks the keyring, or creates it the first time; a wrong one exits with 2. Without the volume the keyring is gone with the container.
 - That password is all that protects the volume: whoever can start the container with it can read what is stored. A [master key](#master-key) still encrypts OTP accounts on top of it.
 - Without a keyring password there is no secret store: use `env` or `command` sources, and a `totp` source for codes. OTP accounts and passwords can also live in a [store file](#store-file) on a volume, which needs the master key but no keyring: `-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`.
-- No gopass command, so a `gopass` source needs a store, its gopass configuration and an unlocked agent from outside the container.
+- A `gopass` source needs the store and gopass's configuration on a volume, which `/store` is there for (`-e GOPASS_HOMEDIR=/store/gopass -v autoflow-store:/store`), and its passphrase through `gopass_key`, for example an `env` source; `autoflow gopass init` sets one up there.
 - No Chromium and no QR decoder, so no browser steps and no `--qr`. A flow with `handoff` needs `docker run -it`.
 - Mounted files have to be readable by uid 10001.
 
@@ -59,7 +59,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 | `otp add --qr clipboard` | built in | `wl-paste` (Wayland) or `xclip` (X11), plus `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`, `gnome-screenshot`, `spectacle` or ImageMagick `import`, plus `zbarimg` |
 | `browser` steps (web logins) | `autoflow browser install` (Playwright driver + Chromium) | same, plus `--with-deps` for Chromium's system libraries |
-| `gopass` secrets | built in; the `gopass` command (`brew install gopass`) sets up the store and runs its agent, pinentry-mac asks for the passphrase | built in; the `gopass` command from gopass's own apt repository or release (Debian's `gopass` package is another program) |
+| `gopass` secrets, `autoflow gopass` | built in, no `gopass` command needed | built in, no `gopass` command needed |
 
 On a headless Linux server, start a Secret Service yourself (for example `gnome-keyring-daemon --unlock` inside `dbus-run-session`).
 
@@ -157,6 +157,7 @@ String-form commands (`run`, `interact.run`, `check.run`, the same in `on_fail`,
 | `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
 | `autoflow otp ...` | manage TOTP accounts and their master key, see below |
 | `autoflow pass ...` | manage passwords; export / import passwords and TOTP accounts, see below |
+| `autoflow gopass ...` | set up a gopass age store, write entries, copy autoflow's entries into it, see [gopass](#gopass) |
 | `autoflow completion bash \| zsh \| fish \| powershell` | print a shell completion script |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
@@ -287,14 +288,16 @@ flows:
 
 ## gopass
 
-A `gopass` source reads an entry of your [gopass](https://github.com/gopasspw/gopass) password store. autoflow embeds gopass's Go API: it uses the same configuration, stores and agents as the `gopass` command, without running it. The `gopass` command is still what sets up the store, adds entries and unlocks it:
+A `gopass` source reads an entry of a [gopass](https://github.com/gopasspw/gopass) password store. autoflow embeds gopass's Go API and uses gopass's own configuration and directories, so it needs no `gopass` command: `autoflow gopass` sets up an age store and writes entries, and the `gopass` command, where there is one, sees the same store.
 
 ```bash
-gopass setup --crypto age                  # a new store, encrypted with age (gpg is gopass's default)
-gopass config age.agent-enabled true       # keep the unlocked identity in gopass's age agent
-gopass config age.agent-timeout 28800      # and lock it again after 8 hours without use
-gopass edit work/vpn                       # first line the password, then e.g. "user: alice" and "otpauth: otpauth://totp/..."
-gopass age agent unlock                    # before autoflow runs where no passphrase window can appear
+autoflow gopass init                                 # an age store; the passphrase is asked for twice
+autoflow gopass set work/vpn                         # the password (the entry's first line), asked for twice
+autoflow gopass set work/vpn --field user --force    # a "user: ..." line; the value is typed or piped, never an argument
+pbpaste | autoflow gopass set work/vpn --field otpauth --force   # the otpauth:// link that otp: true reads
+autoflow gopass import --all --prefix autoflow/      # copy every autoflow pass / otp entry (--dry-run first)
+autoflow gopass import --secret vpn_pw=work/vpn      # copy a keychain, command or env secret of the config
+autoflow gopass ls                                   # the entry names
 ```
 
 ```yaml
@@ -303,15 +306,19 @@ secrets:
   vpn_user:   {gopass: {name: work/vpn, field: user}}    # the value of a "user: ..." line
   vpn_otp:    {gopass: {name: work/vpn, otp: true}}      # a TOTP code from the seed the entry holds
   otp-master: {gopass: {name: autoflow/otp-key}}         # the OTP master key can live in gopass too
+  gopass-age: {keychain: {service: autoflow, account: gopass-age}}   # the passphrase of the age store
+gopass_key: gopass-age
 otp_key: otp-master
 ```
 
+- `autoflow gopass init` sets up gopass's root store where gopass's configuration says it is (`~/.local/share/gopass/stores/root` by default): a new age identity, encrypted with the passphrase, in `~/.config/gopass/age/identities` (an existing one is reused when the passphrase opens it), and the store's `.age-recipients`. The store is a plain directory without git; an existing store is left alone.
+- The passphrase of an age store comes from the secret the top-level `gopass_key` names (a `keychain`, `command` or `env` source), else it is asked for on the terminal (hidden, 1 minute), before a flow starts, and checked right away: a wrong one stops with exit code 2 before anything is sent. autoflow hands it to gopass, so neither gopass's age agent nor pinentry is involved. Without `gopass_key` and without a terminal (under `autoflow proxy` from an IDE, in CI), unlocking is left to gopass: its age agent if `age.agent-enabled` is on and the `gopass` command started it, else pinentry, which fails where no window can appear.
+- A gpg store, or an age store whose agent is turned on, is unlocked by gopass as before (gpg-agent, the age agent); `gopass_key` is then not needed.
 - With `otp: true` the seed is found where `gopass otp` looks for it: the `field` given; else an `otpauth` field, an `otpauth://` line, a `totp` field, and last the password. It is an `otpauth://totp/` link or a bare base32 seed (SHA1, 6 digits, 30 s). autoflow computes the code and never sends the same one twice, as with the other code sources. HOTP entries are refused.
-- autoflow only reads: nothing is written to the store, committed or pushed, and gopass prints nothing (its messages would otherwise go to stdout, which is the ssh stream under `autoflow proxy`).
-- Unlocking is gopass's own: gpg-agent for a GPG store, the age agent for an age store. gopass uses the age agent only once it is turned on (`gopass config age.agent-enabled true`; it is off by default). The embedded gopass does not start the agent, only the `gopass` command does; while none runs, every read asks for the passphrase through pinentry. On a machine without a desktop, where no pinentry window can appear, unlock first in a terminal: `gopass age agent unlock`. The agent stays unlocked until `gopass age lock`, or until `age.agent-timeout` seconds without use (`gopass config age.agent-timeout 28800`; by default it never locks).
-- A passphrase prompt counts against the step's timeout: when the step times out (or on Ctrl-C) autoflow stops waiting, though the prompt window may stay open until you close it.
+- Flows only read: nothing is committed or pushed, and gopass prints nothing (its messages would otherwise go to stdout, which is the ssh stream under `autoflow proxy`). `autoflow gopass set` and `import` change an existing entry only with `--force`, and keep its other lines; in a store kept in git they leave their changes uncommitted.
+- A passphrase that gopass asks for itself (pinentry) counts against the step's timeout: when the step times out (or on Ctrl-C) autoflow stops waiting, though the prompt window may stay open until you close it.
 - On a machine where gopass has never run, the first read writes gopass's default configuration (`~/.config/gopass/config`), as the `gopass` command would.
-- `--dry-run` reads nothing; `autoflow secrets check <name>` decrypts and shows the length only. gopass keeps the values it decrypts as Go strings, which cannot be wiped; autoflow wipes its own copy.
+- `--dry-run` reads nothing; `autoflow secrets check <name>` decrypts and shows the length only. gopass keeps the passphrase and the values it decrypts as Go strings, which cannot be wiped; autoflow wipes its own copies.
 
 ## Advanced flows
 
@@ -490,7 +497,7 @@ autoflow check kube-api --targets dev --json          # batch check, JSON on std
 - A `fail` match, a prompt seen more than `max` times (default 1), or a failed step that already sent a secret is **never retried**: retrying burns OTPs and risks a lockout.
 - An OTP code is never sent twice, within one run or across processes.
 - `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts.
-- [gopass](#gopass) entries are decrypted with gopass's own keys and agent: while the agent is unlocked, any process of your user can read them, so give it a timeout.
+- [gopass](#gopass) entries are only as safe as the passphrase of the age identities: keep it where `gopass_key` asks you (a keychain item created with `-T ""`) rather than in a variable. If gopass's age agent unlocks the store instead, any process of your user can read it while the agent is unlocked, so give it a timeout.
 - Secrets and TOTP seeds live on this machine, so the second factor is as strong as the machine. A [master key](#master-key) keeps the seeds encrypted in the secret store, and stored [passwords](#passwords) always are.
 
 ## License

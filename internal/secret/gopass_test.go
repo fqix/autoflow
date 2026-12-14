@@ -171,7 +171,7 @@ func TestGopassAPIPlainStore(t *testing.T) {
 		}
 	}
 	stdout := captureStdout(t, func() {
-		g := newGopassAPI()
+		g := newGopassAPI(nil)
 		e, err := g.Get(context.Background(), "work/vpn")
 		if err != nil {
 			t.Fatal(err)
@@ -195,8 +195,8 @@ func TestGopassAPIPlainStore(t *testing.T) {
 
 func TestGopassAPINoStore(t *testing.T) {
 	isolateGopass(t)
-	_, err := newGopassAPI().Get(context.Background(), "x")
-	if err == nil || !strings.Contains(err.Error(), "gopass setup") {
+	_, err := newGopassAPI(nil).Get(context.Background(), "x")
+	if err == nil || !strings.Contains(err.Error(), "autoflow gopass init") {
 		t.Fatalf("without a store: %v", err)
 	}
 }

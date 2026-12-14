@@ -2,8 +2,8 @@
 # Real OpenSSH: a bastion that asks for a password and a TOTP code (reused codes rejected)
 # in front of a key-only target, reached with `ProxyCommand autoflow proxy`. Runs as root
 # in a throwaway container (see run.sh): it creates users alice and bob and starts two sshd.
-# bob's password and TOTP seed live in a gopass age store (when the gopass command is there),
-# and he has his own login rate limit at the bastion.
+# bob's password and TOTP seed live in a gopass age store that autoflow sets up, and he has
+# his own login rate limit at the bastion.
 set -u
 ok=0; bad=0
 check() {
@@ -145,16 +145,19 @@ check "wrong OTP fails with a reason and no retry" sh -c "
 	[ \$rc != 0 ] && grep -q '❌ autoflow proxy jump' $W/errw && [ \$(grep -c 'answered secret bastion_otp' $W/errw) = 1 ] || { cat $W/errw; false; }"
 check "the ledger holds hashes only" sh -c "! grep -q $SEED $W/state/otp-ledger.json && ls -l $W/state/otp-ledger.json | grep -q '^-rw-------'"
 
-# --- bob: the password and the TOTP seed in a gopass age store, read through the embedded
-# gopass API while the age agent (run by the gopass command) holds the unlocked identity.
-if command -v gopass >/dev/null; then
-	export GOPASS_HOMEDIR=$W/gopass # gopass config, store and agent socket all live here
-	AGE_PW=e2e-age-pass
-	cat > "$W/af-gopass.yaml" <<C
+# --- bob: the password and the TOTP seed in a gopass age store that autoflow sets up and
+# writes, read through the embedded gopass API with the passphrase from gopass_key: neither
+# the gopass command nor its age agent is involved.
+export GOPASS_HOMEDIR=$W/gopass # gopass's config, identities and store all live here
+export GP_AGE=e2e-age-pass
+gpcfg() { # $1: file, $2: extra top-level lines
+	cat > "$1" <<C
 version: 1
 secrets:
   gp_pw:  {gopass: {name: bastion/bob}}
   gp_otp: {gopass: {name: bastion/bob, otp: true}}
+  gp_key: {env: GP_AGE}
+$2
 flows:
   jumpgp:
     desc: reach a host behind the bastion as bob, with his credentials in gopass
@@ -172,34 +175,30 @@ flows:
           echo: false
           proxy: true
 C
-	check "gopass: an age store holding bob's password and otpauth link" sh -c "
-		GOPASS_AGE_PASSWORD=$AGE_PW gopass setup --crypto age --storage fs --name e2e --email e2e@example.com </dev/null >$W/gp-setup.log 2>&1 &&
-		gopass config age.agent-enabled true >/dev/null &&
-		printf 'bob-pw\notpauth: otpauth://totp/Bastion:bob?secret=$SEED_BOB&issuer=Bastion\n' | GOPASS_AGE_PASSWORD=$AGE_PW gopass insert -f bastion/bob >/dev/null 2>&1 &&
-		f=\$(find $W/gopass -name bob.age) && grep -q age-encryption.org \$f && ! grep -q -e bob-pw -e $SEED_BOB \$f || { tail $W/gp-setup.log; false; }"
-	# gopass insert started the agent itself: stop it, to see what happens without one.
-	gopass age agent stop >/dev/null 2>&1; sleep 1
-	check "gopass: no agent, nothing is sent, the error says how to unlock" sh -c "
-		$S target-gp true 2>$W/gperr; rc=\$?
-		[ \$rc != 0 ] && grep -q 'gopass age agent unlock' $W/gperr && ! grep -q 'answered secret' $W/gperr || { cat $W/gperr; false; }"
-	gopass age agent start >"$W/gp-agent.log" 2>&1 &
-	GP_AGENT=$!
-	for _ in $(seq 1 50); do [ -S "$GOPASS_HOMEDIR/.run/gopass-age-agent.sock" ] && break; sleep 0.1; done
-	check "gopass: the agent starts and unlocks" sh -c "GOPASS_AGE_PASSWORD=$AGE_PW gopass age agent unlock >$W/gp-unlock.log 2>&1 || { cat $W/gp-unlock.log; false; }"
-	check "gopass: ssh through the bastion with both from gopass; -v on stderr only" sh -c "
-		$S -o ProxyCommand='autoflow proxy jumpgp -v -c $W/af-gopass.yaml --state-dir $W/state -p target=%h:%p' target-gp 'echo gp-ok' 2>$W/gpverr | grep -q '^gp-ok\$' &&
-		grep -q 'answered secret gp_otp' $W/gpverr && ! grep -q -e bob-pw -e $SEED_BOB $W/gpverr || { cat $W/gpverr; false; }"
-	check "gopass: 2 parallel connections, a fresh code for each" sh -c "
-		for i in 1 2; do ($S target-gp 'echo gpar-ok' > $W/gpar\$i 2>&1 &); done
-		sleep 1; while pgrep -f '^autoflow proxy jumpgp' >/dev/null; do sleep 1; done; sleep 1
-		[ \"\$(cat $W/gpar1 $W/gpar2 | grep -c gpar-ok)\" = 2 ] || { cat $W/gpar1 $W/gpar2; false; }"
-	gopass age lock >/dev/null 2>&1
-	check "gopass: a locked agent stops the login again" sh -c "! $S target-gp true 2>/dev/null"
-	gopass age agent stop >/dev/null 2>&1; kill "$GP_AGENT" 2>/dev/null
-	unset GOPASS_HOMEDIR
-else
-	echo "  ⏩ gopass: the gopass command is not installed"
-fi
+}
+gpcfg "$W/af-gopass.yaml" "gopass_key: gp_key"
+gpcfg "$W/af-gopass-nokey.yaml" ""
+check "gopass: autoflow sets up an age store and writes bob's password and otpauth link" sh -c "
+	autoflow gopass init -c $W/af-gopass.yaml >$W/gp-setup.log 2>&1 &&
+	printf 'bob-pw\n' | autoflow gopass set bastion/bob -c $W/af-gopass.yaml >>$W/gp-setup.log 2>&1 &&
+	printf 'otpauth://totp/Bastion:bob?secret=$SEED_BOB&issuer=Bastion\n' | autoflow gopass set bastion/bob --field otpauth --force -c $W/af-gopass.yaml >>$W/gp-setup.log 2>&1 &&
+	[ \"\$(autoflow gopass ls)\" = bastion/bob ] &&
+	f=\$(find $W/gopass -name bob.age) && grep -q age-encryption.org \$f && ! grep -q -e bob-pw -e $SEED_BOB \$f &&
+	! grep -rq -e $GP_AGE -e AGE-SECRET-KEY $W/gopass || { cat $W/gp-setup.log; false; }"
+check "gopass: no passphrase and no terminal, nothing is sent, the error names gopass_key" sh -c "
+	ssh -F $W/ssh_config -o ProxyCommand='autoflow proxy jumpgp -c $W/af-gopass-nokey.yaml --state-dir $W/state -p target=%h:%p' target-gp true </dev/null 2>$W/gperr; rc=\$?
+	[ \$rc != 0 ] && grep -q 'gopass_key' $W/gperr && ! grep -q 'answered secret' $W/gperr || { cat $W/gperr; false; }"
+check "gopass: a wrong passphrase stops before the login" sh -c "
+	GP_AGE=wrong $S target-gp true 2>$W/gpwrong; rc=\$?
+	[ \$rc != 0 ] && grep -q 'the passphrase does not open' $W/gpwrong && ! grep -q 'answered secret' $W/gpwrong || { cat $W/gpwrong; false; }"
+check "gopass: ssh through the bastion with both from gopass; -v on stderr only" sh -c "
+	$S -o ProxyCommand='autoflow proxy jumpgp -v -c $W/af-gopass.yaml --state-dir $W/state -p target=%h:%p' target-gp 'echo gp-ok' 2>$W/gpverr | grep -q '^gp-ok\$' &&
+	grep -q 'answered secret gp_otp' $W/gpverr && ! grep -q -e bob-pw -e $SEED_BOB -e $GP_AGE $W/gpverr || { cat $W/gpverr; false; }"
+check "gopass: 2 parallel connections, a fresh code for each" sh -c "
+	for i in 1 2; do ($S target-gp 'echo gpar-ok' > $W/gpar\$i 2>&1 &); done
+	sleep 1; while pgrep -f '^autoflow proxy jumpgp' >/dev/null; do sleep 1; done; sleep 1
+	[ \"\$(cat $W/gpar1 $W/gpar2 | grep -c gpar-ok)\" = 2 ] || { cat $W/gpar1 $W/gpar2; false; }"
+unset GOPASS_HOMEDIR GP_AGE
 
 ssh -F "$W/ssh_config" -O exit bastion-cm 2>/dev/null
 kill "$(cat "$W/bastion.pid")" "$(cat "$W/target.pid")" 2>/dev/null
