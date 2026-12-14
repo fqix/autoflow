@@ -142,12 +142,14 @@ flows:
 
 Templates use Go `text/template`; referencing a missing key is an error. Data: `.vars`, `.params`, `.reg`, `.steps`, `.fail` (in `on_fail`) and `.pass` (the user name and URL of a stored login, see [Passwords](#passwords)). Functions: `env`, `contains`, `hasPrefix`, `hasSuffix`, `trim`, `lower`, `upper`, and `quote` (a shell single-quoted literal, for string-form commands).
 
+String-form commands (`run`, `interact.run`, `check.run`, the same in `on_fail`, and the `command` secret source) still run with `/bin/sh -c`, but `autoflow lint` parses them as bash first and reports a syntax error with its line and column. Each `{{...}}` is replaced by a placeholder word of the same length for this, so a template that produces shell syntax itself (an unbalanced quote, a `fi`) is reported too: build such a command from list form instead.
+
 ## Commands and exit codes
 
 | Command | Description |
 |---|---|
 | `autoflow list` | list flows, parameters and inventory groups |
-| `autoflow lint` | validate references, regexps, templates, parameter constraints and ensure cycles |
+| `autoflow lint` | validate references, regexps, templates, shell syntax, parameter constraints and cycles |
 | `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise; shows when the session expires if the check has `expires` / `expires_in` |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
 | `autoflow secrets check [name...]` | verify secret sources, printing only source and length |

@@ -173,6 +173,10 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 		default:
 			add("%s: totp.algorithm must be sha1, sha256 or sha512", where)
 		}
+	case "command":
+		if err := shellSyntax(s.Command); err != nil {
+			add("%s: command shell syntax error at %w", where, err)
+		}
 	}
 }
 
@@ -270,6 +274,12 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			return
 		}
 		checkTmpl(ctx, cmd.Shell)
+		// A template that does not parse is reported above; its placeholder could be wrong.
+		if cmd.Shell != "" && tmpl.Check(cmd.Shell) == nil {
+			if err := shellSyntax(tmplPlaceholders(cmd.Shell)); err != nil {
+				add("%s: %s shell syntax error at %w", where, ctx, err)
+			}
+		}
 		for _, a := range cmd.Argv {
 			checkTmpl(ctx, a)
 		}
