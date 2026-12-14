@@ -1,10 +1,58 @@
 # autoflow
 
+**用 YAML 写下会出现的提示，autoflow 在 pty 里运行命令并替你回答。**
+
 [![CI](https://github.com/fqix/autoflow/actions/workflows/ci.yml/badge.svg)](https://github.com/fqix/autoflow/actions/workflows/ci.yml)
+[![Image](https://github.com/fqix/autoflow/actions/workflows/image.yml/badge.svg)](https://github.com/fqix/autoflow/actions/workflows/image.yml)
+[![Release](https://img.shields.io/github/v/release/fqix/autoflow)](https://github.com/fqix/autoflow/releases/latest)
+[![Go version](https://img.shields.io/github/go-mod/go-version/fqix/autoflow)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [English](README.md) | 简体中文
 
 配置驱动的终端自动化：用 YAML 声明「跑什么命令、遇到什么提示、回答什么」，autoflow 在伪终端（pty）里执行并自动应答。MFA 登录（Teleport、JumpServer）只是其中一类用法：接入新系统只改配置，不写 expect 脚本。
+
+一个 flow 只需要一个文件。下面这个可以原样运行：
+
+```yaml
+# hello.yaml
+secrets:
+  token: {env: DEMO_TOKEN}          # 只写值从哪里来，不写值本身
+
+flows:
+  hello:
+    steps:
+      - interact:
+          run: [sh, -c, 'printf "Token: "; read -r t; echo "token accepted"']
+          answers:
+            - {expect: 'Token: $', send: token}
+          success: ['token accepted']
+```
+
+```console
+$ DEMO_TOKEN=s3cret-demo autoflow run hello -c hello.yaml
+▷ flow hello
+⏳ 1/1 › interact sh -c ...
+Token:
+  ↳ answered secret token (1/1)
+******
+token accepted
+✅ 1/1 › interact sh -c  0s
+```
+
+token 只在提示出现时才从来源读取，写进 pty，并在输出里打码。实际使用时它来自钥匙串、TOTP 账号或密码库，flow 还会带一个 `check`，会话仍然有效时就不再重新登录：见 [examples/](examples/README.md)。
+
+## 目录
+
+- [特性](#特性)
+- [安装](#安装) · [快速开始](#快速开始)
+- [配置参考](#配置参考) · [命令与退出码](#命令与退出码)
+- 秘密：[OTP 账号管理](#otp-账号管理) · [密码](#密码) · [gopass](#gopass)
+- [编排进阶](#编排进阶) · [批量执行](#批量执行)
+- [安全模型](#安全模型)
+- [项目状态](#项目状态) · [参与贡献](#参与贡献) · [致谢](#致谢) · [License](#license)
+
+## 特性
 
 - **自动应答**：在 pty 里按正则匹配提示，从钥匙串、TOTP 账号、命令或环境变量取值作答。登录后可以把终端交还给你（`handoff`），也可以作为 ssh 的 `ProxyCommand`，让 ssh / scp / rsync / VS Code Remote-SSH 自动通过 MFA 堡垒机。
 - **多步编排**：`run` / `interact` / `ensure` / `browser` 四种 step，支持 `when`、`retry`、`timeout`、`register`，按顺序或按依赖图（`needs`）执行；步骤之间用命名输出传值；失败时执行 `on_fail` 清理。
@@ -500,6 +548,35 @@ autoflow check kube-api --targets dev --json          # 批量 check，结果 JS
 - [gopass](#gopass) 条目的安全取决于 age 身份的口令：把口令放在每次都会问你的地方（用 `-T ""` 创建的钥匙串条目），由 `gopass_key` 读取，而不要放在环境变量里。如果改由 gopass 的 age agent 解锁，agent 解锁期间你这个用户的任何进程都能读取，所以要给它设超时。
 - 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密，保存的[密码](#密码)则始终加密。
 
+## 项目状态
+
+autoflow 还没到 1.0：配置格式和命令行在次版本之间仍可能变化。会影响已有配置或命令的改动，提交信息里带有 `!` 或 `BREAKING CHANGE:` 说明；每个[版本](https://github.com/fqix/autoflow/releases)都链接到相对上一个版本的完整改动列表。已经移除的命令和配置段仍会被识别，这样 autoflow 能告诉你它们被什么取代了，而不是报一个不认识的名字。
+
+## 参与贡献
+
+欢迎在 [issue](https://github.com/fqix/autoflow/issues) 里报告问题或提交 pull request。报告 bug 时，附上出错命令的输出、同一个 flow 加 `--dry-run` 的输出（只打印计划，不读取秘密），以及把主机名和名字替换掉之后的配置，通常就够复现了。不要贴密码、TOTP 种子或主密钥。
+
+```bash
+git clone https://github.com/fqix/autoflow && cd autoflow
+go build -o bin/autoflow ./cmd/autoflow
+go vet ./... && go test -race -count=1 ./...     # CI 跑的就是这些
+golangci-lint run
+go run ./cmd/autoflow lint -c examples           # 仓库里的示例必须始终有效
+```
+
+- 需要 Go 1.27+，macOS 或 Linux。代码不使用 cgo：发布时用 `CGO_ENABLED=0` 交叉编译。
+- 机器上缺少条件时，部分测试会自动跳过：钥匙串测试只在 macOS 上跑，二维码测试需要 `qrencode`（Linux 上还要 `zbarimg`），浏览器测试需要先 `autoflow browser install`。
+- Linux 端到端测试（真实的 Secret Service，以及放在 `ProxyCommand autoflow proxy` 后面、需要密码加 TOTP 的 OpenSSH 堡垒机）在一次性容器里运行：
+  ```bash
+  docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh
+  ```
+- 行为有变化时，同时更新两份 README、对应命令的 `--help`，必要时再加一个 [examples/](examples/README.md) 里的示例。
+- 提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/)。
+
+## 致谢
+
+autoflow 建立在这些项目之上：[creack/pty](https://github.com/creack/pty)（伪终端）、[cobra](https://github.com/spf13/cobra)（命令行）、[expr](https://github.com/expr-lang/expr)（`when` 条件）、[mvdan/sh](https://github.com/mvdan/sh)（lint 里的 shell 语法检查）、[heimdalr/dag](https://github.com/heimdalr/dag)（依赖图）、[playwright-go](https://github.com/mxschmitt/playwright-go)（browser step）、[age](https://github.com/FiloSottile/age) 和 [gopass](https://github.com/gopasspw/gopass)（gopass 库），以及 [yaml.v3](https://github.com/go-yaml/yaml)。
+
 ## License
 
-MIT
+[MIT](LICENSE)

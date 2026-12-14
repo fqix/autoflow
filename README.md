@@ -1,10 +1,58 @@
 # autoflow
 
+**Describe the prompts in YAML; autoflow runs the command in a pty and answers them.**
+
 [![CI](https://github.com/fqix/autoflow/actions/workflows/ci.yml/badge.svg)](https://github.com/fqix/autoflow/actions/workflows/ci.yml)
+[![Image](https://github.com/fqix/autoflow/actions/workflows/image.yml/badge.svg)](https://github.com/fqix/autoflow/actions/workflows/image.yml)
+[![Release](https://img.shields.io/github/v/release/fqix/autoflow)](https://github.com/fqix/autoflow/releases/latest)
+[![Go version](https://img.shields.io/github/go-mod/go-version/fqix/autoflow)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
 
 Config-driven terminal automation. You describe in YAML *which command to run, which prompts to expect and what to answer*; autoflow runs it in a pseudo-terminal (pty) and answers for you. MFA logins (Teleport, JumpServer) are one use case: a new system means more config, not another expect script.
+
+A whole flow fits in one file. This one runs as it is:
+
+```yaml
+# hello.yaml
+secrets:
+  token: {env: DEMO_TOKEN}          # where the value comes from, never the value itself
+
+flows:
+  hello:
+    steps:
+      - interact:
+          run: [sh, -c, 'printf "Token: "; read -r t; echo "token accepted"']
+          answers:
+            - {expect: 'Token: $', send: token}
+          success: ['token accepted']
+```
+
+```console
+$ DEMO_TOKEN=s3cret-demo autoflow run hello -c hello.yaml
+▷ flow hello
+⏳ 1/1 › interact sh -c ...
+Token:
+  ↳ answered secret token (1/1)
+******
+token accepted
+✅ 1/1 › interact sh -c  0s
+```
+
+The token is read from its source only when the prompt appears, typed into the pty, and masked in the output. Real flows take it from the keychain, a TOTP account or a password store, and add a `check` so that a session that is still valid is not logged in again: see [examples/](examples/README.md).
+
+## Contents
+
+- [Features](#features)
+- [Install](#install) · [Quick start](#quick-start)
+- [Configuration reference](#configuration-reference) · [Commands and exit codes](#commands-and-exit-codes)
+- Secrets: [OTP accounts](#otp-accounts) · [Passwords](#passwords) · [gopass](#gopass)
+- [Advanced flows](#advanced-flows) · [Batch runs](#batch-runs)
+- [Security model](#security-model)
+- [Project status](#project-status) · [Contributing](#contributing) · [Acknowledgements](#acknowledgements) · [License](#license)
+
+## Features
 
 - **Answers prompts**: regexps matched in a pty, answered from the keychain, a TOTP account, a command or an env var. Afterwards the terminal can be handed back to you (`handoff`), or the flow can be an ssh `ProxyCommand` so ssh / scp / rsync / VS Code Remote-SSH pass an MFA bastion on their own.
 - **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register`, in order or as a dependency graph (`needs`); named outputs between steps; `on_fail` cleanup.
@@ -500,6 +548,35 @@ autoflow check kube-api --targets dev --json          # batch check, JSON on std
 - [gopass](#gopass) entries are only as safe as the passphrase of the age identities: keep it where `gopass_key` asks you (a keychain item created with `-T ""`) rather than in a variable. If gopass's age agent unlocks the store instead, any process of your user can read it while the agent is unlocked, so give it a timeout.
 - Secrets and TOTP seeds live on this machine, so the second factor is as strong as the machine. A [master key](#master-key) keeps the seeds encrypted in the secret store, and stored [passwords](#passwords) always are.
 
+## Project status
+
+autoflow is pre-1.0: the config schema and the command line can still change between minor versions. A change that breaks existing configs or commands carries `!` or a `BREAKING CHANGE:` note in its commit message; each [release](https://github.com/fqix/autoflow/releases) links to the full list of changes since the one before. Commands and config sections that were removed are still recognised, so that autoflow can say what replaced them instead of failing on an unknown name.
+
+## Contributing
+
+Bug reports and pull requests are welcome in the [issue tracker](https://github.com/fqix/autoflow/issues). For a bug, the output of the failing command and of the same flow with `--dry-run` (it prints the plan and fetches no secret) is usually enough, together with the config with hosts and names replaced. Never paste a password, a TOTP seed or a master key.
+
+```bash
+git clone https://github.com/fqix/autoflow && cd autoflow
+go build -o bin/autoflow ./cmd/autoflow
+go vet ./... && go test -race -count=1 ./...     # what CI runs
+golangci-lint run
+go run ./cmd/autoflow lint -c examples           # the shipped examples must stay valid
+```
+
+- Go 1.27+ on macOS or Linux. The code stays cgo-free: releases are cross-compiled with `CGO_ENABLED=0`.
+- Some tests skip themselves when the machine lacks what they need: keychain tests run on macOS only, QR tests need `qrencode` (plus `zbarimg` on Linux), browser tests need `autoflow browser install`.
+- The Linux end-to-end tests (a real Secret Service, and an OpenSSH bastion with password and TOTP behind `ProxyCommand autoflow proxy`) run in a throwaway container:
+  ```bash
+  docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh
+  ```
+- A change in behaviour also updates both READMEs, the command's `--help` and, where it helps, a file in [examples/](examples/README.md).
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
+
+## Acknowledgements
+
+autoflow stands on [creack/pty](https://github.com/creack/pty) (pseudo-terminals), [cobra](https://github.com/spf13/cobra) (command line), [expr](https://github.com/expr-lang/expr) (`when` conditions), [mvdan/sh](https://github.com/mvdan/sh) (shell syntax checks in lint), [heimdalr/dag](https://github.com/heimdalr/dag) (dependency graphs), [playwright-go](https://github.com/mxschmitt/playwright-go) (browser steps), [age](https://github.com/FiloSottile/age) and [gopass](https://github.com/gopasspw/gopass) (gopass stores), and [yaml.v3](https://github.com/go-yaml/yaml).
+
 ## License
 
-MIT
+[MIT](LICENSE)
