@@ -600,14 +600,16 @@ func Parse(data []byte, name string) (*Config, error) {
 }
 
 func (c *Config) merge(o *Config, file string) error {
-	for k, v := range o.Vars {
+	for _, k := range sortedKeys(o.Vars) {
+		v := o.Vars[k]
 		if prev, ok := c.origin["var/"+k]; ok {
 			return fmt.Errorf("var %q is defined in both %s and %s", k, prev, file)
 		}
 		c.Vars[k] = v
 		c.origin["var/"+k] = file
 	}
-	for k, v := range o.Secrets {
+	for _, k := range sortedKeys(o.Secrets) {
+		v := o.Secrets[k]
 		if prev, ok := c.origin["secret/"+k]; ok {
 			return fmt.Errorf("secret %q is defined in both %s and %s", k, prev, file)
 		}
@@ -634,14 +636,16 @@ func (c *Config) merge(o *Config, file string) error {
 	if !o.Notify.IsZero() {
 		c.Notify = o.Notify
 	}
-	for k, v := range o.Inventory {
+	for _, k := range sortedKeys(o.Inventory) {
+		v := o.Inventory[k]
 		if prev, ok := c.origin["inventory/"+k]; ok {
 			return fmt.Errorf("inventory group %q is defined in both %s and %s", k, prev, file)
 		}
 		c.Inventory[k] = v
 		c.origin["inventory/"+k] = file
 	}
-	for k, v := range o.Flows {
+	for _, k := range sortedKeys(o.Flows) {
+		v := o.Flows[k]
 		if prev, ok := c.origin["flow/"+k]; ok {
 			return fmt.Errorf("flow %q is defined in both %s and %s", k, prev, file)
 		}

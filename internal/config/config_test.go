@@ -619,3 +619,21 @@ flows:
 		}
 	}
 }
+
+// Of several names two files both define, the first by name is reported, on every load.
+func TestLoadReportsTheSameDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"10.yaml": "vars: {b: 1, a: 1}\n",
+		"20.yaml": "vars: {b: 2, a: 2}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 30 {
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), `var "a" is defined in both`) {
+			t.Fatalf(`want var "a" reported, got %v`, err)
+		}
+	}
+}

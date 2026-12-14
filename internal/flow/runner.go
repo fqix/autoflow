@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -476,7 +477,8 @@ func (r *Runner) once(ctx context.Context, s config.Step, data tmpl.Data, stack 
 		return r.browserStep(ctx, s, data, depth)
 	case "ensure":
 		params := map[string]string{}
-		for k, v := range s.Ensure.Params {
+		for _, k := range slices.Sorted(maps.Keys(s.Ensure.Params)) {
+			v := s.Ensure.Params[k]
 			rv, err := tmpl.Render(v, data)
 			if err != nil {
 				return nil, fmt.Errorf("ensure.params.%s: %w", k, err)
@@ -831,7 +833,8 @@ func (r *Runner) checkRaw(ctx context.Context, f *config.Flow, data tmpl.Data) (
 // resolveParams applies defaults and validates: undeclared, missing required and disallowed values are errors.
 func resolveParams(cfg *config.Config, f *config.Flow, given map[string]string) (map[string]string, error) {
 	out := map[string]string{}
-	for k, v := range given {
+	for _, k := range slices.Sorted(maps.Keys(given)) {
+		v := given[k]
 		p, ok := f.Params[k]
 		if !ok {
 			return nil, fmt.Errorf("%w: flow %s has no parameter %q", ErrUsage, f.Name, k)
@@ -841,7 +844,8 @@ func resolveParams(cfg *config.Config, f *config.Flow, given map[string]string) 
 		}
 		out[k] = v
 	}
-	for k, p := range f.Params {
+	for _, k := range slices.Sorted(maps.Keys(f.Params)) {
+		p := f.Params[k]
 		if _, ok := out[k]; ok {
 			continue
 		}

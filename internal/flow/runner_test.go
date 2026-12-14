@@ -721,3 +721,40 @@ flows:
 		}
 	}
 }
+
+// With several problems in a map (params given or declared, ensure params), the one reported
+// is the same on every run: the first by name.
+func TestRunErrorsAreStable(t *testing.T) {
+	e := newEnv(t)
+	r := e.runner(`
+flows:
+  target:
+    params: {x: {}, y: {}}
+    check: {run: "true"}
+    steps: [{run: "true"}]
+  main:
+    params: {b: {required: true}, a: {required: true}}
+    steps: [{run: "true"}]
+  ens:
+    steps:
+      - {run: "true", register: r, when: "false"}
+      - ensure: {flow: target, params: {y: "{{.reg.r.out}}", x: "{{.reg.r.out}}"}}
+`)
+	ctx := context.Background()
+	for _, c := range []struct {
+		flow   string
+		params map[string]string
+		want   string
+	}{
+		{"main", nil, "missing required parameter a "},
+		{"main", map[string]string{"z": "1", "y": "1"}, `no parameter "y"`},
+		{"ens", nil, "ensure.params.x:"},
+	} {
+		for range 30 {
+			err := r.Run(ctx, c.flow, c.params)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("%s %v: want an error with %q, got %v", c.flow, c.params, c.want, err)
+			}
+		}
+	}
+}
