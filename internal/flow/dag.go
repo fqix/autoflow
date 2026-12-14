@@ -15,6 +15,7 @@ import (
 
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/tmpl"
+	"github.com/fqix/autoflow/internal/when"
 )
 
 const defaultMaxParallel = 4
@@ -274,7 +275,7 @@ func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data,
 		return res
 	}
 	if s.When != "" {
-		w, err := tmpl.Render(s.When, d)
+		run, err := when.Eval(s.When, d)
 		if err != nil {
 			if r.DryRun {
 				rr.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
@@ -283,7 +284,7 @@ func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data,
 			res.err = fmt.Errorf("%s: when: %w", label, err)
 			return res
 		}
-		if !tmpl.Truthy(w) {
+		if !run {
 			rr.logf(depth, "⏩ %s (when is false)", label)
 			res.outcome = "skipped"
 			return res

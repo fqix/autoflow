@@ -22,6 +22,7 @@ import (
 	"github.com/fqix/autoflow/internal/secret"
 	"github.com/fqix/autoflow/internal/term"
 	"github.com/fqix/autoflow/internal/tmpl"
+	"github.com/fqix/autoflow/internal/when"
 )
 
 // Runner runs flows.
@@ -275,7 +276,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 				continue
 			}
 			if s.When != "" {
-				w, err := tmpl.Render(s.When, data)
+				run, err := when.Eval(s.When, data)
 				if err != nil {
 					if r.DryRun {
 						r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
@@ -287,7 +288,7 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 					}
 					return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
 				}
-				if !tmpl.Truthy(w) {
+				if !run {
 					r.logf(depth, "⏩ %s (when is false)", label)
 					recordStep(data, s, nil, "skipped")
 					continue
@@ -355,12 +356,12 @@ func (r *Runner) failed(ctx context.Context, f *config.Flow, data tmpl.Data, lab
 	for i, s := range f.OnFail {
 		l := fmt.Sprintf("on_fail %d/%d › %s", i+1, total, stepName(s, data))
 		if s.When != "" {
-			w, err := tmpl.Render(s.When, data)
+			run, err := when.Eval(s.When, data)
 			if err != nil {
-				r.logf(depth, "🟡 %s (rendering when failed, skipping: %v)", l, err)
+				r.logf(depth, "🟡 %s (evaluating when failed, skipping: %v)", l, err)
 				continue
 			}
-			if !tmpl.Truthy(w) {
+			if !run {
 				r.logf(depth, "⏩ %s (when is false)", l)
 				continue
 			}
@@ -1011,10 +1012,10 @@ func proxyOut(on bool, w io.Writer) io.Writer {
 	return nil
 }
 
-// dryRunUnknown reports a when condition that reads registers: dry-run produces none, so it
-// cannot tell whether the step would run.
-func dryRunUnknown(when string) bool {
-	return strings.Contains(when, ".reg.") || strings.Contains(when, ".steps.")
+// dryRunUnknown reports a when condition that reads registers or step results: dry-run
+// produces none, so it cannot tell whether the step would run.
+func dryRunUnknown(cond string) bool {
+	return when.ReadsResults(cond)
 }
 
 // dryRunReg stands in for a register in dry-run, so later commands still render as a plan.

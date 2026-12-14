@@ -31,7 +31,7 @@ flows:
         timeout: 1m
       - run: echo done
         register: out
-        when: '{{.params.host}}'
+        when: 'params.host != ""'
         retry: {times: 2, delay: 1s}
   user:
     steps:
@@ -245,7 +245,7 @@ flows:
       - {id: a, run: "echo a", register: ra}
       - {id: b, run: "echo b", register: rb}
       - {id: c, needs: [a, b], run: "echo {{.reg.ra.out}} {{.reg.rb.out}}"}
-      - {id: d, needs: [c], run: "echo {{.reg.ra.rc}}", when: '{{eq .reg.rb.rc 0}}'}
+      - {id: d, needs: [c], run: "echo {{.reg.ra.rc}}", when: 'reg.rb.rc == 0'}
 `), "dag.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ flows:
   seq:
     steps:
       - {id: a, run: "x", outputs: [tag], sensitive_outputs: [pw]}
-      - {when: '{{eq .steps.a.outcome "success"}}', run: "echo {{.steps.a.outputs.tag}} {{.steps.a.rc}}"}
+      - {when: 'steps.a.outcome == "success"', run: "echo {{.steps.a.outputs.tag}} {{.steps.a.rc}}"}
       - interact: {run: "y", answers: [{expect: "P: ", send_reg: a.pw}, {expect: "T: ", send_reg: a.tag}]}
     on_fail:
       - run: "echo {{.steps.a.outcome}} {{.steps.a.outputs.tag}}"
@@ -375,6 +375,22 @@ func TestLintFindsProblems(t *testing.T) {
 		"send and text":              {"secrets: {s: {env: S}}\nflows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: s, text: y}]}}]}}", "send, text and send_reg are mutually exclusive"},
 		"bad regex":                  {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: '(', text: y}]}}]}}", "invalid regexp"},
 		"bad template":               {"flows: {a: {steps: [{run: 'echo {{.vars.x'}]}}", "template error"},
+		"when template":              {"flows: {a: {params: {h: {}}, steps: [{run: x, when: '{{.params.h}}'}]}}", `steps[0].when is an expression, not a template; write it as: params.h != ""`},
+		"when template no hint":      {"flows: {a: {steps: [{run: x, when: '{{if .vars.v}}1{{end}}'}]}}", "not a template; drop {{ }} and the leading dots"},
+		"when not bool":              {"flows: {a: {params: {h: {}}, steps: [{run: x, when: 'params.h'}]}}", "steps[0].when: expected bool"},
+		"when unknown var":           {"flows: {a: {steps: [{run: x, when: 'vars.nope == \"\"'}]}}", "reads vars.nope, which is not defined"},
+		"when unknown param":         {"flows: {a: {steps: [{run: x, when: 'params.nope == \"\"'}]}}", "reads params.nope, which the flow does not declare"},
+		"when dynamic name":          {"flows: {a: {params: {h: {}}, steps: [{run: x, register: r}, {run: y, when: 'reg[params.h].rc == 0'}]}}", "reg must be followed by the name it reads"},
+		"when fail in steps":         {"flows: {a: {steps: [{run: x, when: 'fail.step == \"\"'}]}}", "reads fail, which is only set in on_fail"},
+		"when fail key":              {"flows: {a: {steps: [{run: x}], on_fail: [{run: y, when: 'fail.rc == \"\"'}]}}", "reads fail.rc; fail has step and error"},
+		"when reg later":             {"flows: {a: {steps: [{run: x, when: 'reg.r.rc == 0'}, {run: y, register: r}]}}", `steps[0].when uses register "r", which no earlier step registers`},
+		"when reg sensitive":         {"flows: {a: {steps: [{run: x, register: tok, sensitive: true}, {run: y, when: 'reg.tok.out != \"\"'}]}}", `uses the output of sensitive register "tok"`},
+		"when step unknown":          {"flows: {a: {steps: [{run: x, when: 'steps.nope.rc == 0'}]}}", `refers to step id "nope", which no step has`},
+		"when step later":            {"flows: {a: {steps: [{run: x, when: 'steps.b.rc == 0'}, {id: b, run: y}]}}", `uses step "b", which has not run yet`},
+		"when output undeclared":     {"flows: {a: {steps: [{id: a, run: x}, {run: y, when: 'steps.a.outputs.k == \"\"'}]}}", `uses output "k" of step "a", which that step does not declare`},
+		"when output sensitive":      {"flows: {a: {steps: [{id: a, run: x, sensitive_outputs: [k]}, {run: y, when: 'steps.a.outputs.k == \"\"'}]}}", "uses sensitive output a.k"},
+		"dag when reg not needed":    {"flows: {a: {steps: [{id: x, run: r, register: out}, {id: y, needs: [], run: z}, {id: z, needs: [y], run: q, when: 'reg.out.rc == 0'}]}}", `uses register "out" from x, which it does not need`},
+		"dag when step not needed":   {"flows: {a: {steps: [{id: x, run: r}, {id: y, needs: [], run: z}, {id: z, needs: [y], run: q, when: 'steps.x.outcome == \"success\"'}]}}", `uses step "x", which it does not need`},
 		"shell run":                  {"flows: {a: {steps: [{run: 'echo \"{{.vars.x}}'}]}}", "steps[0].run shell syntax error at line 1, column 6: reached EOF without closing quote `\"`"},
 		"shell interact":             {"flows: {a: {steps: [{interact: {run: 'ssh {{.vars.h}} && ', answers: [{expect: p, text: t}]}}]}}", "steps[0].interact.run shell syntax error at line 1, column 17: `&&` must be followed by a statement"},
 		"shell check":                {"flows: {a: {check: {run: 'if true; then x'}, steps: [{run: x}]}}", "check.run shell syntax error at line 1, column 1: `if` statement must end with `fi`"},
@@ -454,6 +470,17 @@ flows:
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("cycles:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A string with {{ in a valid expression is not taken for a template.
+func TestLintWhenWithBracesInString(t *testing.T) {
+	cfg, err := Parse([]byte(`flows: {a: {steps: [{run: x, register: page}, {run: y, when: 'reg.page.out contains "{{"'}]}}`), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := Lint(cfg); len(errs) > 0 {
+		t.Fatal(errs)
 	}
 }
 

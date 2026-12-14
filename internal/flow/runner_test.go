@@ -124,9 +124,9 @@ flows:
       - run: "echo x86_64"
         register: arch
       - run: "touch $DIR/yes"
-        when: '{{contains .reg.arch.out "x86"}}'
+        when: 'reg.arch.out contains "x86"'
       - run: "touch $DIR/no"
-        when: '{{contains .reg.arch.out "arm"}}'
+        when: 'reg.arch.out contains "arm"'
       - run: "exit 7"
         ignore_error: true
 `)
@@ -201,7 +201,7 @@ flows:
           run: ["$FAKE", "-test.run=^$"]
           answers: [{expect: 'Password:', send: pw}]
       - run: "touch $DIR/y"
-        when: '{{.reg.r.out}}'
+        when: 'reg.r.out != ""'
 `, func(r *Runner) { r.DryRun = true })
 	if err := r.Run(context.Background(), "main", nil); err != nil {
 		t.Fatalf("%v\n%s", err, e.stderr.String())
@@ -523,8 +523,8 @@ flows:
   main:
     steps:
       - {run: "echo try; exit 3", register: first, ignore_error: true, retry: {times: 1}}
-      - {run: "echo fallback rc={{.reg.first.rc}} out={{.reg.first.out}} > $DIR/fb", when: '{{ne .reg.first.rc 0}}'}
-      - {run: "touch $DIR/never", when: '{{eq .reg.first.rc 0}}'}
+      - {run: "echo fallback rc={{.reg.first.rc}} out={{.reg.first.out}} > $DIR/fb", when: 'reg.first.rc != 0'}
+      - {run: "touch $DIR/never", when: 'reg.first.rc == 0'}
 `)
 	if err := r.Run(context.Background(), "main", nil); err != nil {
 		t.Fatalf("%v\n%s", err, e.stderr.String())
@@ -674,5 +674,50 @@ flows:
 	}
 	if err := r.Run(context.Background(), "never", nil); !errors.Is(err, term.ErrNoSuccess) {
 		t.Fatalf("never: want ErrNoSuccess, got %v", err)
+	}
+}
+
+// when is an expression in all three places: steps in order, on_fail (which can read fail)
+// and dry-run, which evaluates what it can and leaves what reads results open.
+func TestWhenExpressions(t *testing.T) {
+	doc := `
+flows:
+  seq:
+    params: {mode: {default: fast}}
+    steps:
+      - {id: a, run: "true", register: ra}
+      - {run: "touch $DIR/fast", when: 'params.mode == "fast" && reg.ra.rc == 0 && steps.a.outcome == "success"'}
+      - {run: "touch $DIR/slow", when: 'params.mode != "fast"'}
+      - {run: "exit 3", register: rb, when: 'false'}
+      - {run: "touch $DIR/after-skip", when: 'reg.rb.rc == 0'}
+    on_fail:
+      - {run: "touch $DIR/cleanup", when: 'fail.error contains "has not been set"'}
+      - {run: "touch $DIR/other", when: 'fail.step == "nothing"'}
+`
+	e := newEnv(t)
+	err := e.runner(doc).Run(context.Background(), "seq", nil)
+	if err == nil || !strings.Contains(err.Error(), `register "rb" has not been set`) {
+		t.Fatalf("a when that reads the register of a skipped step must fail: %v\n%s", err, e.stderr.String())
+	}
+	if !e.exists("fast") || e.exists("slow") || e.exists("after-skip") {
+		t.Fatalf("when evaluated wrongly:\n%s", e.stderr.String())
+	}
+	if !e.exists("cleanup") || e.exists("other") {
+		t.Fatalf("on_fail when evaluated wrongly:\n%s", e.stderr.String())
+	}
+
+	e = newEnv(t)
+	if err := e.runner(doc, func(r *Runner) { r.DryRun = true }).Run(context.Background(), "seq", map[string]string{"mode": "slow"}); err != nil {
+		t.Fatal(err)
+	}
+	log := e.stderr.String()
+	for _, want := range []string{
+		"❓ 2/5 › run touch", // reads reg and steps: unknown in dry-run
+		"⏳ 3/5 › run touch", // params only: evaluated
+		"⏩ 4/5 › run exit 3 (when is false)",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("dry-run lacks %q:\n%s", want, log)
+		}
 	}
 }

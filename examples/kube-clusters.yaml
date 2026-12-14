@@ -27,7 +27,7 @@ flows:
       - name: report NotReady nodes
         run: [kubectl, --context, "{{.params.ctx}}", get, nodes, --no-headers, --request-timeout=20s,
               -o, "custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=='Ready')].status"]
-        when: '{{contains .reg.nodes.out "NotReady"}}'
+        when: 'reg.nodes.out contains "NotReady"'
         timeout: 30s
 
   kube-warnings:

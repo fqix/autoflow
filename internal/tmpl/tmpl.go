@@ -299,15 +299,6 @@ func RenderAll(in []string, d Data) ([]string, error) {
 	return out, nil
 }
 
-// Truthy evaluates a rendered when: "", false, 0 and no (case-insensitive, trimmed) are false.
-func Truthy(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "false", "0", "no":
-		return false
-	}
-	return true
-}
-
 // ShellQuote returns a POSIX-shell-safe single-quoted literal.
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

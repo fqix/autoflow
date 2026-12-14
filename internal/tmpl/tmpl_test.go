@@ -37,19 +37,6 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestTruthy(t *testing.T) {
-	for _, s := range []string{"", " ", "false", "FALSE", "0", "no", " No\n"} {
-		if Truthy(s) {
-			t.Errorf("Truthy(%q) should be false", s)
-		}
-	}
-	for _, s := range []string{"true", "1", "yes", "x86_64"} {
-		if !Truthy(s) {
-			t.Errorf("Truthy(%q) should be true", s)
-		}
-	}
-}
-
 func TestShellQuoteRoundTrip(t *testing.T) {
 	for _, s := range []string{"simple", "with space", "it's", `$(rm -rf /) "q" \ ;|&`, ""} {
 		out, err := exec.Command("/bin/sh", "-c", "printf %s "+ShellQuote(s)).Output()

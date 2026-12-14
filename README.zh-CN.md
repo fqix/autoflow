@@ -112,7 +112,7 @@ flows:
       - name: 可选的显示名
         run: "shell 命令"          # 字符串经 /bin/sh -c；数组直接 exec（推荐，免转义）
         register: out              # 之后可用 {{.reg.out.out}} / {{.reg.out.rc}}
-        when: '{{contains .reg.x.out "y"}}'   # 渲染结果为空、false、0、no 时跳过
+        when: 'reg.x.out contains "y"'      # 表达式，为真才执行（见「条件」）
         retry: {times: 2, delay: 5s}
         timeout: 30s
         ignore_error: false              # true：失败后继续；register 仍会记录失败的 rc / out
@@ -149,7 +149,7 @@ flows:
 | 命令 | 说明 |
 |---|---|
 | `autoflow list` | 列出 flow、参数和 inventory 分组 |
-| `autoflow lint` | 校验引用、正则、模板、shell 语法、参数约束和循环依赖 |
+| `autoflow lint` | 校验引用、正则、模板、`when` 表达式、shell 语法、参数约束和循环依赖 |
 | `autoflow check <flow> [-p k=v]` | 只执行 check：满足退出 0，不满足退出 1；check 配了 `expires` / `expires_in` 时显示会话到期时间 |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | 执行；`--force` 忽略顶层 check |
 | `autoflow secrets check [name...]` | 验证秘密来源，只显示来源和长度 |
@@ -315,10 +315,26 @@ otp_key: otp-master
 
 ## 编排进阶
 
+### 条件（when）
+
+```yaml
+  - run: [kubectl, cordon, "{{.params.node}}"]
+    when: 'params.node != "" && reg.nodes.out contains "NotReady"'
+  - run: [./rollback.sh]
+    when: 'steps.deploy.outcome == "failure" || reg.probe.rc != 0'
+```
+
+- `when` 是 [expr](https://expr-lang.org) 表达式，不是模板。结果为 `true` 才执行该步骤；结果不是布尔值的表达式过不了 lint，所以要写成显式比较：`params.host != ""`，而不是 `params.host`。
+- 可读取 `vars.<名>`、`params.<名>`、`reg.<名>.rc` / `.out`、`steps.<id>.outcome` / `.rc` / `.outputs.<键>`，在 `on_fail` 里还有 `fail.step` / `fail.error`。id 带 `-` 时写成 `steps["my-id"]`。名字必须直接写出、不能计算得出，这样 lint 才知道步骤依赖哪些步骤和 register：不存在的名字会报错；在依赖图里，`when` 读到的步骤必须在 `needs` 里。
+- 读不到任何秘密：sensitive register 的输出、敏感输出、密码条目都读不到。
+- 读取一个没有执行的步骤的 register 会报错，而不是当成 `rc == 0`。
+- `--dry-run` 会计算只读 `vars` 和 `params` 的 `when`；读了 `reg` 或 `steps` 的显示 ❓。
+- 运算符包括 `== != < <= > >=`、`&& || !`（或 `and or not`）、`contains`、`startsWith`、`endsWith`、`matches`（正则）和 `in`。写成模板的 `when`（以前的写法，如 `'{{eq .reg.x.rc 0}}'`）过不了 lint，报错里会给出改写结果（`reg.x.rc == 0`）。
+
 ### 失败清理（on_fail）
 
 - 任一 step 失败（重试用尽之后）或执行完 check 仍不满足时，按顺序执行 `on_fail`；Ctrl-C 之后也会执行。
-- 模板里可用 `{{.fail.step}}`、`{{.fail.error}}` 和之前登记的 `.reg`。
+- 模板里可用 `{{.fail.step}}`、`{{.fail.error}}` 和之前登记的 `.reg`；`when` 里写成 `fail.step`、`fail.error`。
 - 清理步骤失败只记一行 🟡，继续下一步；flow 返回的仍是原来的错误。
 
 ### 环境变量与工作目录（env / cwd）
@@ -355,9 +371,9 @@ steps:
 ```
 
 - 格式：每行 `key=value`；多行值用 `key<<分隔符` ... `分隔符`。
-- `{{.steps.<id>.outcome}}` 是 `success`、`failure`、`cancelled` 或 `skipped`，`.rc` 是退出码，`when` 和 `on_fail` 可以据此对前面任意步骤做分支。
+- `{{.steps.<id>.outcome}}`（`when` 里写 `steps.<id>.outcome`）是 `success`、`failure`、`cancelled` 或 `skipped`，`.rc` 是退出码，`when` 和 `on_fail` 可以据此对前面任意步骤做分支。
 - 声明了却没写出的输出会让该步骤失败。`sensitive_outputs: [键]` 的值不进模板和日志，用 `send_reg: <id>.<键>` 发送。
-- lint 会检查每个 `{{.steps...}}` 引用。示例见 [examples/outputs.yaml](examples/outputs.yaml)。
+- lint 会检查每个 `{{.steps...}}` 引用，以及 `when` 里读取的每个 `steps...`。示例见 [examples/outputs.yaml](examples/outputs.yaml)。
 
 ### 依赖图（needs）
 

@@ -227,7 +227,7 @@ type Step struct {
 	Ensure      *Ensure   `yaml:"ensure"`
 	Browser     *Browser  `yaml:"browser"`
 	Register    string    `yaml:"register"`
-	When        string    `yaml:"when"`
+	When        string    `yaml:"when"` // an expr-lang expression, see package when
 	Retry       *Retry    `yaml:"retry"`
 	Timeout     Duration  `yaml:"timeout"`
 	IgnoreError bool      `yaml:"ignore_error"`
