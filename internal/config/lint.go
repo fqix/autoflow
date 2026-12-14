@@ -270,7 +270,8 @@ func (l *flowLint) flow() {
 			l.add("%s: a flow with a proxy step cannot use handoff (stdin is the ssh stream, not a terminal)", where)
 		}
 	}
-	for pname, p := range f.Params {
+	for _, pname := range sortedKeys(f.Params) {
+		p := f.Params[pname]
 		if !nameRe.MatchString(pname) {
 			l.add("%s: param %q name must start with a letter and contain only letters, digits, _ and -", where, pname)
 		}
@@ -448,7 +449,8 @@ func (l *flowLint) check() {
 		l.checkCmd("check.run", f.Check.Run)
 		l.checkRe("check.ok", f.Check.OK)
 		l.checkRe("check.not_ok", f.Check.NotOK)
-		for ctx, re := range map[string]string{"check.expires": f.Check.Expires, "check.expires_in": f.Check.ExpiresIn} {
+		for _, e := range [][2]string{{"check.expires", f.Check.Expires}, {"check.expires_in", f.Check.ExpiresIn}} {
+			ctx, re := e[0], e[1]
 			if re == "" {
 				continue
 			}
@@ -805,7 +807,8 @@ func (l *flowLint) ensure(ctx string, e *Ensure) {
 	if target.HasProxy() {
 		l.add("%s: %s.ensure target flow %q has a proxy step; only autoflow proxy can run it", where, ctx, e.Flow)
 	}
-	for k, v := range e.Params {
+	for _, k := range sortedKeys(e.Params) {
+		v := e.Params[k]
 		if _, ok := target.Params[k]; !ok {
 			l.add("%s: %s.ensure passes param %q, which flow %q does not declare", where, ctx, k, e.Flow)
 		}

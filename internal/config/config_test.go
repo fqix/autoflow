@@ -572,3 +572,50 @@ func TestExamplesLint(t *testing.T) {
 		}
 	}
 }
+
+// Lint reports the same problems in the same order on every run, also where they come from maps.
+func TestLintOrderIsStable(t *testing.T) {
+	doc := `
+flows:
+  target:
+    check: {run: x}
+    params: {a: {}}
+    steps: [{run: x}]
+  f:
+    params: {2b: {}, 1a: {}}
+    check: {run: x, expires: '(', expires_in: '('}
+    steps:
+      - ensure: {flow: target, params: {y: "{{.steps.s3.rc}}", x: "{{.steps.s2.rc}}"}}
+      - {id: s2, run: x}
+      - {id: s3, run: x}
+`
+	cfg, err := Parse([]byte(doc), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lint := func() string {
+		var s []string
+		for _, e := range Lint(cfg) {
+			s = append(s, e.Error())
+		}
+		return strings.Join(s, "\n")
+	}
+	first := lint()
+	for range 50 {
+		if got := lint(); got != first {
+			t.Fatalf("lint order changed between runs:\n%s\n---\n%s", first, got)
+		}
+	}
+	// Each pair comes from one map and is reported in key order.
+	for _, pair := range [][2]string{
+		{`param "1a"`, `param "2b"`},
+		{"check.expires invalid", "check.expires_in invalid"},
+		{`passes param "x"`, `passes param "y"`},
+		{`uses step "s2"`, `uses step "s3"`},
+	} {
+		i, j := strings.Index(first, pair[0]), strings.Index(first, pair[1])
+		if i < 0 || j < 0 || i > j {
+			t.Errorf("want %q before %q in:\n%s", pair[0], pair[1], first)
+		}
+	}
+}

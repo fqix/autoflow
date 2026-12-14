@@ -236,8 +236,8 @@ func stepTexts(s Step) []string {
 		}
 	}
 	if e := s.Ensure; e != nil {
-		for _, v := range e.Params {
-			texts = append(texts, v)
+		for _, k := range sortedKeys(e.Params) {
+			texts = append(texts, e.Params[k])
 		}
 	}
 	return texts
