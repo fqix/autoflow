@@ -73,9 +73,7 @@ if [ "$MODE" = uninstall ]; then
 		echo "⏩ $DIR/autoflow does not exist"
 	fi
 	echo "📝 kept: config (~/.config/autoflow), state (~/.local/state/autoflow) and OTP accounts in the"
-	echo "   secret store (service autoflow-otp). If an older version installed the background service, remove it too:"
-	echo "   macOS: ~/Library/LaunchAgents/io.github.fqix.autoflow.keep.plist (launchctl bootout first)"
-	echo "   Linux: ~/.config/systemd/user/autoflow-keep.service (systemctl --user disable --now first)"
+	echo "   secret store (service autoflow-otp)."
 	exit 0
 fi
 

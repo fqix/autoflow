@@ -61,10 +61,6 @@ check "otp source, length 6" sh -c 'autoflow secrets check -c cfg mfa | grep -q 
 check "missing item reports not found" sh -c 'autoflow secrets check -c cfg gone | grep -qi "not found"'
 check "run a flow" sh -c 'autoflow run -c cfg hello >/dev/null 2>&1'
 
-echo "--- removed commands"
-check "keep says it was removed" sh -c 'autoflow keep -c cfg --once 2>&1 | grep -q "autoflow keep was removed"'
-check "service says it was removed" sh -c 'autoflow service print 2>&1 | grep -q "autoflow service was removed"'
-
 echo "--- master key"
 KEY=$(autoflow otp key new 2>/dev/null); OTHER=$(autoflow otp key new 2>/dev/null)
 check "key format" sh -c "printf %s '$KEY' | grep -Eq '^afk1_[A-Za-z0-9_-]{43}\$'"
