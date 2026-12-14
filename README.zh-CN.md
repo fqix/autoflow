@@ -45,6 +45,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 - 给了密钥库密码，密钥库才会启动：密码放在 `AUTOFLOW_KEYRING_PASSWORD` 里，或放在 `AUTOFLOW_KEYRING_PASSWORD_FILE` 指向的文件里。之后 `keychain`、`otp` 两种来源和 `autoflow otp` 的用法和 Linux 桌面上一样。这个密码用来解锁密钥库，第一次则用它创建；密码不对时以退出码 2 退出。不挂卷的话，密钥库随容器一起消失。
 - 卷里的内容只靠这个密码保护：能带着它启动容器的人，都能读出里面存的东西。[主密钥](#主密钥)仍然可以在此之上加密 OTP 账号。
 - 不给密钥库密码就没有密钥库：秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。OTP 账号和密码也可以放在卷上的一个[存储文件](#存储文件)里，它需要主密钥，但不需要密钥库：`-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`。
+- 没有 `gopass` 命令，所以 `gopass` 来源需要从容器外提供库、它的 gopass 配置和已解锁的 agent。
 - 没有 Chromium，也没有二维码识别工具，所以不能用 browser step 和 `--qr`。含 `handoff` 的 flow 要用 `docker run -it`。
 - 挂载进去的文件要让 uid 10001 读得到。
 
@@ -58,6 +59,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 | `otp add --qr clipboard` | 内置 | `wl-paste`（Wayland）或 `xclip`（X11），加 `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`、`gnome-screenshot`、`spectacle` 或 ImageMagick `import`，加 `zbarimg` |
 | `browser` step（网页登录） | `autoflow browser install`（Playwright 驱动 + Chromium） | 同左，另可加 `--with-deps` 安装 Chromium 依赖的系统库 |
+| `gopass` 来源 | 内置；建库和运行 agent 用 `gopass` 命令（`brew install gopass`），口令由 pinentry-mac 询问 | 内置；`gopass` 命令从 gopass 自己的 apt 源或发布包安装（Debian 自带的 `gopass` 包是另一个程序） |
 
 无桌面的 Linux 服务器需要自己启动 Secret Service，例如在 `dbus-run-session` 里执行 `gnome-keyring-daemon --unlock`。
 
@@ -283,7 +285,15 @@ flows:
 
 ## gopass
 
-`gopass` 来源读取 [gopass](https://github.com/gopasspw/gopass) 密码库里的条目。autoflow 内嵌了 gopass 的 Go API：用的是和 `gopass` 命令相同的配置、库和 agent，但不运行这个命令。建库、添加条目和解锁仍然用 `gopass` 命令。
+`gopass` 来源读取 [gopass](https://github.com/gopasspw/gopass) 密码库里的条目。autoflow 内嵌了 gopass 的 Go API：用的是和 `gopass` 命令相同的配置、库和 agent，但不运行这个命令。建库、添加条目和解锁仍然用 `gopass` 命令：
+
+```bash
+gopass setup --crypto age                  # 新建一个用 age 加密的库（gopass 默认用 gpg）
+gopass config age.agent-enabled true       # 让 gopass 的 age agent 保存解锁后的身份
+gopass config age.agent-timeout 28800      # 空闲 8 小时后自动上锁
+gopass edit work/vpn                       # 第一行写密码，之后写如「user: alice」「otpauth: otpauth://totp/...」
+gopass age agent unlock                    # autoflow 在弹不出口令窗口的地方运行之前先解锁
+```
 
 ```yaml
 secrets:

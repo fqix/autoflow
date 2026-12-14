@@ -34,7 +34,8 @@ Tests that skip silently depending on the machine (CI lists them in a "Tests ski
   `go run ./cmd/autoflow browser install`; `AUTOFLOW_BROWSER_TESTS=1` turns "not installed" into a failure
 
 Linux end-to-end tests (real Secret Service, real OpenSSH bastion with password + TOTP behind
-`ProxyCommand autoflow proxy`) run as root in a throwaway container:
+`ProxyCommand autoflow proxy`, once more with both in a gopass age store) run as root in a
+throwaway container:
 
 ```bash
 docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh   # SKIP_UNIT=1 skips vet/test
@@ -144,6 +145,16 @@ Things that span several files and are easy to break:
   The commands that write take the store with `keyToWrite`, so that a new file's key is asked
   for on the terminal when none was given.
   The generic `keychain` source does not use it.
+- **gopass is embedded, read only and quiet.** A `gopass` source reads the user's gopass store
+  through gopass's Go API (`internal/secret/gopass.go`), never the `gopass` command. Every call
+  gets a `quiet` context (`ctxutil.WithHidden` and friends): gopass prints to the process's
+  stdout, which under `autoflow proxy` is the ssh stream. Nothing is written, committed or
+  pushed. gopass asks for an age passphrase through pinentry with no context, so reads go
+  through `untilDone`, which gives up when the step's context ends. The embedded gopass never
+  starts the age agent (only the gopass command does, and only with `age.agent-enabled`);
+  without an unlocked agent every read asks through pinentry, and where none can ask, it fails
+  with a hint. `otp: true` makes it a code source:
+  `Secret.ProducesCodes` puts it under the same replay guard as `otp` / `totp` / `cotp`.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
   was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
   `config.Lint` still recognise the old commands and the `keep` / `notify` config sections, only
@@ -165,6 +176,11 @@ Things that span several files and are easy to break:
   putting stubs on `PATH`.
 - `TestExamplesLint` loads every file in `examples/` alone and the directory as a whole: each
   example must be self-contained and names must not clash across files.
+- Tests that open a real gopass store call `isolateGopass` (`internal/secret/gopass_test.go`):
+  `GOPASS_HOMEDIR` alone is not enough, since gopass also reads `GOPASS_CONFIG`,
+  `PASSWORD_STORE_DIR` and `/etc/gopass/config`. They use gopass's plain (unencrypted)
+  backend; the age backend with its agent is covered by `scripts/e2e/proxycommand.sh`, which
+  installs the gopass command at the version in `go.mod`.
 
 ## Conventions
 

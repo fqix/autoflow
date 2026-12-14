@@ -45,6 +45,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 - The secret store starts only when the container gets a keyring password, in `AUTOFLOW_KEYRING_PASSWORD` or in the file `AUTOFLOW_KEYRING_PASSWORD_FILE` names: `keychain` / `otp` sources and `autoflow otp` then work as on a Linux desktop. The password unlocks the keyring, or creates it the first time; a wrong one exits with 2. Without the volume the keyring is gone with the container.
 - That password is all that protects the volume: whoever can start the container with it can read what is stored. A [master key](#master-key) still encrypts OTP accounts on top of it.
 - Without a keyring password there is no secret store: use `env` or `command` sources, and a `totp` source for codes. OTP accounts and passwords can also live in a [store file](#store-file) on a volume, which needs the master key but no keyring: `-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`.
+- No gopass command, so a `gopass` source needs a store, its gopass configuration and an unlocked agent from outside the container.
 - No Chromium and no QR decoder, so no browser steps and no `--qr`. A flow with `handoff` needs `docker run -it`.
 - Mounted files have to be readable by uid 10001.
 
@@ -58,6 +59,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 | `otp add --qr clipboard` | built in | `wl-paste` (Wayland) or `xclip` (X11), plus `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`, `gnome-screenshot`, `spectacle` or ImageMagick `import`, plus `zbarimg` |
 | `browser` steps (web logins) | `autoflow browser install` (Playwright driver + Chromium) | same, plus `--with-deps` for Chromium's system libraries |
+| `gopass` secrets | built in; the `gopass` command (`brew install gopass`) sets up the store and runs its agent, pinentry-mac asks for the passphrase | built in; the `gopass` command from gopass's own apt repository or release (Debian's `gopass` package is another program) |
 
 On a headless Linux server, start a Secret Service yourself (for example `gnome-keyring-daemon --unlock` inside `dbus-run-session`).
 
@@ -283,7 +285,15 @@ flows:
 
 ## gopass
 
-A `gopass` source reads an entry of your [gopass](https://github.com/gopasspw/gopass) password store. autoflow embeds gopass's Go API: it uses the same configuration, stores and agents as the `gopass` command, without running it. The `gopass` command is still what sets up the store, adds entries and unlocks it.
+A `gopass` source reads an entry of your [gopass](https://github.com/gopasspw/gopass) password store. autoflow embeds gopass's Go API: it uses the same configuration, stores and agents as the `gopass` command, without running it. The `gopass` command is still what sets up the store, adds entries and unlocks it:
+
+```bash
+gopass setup --crypto age                  # a new store, encrypted with age (gpg is gopass's default)
+gopass config age.agent-enabled true       # keep the unlocked identity in gopass's age agent
+gopass config age.agent-timeout 28800      # and lock it again after 8 hours without use
+gopass edit work/vpn                       # first line the password, then e.g. "user: alice" and "otpauth: otpauth://totp/..."
+gopass age agent unlock                    # before autoflow runs where no passphrase window can appear
+```
 
 ```yaml
 secrets:
