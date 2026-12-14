@@ -106,6 +106,7 @@ flows:
       - {id: try, run: "exit 3", register: t, ignore_error: true}
       - {id: skip, run: "touch $DIR/skipped", when: "false"}
       - {id: next, needs: [try, skip], run: "echo rc={{.reg.t.rc}} > $DIR/next"}
+      - {id: after, needs: [try], run: "touch $DIR/after", when: 'steps.try.outcome == "failure" && reg.t.rc == 3'}
 `)
 	if err := r.Run(context.Background(), "g", nil); err != nil {
 		t.Fatalf("%v\n%s", err, e.stderr.String())
@@ -115,6 +116,9 @@ flows:
 	}
 	if e.exists("skipped") {
 		t.Fatal("when false must skip the step")
+	}
+	if !e.exists("after") {
+		t.Fatalf("when reading the outcome and rc of an ignored failure should be true:\n%s", e.stderr.String())
 	}
 }
 
@@ -194,7 +198,7 @@ flows:
     steps:
       - {run: "echo hi", register: x}
       - {run: "echo got {{.reg.x.out}}"}
-      - {run: "echo maybe", when: '{{eq .reg.x.rc 0}}', register: y}
+      - {run: "echo maybe", when: 'reg.x.rc == 0', register: y}
       - {run: "echo then {{.reg.y.out}}"}
 `, `
 flows:
@@ -202,7 +206,7 @@ flows:
     steps:
       - {id: a, run: "echo hi", register: x}
       - {id: b, needs: [a], run: "echo got {{.reg.x.out}}"}
-      - {id: c, needs: [a], run: "echo maybe", when: '{{eq .reg.x.rc 0}}', register: y}
+      - {id: c, needs: [a], run: "echo maybe", when: 'reg.x.rc == 0', register: y}
       - {id: d, needs: [c], run: "echo then {{.reg.y.out}}"}
 `} {
 		e := newEnv(t)

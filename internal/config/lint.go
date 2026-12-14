@@ -11,6 +11,7 @@ import (
 	"github.com/heimdalr/dag"
 
 	"github.com/fqix/autoflow/internal/tmpl"
+	"github.com/fqix/autoflow/internal/when"
 )
 
 var (
@@ -259,6 +260,63 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			}
 		}
 	}
+	registered := map[string]bool{} // registers set so far, in the order lintSteps walks
+	// checkWhen compiles a when expression and checks what it reads, as checkTmpl does for
+	// templates. A when written as a template (the earlier form) gets a rewrite.
+	checkWhen := func(ctx, kind, w string) {
+		if w == "" {
+			return
+		}
+		refs, err := when.Compile(w)
+		switch {
+		case err != nil && strings.Contains(w, "{{"):
+			hint := `drop {{ }} and the leading dots, and compare explicitly, e.g. params.host != "" or reg.x.rc == 0`
+			if e := when.FromTemplate(w); e != "" {
+				hint = "write it as: " + e
+			}
+			add("%s: %s is an expression, not a template; %s", where, ctx, hint)
+			return
+		case err != nil:
+			add("%s: %s: %w", where, ctx, err)
+			return
+		}
+		for _, r := range refs {
+			name := r.Path[0]
+			switch r.Root {
+			case "vars":
+				if _, ok := c.Vars[name]; !ok {
+					add("%s: %s reads vars.%s, which is not defined", where, ctx, name)
+				}
+			case "params":
+				if _, ok := f.Params[name]; !ok {
+					add("%s: %s reads params.%s, which the flow does not declare", where, ctx, name)
+				}
+			case "fail":
+				if kind != "on_fail" {
+					add("%s: %s reads fail, which is only set in on_fail", where, ctx)
+				} else if name != "step" && name != "error" {
+					add("%s: %s reads fail.%s; fail has step and error", where, ctx, name)
+				}
+			case "reg":
+				// In a graph lintDAG checks that the register comes from a needed step.
+				if (kind == "on_fail" || !f.IsDAG()) && !registered[name] {
+					add("%s: %s uses register %q, which no earlier step registers", where, ctx, name)
+				} else if len(r.Path) > 1 && r.Path[1] == "out" && sensitive[name] {
+					add("%s: %s uses the output of sensitive register %q; sensitive values can only be sent with interact send_reg", where, ctx, name)
+				}
+			case "steps":
+				switch {
+				case !stepIDs[name]:
+					add("%s: %s refers to step id %q, which no step has", where, ctx, name)
+				case len(r.Path) < 3 || r.Path[1] != "outputs":
+				case secretOuts[name][r.Path[2]]:
+					add("%s: %s uses sensitive output %s.%s; send it with send_reg: %s.%s instead", where, ctx, name, r.Path[2], name, r.Path[2])
+				case !outputs[name][r.Path[2]]:
+					add("%s: %s uses output %q of step %q, which that step does not declare in outputs", where, ctx, r.Path[2], name)
+				}
+			}
+		}
+	}
 	// A browser session name may use templates (e.g. web-{{.params.host}}) so one flow can keep
 	// a session per target; the rendered name is validated when the step runs.
 	checkState := func(ctx, state string) {
@@ -332,7 +390,6 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			add("%s: check.expires_layout requires check.expires", where)
 		}
 	}
-	registered := map[string]bool{}
 	if f.IsDAG() {
 		// Order in the list does not matter in a graph: lintDAG checks that registers come
 		// from needed steps instead.
@@ -383,7 +440,7 @@ func lintFlow(c *Config, name string, f *Flow, add func(string, ...any)) {
 			if s.Name != "" {
 				ctx += "(" + s.Name + ")"
 			}
-			checkTmpl(ctx+".when", s.When)
+			checkWhen(ctx+".when", kind, s.When)
 			if s.Retry != nil && s.Retry.Times < 0 {
 				add("%s: %s.retry.times must not be negative", where, ctx)
 			}

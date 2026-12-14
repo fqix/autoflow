@@ -10,6 +10,7 @@ import (
 	"github.com/heimdalr/dag"
 
 	"github.com/fqix/autoflow/internal/tmpl"
+	"github.com/fqix/autoflow/internal/when"
 )
 
 // regRefRe finds register references in templates: {{.reg.NAME.out}}, {{.reg.NAME.rc}}.
@@ -80,9 +81,9 @@ func Ancestors(steps []Step) []map[int]bool {
 	return anc
 }
 
-// stepRegRefs lists the registers a step reads: in templates and through send_reg.
+// stepRegRefs lists the registers a step reads: in templates, in when and through send_reg.
 func stepRegRefs(s Step) []string {
-	var refs []string
+	refs := whenRefs(s, "reg")
 	for _, t := range stepTexts(s) {
 		for _, m := range regRefRe.FindAllStringSubmatch(t, -1) {
 			refs = append(refs, m[1])
@@ -186,9 +187,22 @@ func lintDAG(c *Config, name string, f *Flow, add func(string, ...any)) {
 	}
 }
 
-// stepTexts returns every template string of a step.
+// whenRefs returns what a step's when reads under root (reg or steps). An expression that
+// does not compile is lint's to report.
+func whenRefs(s Step, root string) []string {
+	refs, _ := when.Refs(s.When)
+	var names []string
+	for _, r := range refs {
+		if r.Root == root {
+			names = append(names, r.Path[0])
+		}
+	}
+	return names
+}
+
+// stepTexts returns every template string of a step (when is an expression, see whenRefs).
 func stepTexts(s Step) []string {
-	texts := []string{s.When, s.Run.Shell, s.Cwd}
+	texts := []string{s.Run.Shell, s.Cwd}
 	texts = append(texts, s.Run.Argv...)
 	for _, k := range sortedKeys(s.Env) { // sorted: lint reports in this order
 		texts = append(texts, s.Env[k])
@@ -232,10 +246,10 @@ func stepTexts(s Step) []string {
 // stepsIDRe finds {{.steps.ID...}} references.
 var stepsIDRe = regexp.MustCompile(`\.steps\.([A-Za-z][A-Za-z0-9_-]*)`)
 
-// StepIDRefs lists the step ids a step reads: {{.steps.<id>...}} in templates and
-// send_reg: <id>.<key>.
+// StepIDRefs lists the step ids a step reads: {{.steps.<id>...}} in templates, steps.<id>
+// in when and send_reg: <id>.<key>.
 func StepIDRefs(s Step) []string {
-	var refs []string
+	refs := whenRefs(s, "steps")
 	for _, t := range stepTexts(s) {
 		for _, m := range stepsIDRe.FindAllStringSubmatch(t, -1) {
 			refs = append(refs, m[1])

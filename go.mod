@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/creack/pty v1.1.24
+	github.com/expr-lang/expr v1.18.2
 	github.com/gopasspw/gopass v1.17.8
 	github.com/heimdalr/dag v1.5.1
 	github.com/mxschmitt/playwright-go v0.6401.0

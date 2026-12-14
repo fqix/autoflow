@@ -51,7 +51,7 @@ flows:
       # Skipped here, because the cache check fails.
       - id: notify
         needs: [summary]
-        when: '{{eq .reg.cache.rc 0}}'      # still allowed: cache is an ancestor via summary
+        when: 'reg.cache.rc == 0'           # still allowed: cache is an ancestor via summary
         run: [sh, -c, 'echo "ready: $1"', sh, "{{.reg.report.out}}"]
 
     on_fail:

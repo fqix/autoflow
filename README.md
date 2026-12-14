@@ -112,7 +112,7 @@ flows:
       - name: optional display name
         run: "shell command"       # a string runs via /bin/sh -c; a list is exec'd directly (recommended)
         register: out              # later: {{.reg.out.out}} / {{.reg.out.rc}}
-        when: '{{contains .reg.x.out "y"}}'   # skipped when it renders to "", false, 0 or no
+        when: 'reg.x.out contains "y"'      # an expression; the step runs when it is true (see Conditions)
         retry: {times: 2, delay: 5s}
         timeout: 30s
         ignore_error: false              # true: keep going; register still records rc / out of the failure
@@ -149,7 +149,7 @@ String-form commands (`run`, `interact.run`, `check.run`, the same in `on_fail`,
 | Command | Description |
 |---|---|
 | `autoflow list` | list flows, parameters and inventory groups |
-| `autoflow lint` | validate references, regexps, templates, shell syntax, parameter constraints and cycles |
+| `autoflow lint` | validate references, regexps, templates, `when` expressions, shell syntax, parameter constraints and cycles |
 | `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise; shows when the session expires if the check has `expires` / `expires_in` |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
 | `autoflow secrets check [name...]` | verify secret sources, printing only source and length |
@@ -315,10 +315,26 @@ otp_key: otp-master
 
 ## Advanced flows
 
+### Conditions (when)
+
+```yaml
+  - run: [kubectl, cordon, "{{.params.node}}"]
+    when: 'params.node != "" && reg.nodes.out contains "NotReady"'
+  - run: [./rollback.sh]
+    when: 'steps.deploy.outcome == "failure" || reg.probe.rc != 0'
+```
+
+- `when` is an [expr](https://expr-lang.org) expression, not a template. The step runs only when it is `true`; an expression that is not a boolean fails lint, so test a value explicitly: `params.host != ""`, not `params.host`.
+- It reads `vars.<name>`, `params.<name>`, `reg.<name>.rc` / `.out`, `steps.<id>.outcome` / `.rc` / `.outputs.<key>` and, in `on_fail`, `fail.step` / `fail.error`. Write `steps["my-id"]` for an id with `-`. Names are written out, never computed, so lint knows which steps and registers a step depends on: it rejects names that do not exist, and in a graph a step has to `needs` what its `when` reads.
+- It never sees a secret: not the output of a sensitive register, not a sensitive output, not a password entry.
+- Reading the register of a step that did not run is an error, not `rc == 0`.
+- `--dry-run` evaluates a `when` that reads only `vars` and `params`; one that reads `reg` or `steps` shows ❓.
+- Operators include `== != < <= > >=`, `&& || !` (or `and or not`), `contains`, `startsWith`, `endsWith`, `matches` (a regexp) and `in`. A `when` written as a template, the earlier form (`'{{eq .reg.x.rc 0}}'`), fails lint with the rewrite (`reg.x.rc == 0`).
+
 ### Cleanup (on_fail)
 
 - `on_fail` steps run in order when a step fails (after its retries) or the check still fails afterwards, and also after Ctrl-C.
-- Templates can use `{{.fail.step}}`, `{{.fail.error}}` and earlier `.reg` values.
+- Templates can use `{{.fail.step}}`, `{{.fail.error}}` and earlier `.reg` values; `when` reads them as `fail.step` and `fail.error`.
 - A failing cleanup step is logged as 🟡 and the next one still runs; the flow returns the original error.
 
 ### Environment and working directory (env / cwd)
@@ -355,9 +371,9 @@ steps:
 ```
 
 - Format: `key=value` per line, or `key<<DELIM` ... `DELIM` for multi-line values.
-- `{{.steps.<id>.outcome}}` is `success`, `failure`, `cancelled` or `skipped`, and `.rc` the exit status, so `when` and `on_fail` can branch on any earlier step.
+- `{{.steps.<id>.outcome}}` (`steps.<id>.outcome` in `when`) is `success`, `failure`, `cancelled` or `skipped`, and `.rc` the exit status, so `when` and `on_fail` can branch on any earlier step.
 - A declared output that was not written fails the step. `sensitive_outputs: [key]` keeps a value out of templates and logs; send it with `send_reg: <id>.<key>`.
-- Lint checks every `{{.steps...}}` reference. Example: [examples/outputs.yaml](examples/outputs.yaml).
+- Lint checks every `{{.steps...}}` reference, and every `steps...` read in `when`. Example: [examples/outputs.yaml](examples/outputs.yaml).
 
 ### Dependency graphs (needs)
 
