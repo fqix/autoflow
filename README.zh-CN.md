@@ -142,12 +142,14 @@ flows:
 
 模板是 Go `text/template`，引用不存在的 key 会报错。可用数据：`.vars`、`.params`、`.reg`、`.steps`、`.fail`（仅 `on_fail`）和 `.pass`（已保存登录的用户名和网址，见[密码](#密码)）。可用函数：`env`、`contains`、`hasPrefix`、`hasSuffix`、`trim`、`lower`、`upper`，以及 `quote`（生成 shell 单引号字面量，在字符串形式的命令里拼接参数时使用）。
 
+字符串形式的命令（`run`、`interact.run`、`check.run`、`on_fail` 里的同类字段，以及 `command` 秘密来源）运行时仍用 `/bin/sh -c`，但 `autoflow lint` 会先按 bash 语法解析，报错带行号和列号。解析前每个 `{{...}}` 会换成等长的占位词，所以靠模板生成 shell 语法本身（不成对的引号、`fi` 等）也会报错，这类命令请改用数组形式。
+
 ## 命令与退出码
 
 | 命令 | 说明 |
 |---|---|
 | `autoflow list` | 列出 flow、参数和 inventory 分组 |
-| `autoflow lint` | 校验引用、正则、模板、参数约束、ensure 循环 |
+| `autoflow lint` | 校验引用、正则、模板、shell 语法、参数约束和循环依赖 |
 | `autoflow check <flow> [-p k=v]` | 只执行 check：满足退出 0，不满足退出 1；check 配了 `expires` / `expires_in` 时显示会话到期时间 |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | 执行；`--force` 忽略顶层 check |
 | `autoflow secrets check [name...]` | 验证秘密来源，只显示来源和长度 |

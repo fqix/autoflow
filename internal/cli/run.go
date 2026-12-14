@@ -329,7 +329,7 @@ func newLintCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "lint",
 		Short: "validate the config",
-		Long:  "Validate the config: references, regexps, templates, parameter constraints and ensure cycles.",
+		Long:  "Validate the config: references, regexps, templates, the shell syntax of string commands (parsed as bash), parameter constraints, and needs and ensure cycles.",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			cfg, err := a.loadConfig()
