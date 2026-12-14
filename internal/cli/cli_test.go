@@ -259,22 +259,6 @@ func mustLoad(t *testing.T, doc string) *config.Config {
 	return c
 }
 
-// keep, status and service were removed: they say so instead of "unknown command", and a
-// config that still has their sections fails lint with the same explanation.
-func TestCLIRemovedKeepCommands(t *testing.T) {
-	for _, cmd := range []string{"keep", "status", "service", "launchd"} {
-		// With the options an installed service definition passed: they must not be parsed.
-		code, out, errs := run(cmd, "-c", "/nonexistent", "--state", "/tmp/keep.json", "--once")
-		if code != exitUsage || out != "" || !strings.Contains(errs, "autoflow "+cmd+" was removed") {
-			t.Errorf("%s: %d %q %q", cmd, code, out, errs)
-		}
-	}
-	cfg := writeConfig(t, "flows: {a: {check: {run: \"true\"}, steps: [{run: \"true\"}]}}\nkeep: [{flow: a}]\n")
-	if code, _, errs := run("run", "a", "-c", cfg); code != exitUsage || !strings.Contains(errs, "keep: autoflow keep was removed") {
-		t.Fatalf("a config with a keep section: %d %s", code, errs)
-	}
-}
-
 func TestLeft(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		45 * time.Second:                      "45s left",

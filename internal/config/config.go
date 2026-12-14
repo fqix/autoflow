@@ -33,10 +33,6 @@ type Config struct {
 	// identities, for gopass sources and autoflow gopass. Without it the passphrase is asked
 	// for on the terminal when gopass would otherwise ask through pinentry.
 	GopassKey string `yaml:"gopass_key"`
-	// Keep and Notify configured `autoflow keep`, which was removed. They are still read so
-	// that lint can say so instead of the YAML decoder reporting an unknown field.
-	Keep   yaml.Node `yaml:"keep"`
-	Notify yaml.Node `yaml:"notify"`
 
 	// origin records which file defined each var / secret / flow, for error messages.
 	origin map[string]string
@@ -629,12 +625,6 @@ func (c *Config) merge(o *Config, file string) error {
 		}
 		c.GopassKey = o.GopassKey
 		c.origin["gopass_key/"] = file
-	}
-	if !o.Keep.IsZero() {
-		c.Keep = o.Keep
-	}
-	if !o.Notify.IsZero() {
-		c.Notify = o.Notify
 	}
 	for _, k := range sortedKeys(o.Inventory) {
 		v := o.Inventory[k]

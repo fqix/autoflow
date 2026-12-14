@@ -78,31 +78,3 @@ func TestEval(t *testing.T) {
 		t.Fatalf("a register that was never set must be an error, not rc 0: %v", err)
 	}
 }
-
-func TestFromTemplate(t *testing.T) {
-	for in, want := range map[string]string{
-		`{{.params.host}}`:                         `params.host != ""`,
-		`{{ .reg.x.rc }}`:                          `reg.x.rc != 0`,
-		`{{not .params.host}}`:                     `params.host == ""`,
-		`{{eq .reg.cache.rc 0}}`:                   `reg.cache.rc == 0`,
-		`{{ne .reg.first.rc 0}}`:                   `reg.first.rc != 0`,
-		`{{eq .steps.a.outcome "success"}}`:        `steps.a.outcome == "success"`,
-		`{{contains .reg.nodes.out "NotReady"}}`:   `reg.nodes.out contains "NotReady"`,
-		`{{and .params.a (eq .reg.x.rc 0)}}`:       `(params.a != "") && (reg.x.rc == 0)`,
-		`{{or (hasPrefix .vars.v "p") .params.f}}`: `(vars.v startsWith "p") || (params.f != "")`,
-		`{{not (eq .params.a "x")}}`:               `!(params.a == "x")`,
-		`{{eq (or .params.a .params.b) "x"}}`:      "",
-		`{{if .params.a}}true{{end}}`:              "",
-		`{{.params.a | lower}}`:                    "",
-		`{{index .reg "x"}}`:                       "",
-	} {
-		if got := FromTemplate(in); got != want {
-			t.Errorf("FromTemplate(%q) = %q, want %q", in, got, want)
-		}
-		if want != "" {
-			if _, err := Compile(want); err != nil {
-				t.Errorf("rewrite of %q does not compile: %v", in, err)
-			}
-		}
-	}
-}

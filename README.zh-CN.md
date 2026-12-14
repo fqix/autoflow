@@ -384,7 +384,7 @@ otp_key: otp-master
 - 读不到任何秘密：sensitive register 的输出、敏感输出、密码条目都读不到。
 - 读取一个没有执行的步骤的 register 会报错，而不是当成 `rc == 0`。
 - `--dry-run` 会计算只读 `vars` 和 `params` 的 `when`；读了 `reg` 或 `steps` 的显示 ❓。
-- 运算符包括 `== != < <= > >=`、`&& || !`（或 `and or not`）、`contains`、`startsWith`、`endsWith`、`matches`（正则）和 `in`。写成模板的 `when`（以前的写法，如 `'{{eq .reg.x.rc 0}}'`）过不了 lint，报错里会给出改写结果（`reg.x.rc == 0`）。
+- 运算符包括 `== != < <= > >=`、`&& || !`（或 `and or not`）、`contains`、`startsWith`、`endsWith`、`matches`（正则）和 `in`。
 
 ### 失败清理（on_fail）
 

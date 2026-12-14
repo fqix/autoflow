@@ -86,7 +86,7 @@ knows (flows, `-p` names and values, targets, secret names) as `ValidArgsFunctio
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
-| `internal/when` | The `when` condition: an `expr-lang/expr` expression over `Env{Vars, Params, Reg, Steps, Fail}` that must be a boolean. `Compile` type-checks it, `Refs` walks its syntax tree for what it reads (lint and the reference collectors use it), `Eval` runs it for both executors and `on_fail`, `FromTemplate` writes lint's rewrite of a template-style `when`. It never gets `Data.Secret`, `Pass` or a sensitive register's output. |
+| `internal/when` | The `when` condition: an `expr-lang/expr` expression over `Env{Vars, Params, Reg, Steps, Fail}` that must be a boolean. `Compile` type-checks it, `Refs` walks its syntax tree for what it reads (lint and the reference collectors use it), and `Eval` runs it for both executors and `on_fail`. It never gets `Data.Secret`, `Pass` or a sensitive register's output. |
 | `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding via OS tools. |
 
 Things that span several files and are easy to break:
@@ -172,9 +172,7 @@ Things that span several files and are easy to break:
   when the step's context ends. `otp: true` makes it a code source:
   `Secret.ProducesCodes` puts it under the same replay guard as `otp` / `totp` / `cotp`.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
-  was removed on purpose: a login happens only when `run` or `proxy` is invoked. `realMain` and
-  `config.Lint` still recognise the old commands and the `keep` / `notify` config sections, only
-  to say that they are gone.
+  was removed on purpose: a login happens only when `run` or `proxy` is invoked.
 - **Platform differences are data, not build tags.** `Keyring`, `OTPStore` and `qr.Decoder`
   take a `GOOS` value and shell out to OS tools (`security`, `secret-tool`,
   `osascript`, `zbarimg`) through an injectable `Runner` func, so both the macOS and Linux paths

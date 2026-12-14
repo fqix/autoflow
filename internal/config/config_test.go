@@ -220,33 +220,6 @@ func TestGopassKeyOption(t *testing.T) {
 	}
 }
 
-// keep and notify configured the removed `autoflow keep`. A config that still has them loads
-// (from one file or several) and lint names the section instead of an unknown-field error.
-func TestRemovedKeepSections(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("10-flows.yaml", "flows: {a: {check: {run: x}, steps: [{run: y}]}}\nkeep: [{flow: a, interval: 5m}]\n")
-	write("20-notify.yaml", "notify: {run: 'echo hi', on: [disabled]}\n")
-	c, err := Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	errs := Lint(c)
-	if len(errs) != 2 || !strings.Contains(errs[0].Error(), "keep: autoflow keep was removed") || !strings.Contains(errs[1].Error(), "notify: autoflow keep was removed") {
-		t.Fatalf("lint = %v", errs)
-	}
-	write("10-flows.yaml", "flows: {a: {check: {run: x}, steps: [{run: y}]}}\n")
-	write("20-notify.yaml", "vars: {x: y}\n")
-	if c, err = Load(dir); err != nil || len(Lint(c)) != 0 {
-		t.Fatalf("without the sections: %v %v", err, Lint(c))
-	}
-}
-
 func TestLintAcceptsProxyFlow(t *testing.T) {
 	c, err := Parse([]byte(`
 flows:
@@ -407,8 +380,7 @@ func TestLintFindsProblems(t *testing.T) {
 		"send and text":              {"secrets: {s: {env: S}}\nflows: {a: {steps: [{interact: {run: x, answers: [{expect: p, send: s, text: y}]}}]}}", "send, text and send_reg are mutually exclusive"},
 		"bad regex":                  {"flows: {a: {steps: [{interact: {run: x, answers: [{expect: '(', text: y}]}}]}}", "invalid regexp"},
 		"bad template":               {"flows: {a: {steps: [{run: 'echo {{.vars.x'}]}}", "template error"},
-		"when template":              {"flows: {a: {params: {h: {}}, steps: [{run: x, when: '{{.params.h}}'}]}}", `steps[0].when is an expression, not a template; write it as: params.h != ""`},
-		"when template no hint":      {"flows: {a: {steps: [{run: x, when: '{{if .vars.v}}1{{end}}'}]}}", "not a template; drop {{ }} and the leading dots"},
+		"when template":              {"flows: {a: {params: {h: {}}, steps: [{run: x, when: '{{.params.h}}'}]}}", "steps[0].when: "},
 		"when not bool":              {"flows: {a: {params: {h: {}}, steps: [{run: x, when: 'params.h'}]}}", "steps[0].when: expected bool"},
 		"when unknown var":           {"flows: {a: {steps: [{run: x, when: 'vars.nope == \"\"'}]}}", "reads vars.nope, which is not defined"},
 		"when unknown param":         {"flows: {a: {steps: [{run: x, when: 'params.nope == \"\"'}]}}", "reads params.nope, which the flow does not declare"},

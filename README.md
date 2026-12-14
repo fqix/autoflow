@@ -384,7 +384,7 @@ otp_key: otp-master
 - It never sees a secret: not the output of a sensitive register, not a sensitive output, not a password entry.
 - Reading the register of a step that did not run is an error, not `rc == 0`.
 - `--dry-run` evaluates a `when` that reads only `vars` and `params`; one that reads `reg` or `steps` shows ❓.
-- Operators include `== != < <= > >=`, `&& || !` (or `and or not`), `contains`, `startsWith`, `endsWith`, `matches` (a regexp) and `in`. A `when` written as a template, the earlier form (`'{{eq .reg.x.rc 0}}'`), fails lint with the rewrite (`reg.x.rc == 0`).
+- Operators include `== != < <= > >=`, `&& || !` (or `and or not`), `contains`, `startsWith`, `endsWith`, `matches` (a regexp) and `in`.
 
 ### Cleanup (on_fail)
 

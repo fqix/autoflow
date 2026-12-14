@@ -74,13 +74,6 @@ func Lint(c *Config) []error {
 			add("gopass_key: secret %q is a %s source; the gopass passphrase needs a keychain, command or env source", c.GopassKey, src)
 		}
 	}
-	const removed = "%s: autoflow keep was removed, so this section has no effect; delete it (sessions are renewed on demand by autoflow run and autoflow proxy)"
-	if !c.Keep.IsZero() {
-		add(removed, "keep")
-	}
-	if !c.Notify.IsZero() {
-		add(removed, "notify")
-	}
 	for _, name := range c.FlowNames() {
 		// After a handoff the terminal stays with the user until the process exits;
 		// a second handoff in the same run would compete for the same stdin.
@@ -255,83 +248,73 @@ func newFlowLint(c *Config, name string, f *Flow, add func(string, ...any)) *flo
 
 // flow checks the flow's name, that it has steps, what a proxy flow may not have, and its params.
 func (l *flowLint) flow() {
-	c, f, where := l.c, l.f, l.where
+	c, f := l.c, l.f
 	if !nameRe.MatchString(l.name) {
-		l.add("%s: name must start with a letter and contain only letters, digits, _ and -", where)
+		l.add("%s: name must start with a letter and contain only letters, digits, _ and -", l.where)
 	}
 	if len(f.Steps) == 0 {
-		l.add("%s: steps must not be empty", where)
+		l.add("%s: steps must not be empty", l.where)
 	}
 	if f.HasProxy() {
 		if f.Check != nil {
-			l.add("%s: a flow with a proxy step must not have a check (when it passes the flow is skipped and nothing is proxied); put the login it needs behind ensure", where)
+			l.add("%s: a flow with a proxy step must not have a check (when it passes the flow is skipped and nothing is proxied); put the login it needs behind ensure", l.where)
 		}
 		if c.UsesHandoff(l.name) {
-			l.add("%s: a flow with a proxy step cannot use handoff (stdin is the ssh stream, not a terminal)", where)
+			l.add("%s: a flow with a proxy step cannot use handoff (stdin is the ssh stream, not a terminal)", l.where)
 		}
 	}
 	for _, pname := range sortedKeys(f.Params) {
 		p := f.Params[pname]
 		if !nameRe.MatchString(pname) {
-			l.add("%s: param %q name must start with a letter and contain only letters, digits, _ and -", where, pname)
+			l.add("%s: param %q name must start with a letter and contain only letters, digits, _ and -", l.where, pname)
 		}
 		if p.AllowFrom != "" {
 			if _, ok := c.Inventory[p.AllowFrom]; !ok {
-				l.add("%s: param %q: allow_from refers to unknown inventory group %q", where, pname, p.AllowFrom)
+				l.add("%s: param %q: allow_from refers to unknown inventory group %q", l.where, pname, p.AllowFrom)
 			}
 		}
 		if p.Default != "" && p.Restricted() && !slices.Contains(c.Allowed(p), p.Default) {
-			l.add("%s: param %q: default %q is not in allow / allow_from", where, pname, p.Default)
+			l.add("%s: param %q: default %q is not in allow / allow_from", l.where, pname, p.Default)
 		}
 		if p.Required && p.Default != "" {
-			l.add("%s: param %q sets both required and default", where, pname)
+			l.add("%s: param %q sets both required and default", l.where, pname)
 		}
 	}
 }
 
 func (l *flowLint) checkTmpl(ctx, s string) {
-	where := l.where
 	if err := tmpl.Check(s); err != nil {
-		l.add("%s: %s template error: %w", where, ctx, err)
+		l.add("%s: %s template error: %w", l.where, ctx, err)
 	}
 	for _, m := range stepsRefRe.FindAllStringSubmatch(s, -1) {
 		switch {
 		case strings.Contains(m[1], "-"):
-			l.add("%s: %s refers to step %q: templates cannot read an id with '-' after a dot; use an id without '-' (send_reg %s.<key> works either way)", where, ctx, m[1], m[1])
+			l.add("%s: %s refers to step %q: templates cannot read an id with '-' after a dot; use an id without '-' (send_reg %s.<key> works either way)", l.where, ctx, m[1], m[1])
 		case !l.stepIDs[m[1]]:
-			l.add("%s: %s refers to step id %q, which no step has", where, ctx, m[1])
+			l.add("%s: %s refers to step id %q, which no step has", l.where, ctx, m[1])
 		case m[2] == "":
 		case l.secretOuts[m[1]][m[2]]:
-			l.add("%s: %s uses sensitive output %s.%s; send it with send_reg: %s.%s instead", where, ctx, m[1], m[2], m[1], m[2])
+			l.add("%s: %s uses sensitive output %s.%s; send it with send_reg: %s.%s instead", l.where, ctx, m[1], m[2], m[1], m[2])
 		case !l.outputs[m[1]][m[2]]:
-			l.add("%s: %s uses output %q of step %q, which that step does not declare in outputs", where, ctx, m[2], m[1])
+			l.add("%s: %s uses output %q of step %q, which that step does not declare in outputs", l.where, ctx, m[2], m[1])
 		}
 	}
 	for _, m := range regOutRe.FindAllStringSubmatch(s, -1) {
 		if l.sensitive[m[1]] {
-			l.add("%s: %s uses the output of sensitive register %q; sensitive values can only be sent with interact send_reg", where, ctx, m[1])
+			l.add("%s: %s uses the output of sensitive register %q; sensitive values can only be sent with interact send_reg", l.where, ctx, m[1])
 		}
 	}
 }
 
 // checkWhen compiles a when expression and checks what it reads, as checkTmpl does for
-// templates. A when written as a template (the earlier form) gets a rewrite.
+// templates.
 func (l *flowLint) checkWhen(ctx, kind, w string) {
 	if w == "" {
 		return
 	}
-	where := l.where
 	refs, err := when.Compile(w)
-	switch {
-	case err != nil && strings.Contains(w, "{{"):
-		hint := `drop {{ }} and the leading dots, and compare explicitly, e.g. params.host != "" or reg.x.rc == 0`
-		if e := when.FromTemplate(w); e != "" {
-			hint = "write it as: " + e
-		}
-		l.add("%s: %s is an expression, not a template; %s", where, ctx, hint)
-		return
-	case err != nil:
-		l.add("%s: %s: %w", where, ctx, err)
+	if err != nil {
+		l.add("%s: %s: %w", l.where, ctx, err)
 		return
 	}
 	for _, r := range refs {
@@ -339,34 +322,34 @@ func (l *flowLint) checkWhen(ctx, kind, w string) {
 		switch r.Root {
 		case "vars":
 			if _, ok := l.c.Vars[name]; !ok {
-				l.add("%s: %s reads vars.%s, which is not defined", where, ctx, name)
+				l.add("%s: %s reads vars.%s, which is not defined", l.where, ctx, name)
 			}
 		case "params":
 			if _, ok := l.f.Params[name]; !ok {
-				l.add("%s: %s reads params.%s, which the flow does not declare", where, ctx, name)
+				l.add("%s: %s reads params.%s, which the flow does not declare", l.where, ctx, name)
 			}
 		case "fail":
 			if kind != "on_fail" {
-				l.add("%s: %s reads fail, which is only set in on_fail", where, ctx)
+				l.add("%s: %s reads fail, which is only set in on_fail", l.where, ctx)
 			} else if name != "step" && name != "error" {
-				l.add("%s: %s reads fail.%s; fail has step and error", where, ctx, name)
+				l.add("%s: %s reads fail.%s; fail has step and error", l.where, ctx, name)
 			}
 		case "reg":
 			// In a graph lintDAG checks that the register comes from a needed step.
 			if (kind == "on_fail" || !l.f.IsDAG()) && !l.registered[name] {
-				l.add("%s: %s uses register %q, which no earlier step registers", where, ctx, name)
+				l.add("%s: %s uses register %q, which no earlier step registers", l.where, ctx, name)
 			} else if len(r.Path) > 1 && r.Path[1] == "out" && l.sensitive[name] {
-				l.add("%s: %s uses the output of sensitive register %q; sensitive values can only be sent with interact send_reg", where, ctx, name)
+				l.add("%s: %s uses the output of sensitive register %q; sensitive values can only be sent with interact send_reg", l.where, ctx, name)
 			}
 		case "steps":
 			switch {
 			case !l.stepIDs[name]:
-				l.add("%s: %s refers to step id %q, which no step has", where, ctx, name)
+				l.add("%s: %s refers to step id %q, which no step has", l.where, ctx, name)
 			case len(r.Path) < 3 || r.Path[1] != "outputs":
 			case l.secretOuts[name][r.Path[2]]:
-				l.add("%s: %s uses sensitive output %s.%s; send it with send_reg: %s.%s instead", where, ctx, name, r.Path[2], name, r.Path[2])
+				l.add("%s: %s uses sensitive output %s.%s; send it with send_reg: %s.%s instead", l.where, ctx, name, r.Path[2], name, r.Path[2])
 			case !l.outputs[name][r.Path[2]]:
-				l.add("%s: %s uses output %q of step %q, which that step does not declare in outputs", where, ctx, r.Path[2], name)
+				l.add("%s: %s uses output %q of step %q, which that step does not declare in outputs", l.where, ctx, r.Path[2], name)
 			}
 		}
 	}
@@ -429,20 +412,20 @@ func (l *flowLint) guards() {
 }
 
 func (l *flowLint) check() {
-	f, where := l.f, l.where
+	f := l.f
 	if f.Check != nil && f.Check.Browser != nil {
 		b := f.Check.Browser
 		if !f.Check.Run.IsZero() || f.Check.OK != "" || f.Check.NotOK != "" || f.Check.Expires != "" || f.Check.ExpiresIn != "" {
-			l.add("%s: check.browser cannot be combined with check.run / ok / not_ok / expires / expires_in", where)
+			l.add("%s: check.browser cannot be combined with check.run / ok / not_ok / expires / expires_in", l.where)
 		}
 		l.checkState("check.browser.state", b.State)
 		if b.Goto == "" {
-			l.add("%s: check.browser.goto must not be empty", where)
+			l.add("%s: check.browser.goto must not be empty", l.where)
 		}
 		l.checkTmpl("check.browser.goto", b.Goto)
 		l.checkTmpl("check.browser.expect_selector", b.ExpectSelector)
 		if b.ExpectURL == "" && b.ExpectSelector == "" {
-			l.add("%s: check.browser needs expect_url and / or expect_selector", where)
+			l.add("%s: check.browser needs expect_url and / or expect_selector", l.where)
 		}
 		l.checkRe("check.browser.expect_url", b.ExpectURL)
 	} else if f.Check != nil {
@@ -455,20 +438,20 @@ func (l *flowLint) check() {
 				continue
 			}
 			if r, err := regexp.Compile(re); err != nil {
-				l.add("%s: %s invalid regexp: %w", where, ctx, err)
+				l.add("%s: %s invalid regexp: %w", l.where, ctx, err)
 			} else if r.NumSubexp() < 1 {
-				l.add("%s: %s needs at least one capture group; group 1 is the time or duration text", where, ctx)
+				l.add("%s: %s needs at least one capture group; group 1 is the time or duration text", l.where, ctx)
 			}
 		}
 		if f.Check.ExpiresLayout != "" && f.Check.Expires == "" {
-			l.add("%s: check.expires_layout requires check.expires", where)
+			l.add("%s: check.expires_layout requires check.expires", l.where)
 		}
 	}
 }
 
 // order checks what depends on whether the steps run as a graph or in order.
 func (l *flowLint) order() {
-	f, where := l.f, l.where
+	f := l.f
 	if f.IsDAG() {
 		// Order in the list does not matter in a graph: lintDAG checks that registers come
 		// from needed steps instead.
@@ -481,16 +464,16 @@ func (l *flowLint) order() {
 	} else {
 		for i, st := range f.Steps {
 			if st.ID != "" && !nameRe.MatchString(st.ID) {
-				l.add("%s: steps[%d].id %q must start with a letter and contain only letters, digits, _ and -", where, i, st.ID)
+				l.add("%s: steps[%d].id %q must start with a letter and contain only letters, digits, _ and -", l.where, i, st.ID)
 			}
 		}
 		if f.MaxParallel != 0 {
-			l.add("%s: max_parallel only applies when steps use needs", where)
+			l.add("%s: max_parallel only applies when steps use needs", l.where)
 		}
 	}
 	for i, st := range f.OnFail {
 		if len(st.Needs) > 0 || st.ID != "" {
-			l.add("%s: on_fail[%d]: on_fail runs in order; id and needs only apply to steps", where, i)
+			l.add("%s: on_fail[%d]: on_fail runs in order; id and needs only apply to steps", l.where, i)
 		}
 	}
 }
@@ -520,19 +503,18 @@ func (l *flowLint) steps(kind string, steps []Step) {
 }
 
 func (l *flowLint) step(kind, ctx string, s Step, last bool) {
-	where := l.where
 	l.checkWhen(ctx+".when", kind, s.When)
 	if s.Retry != nil && s.Retry.Times < 0 {
-		l.add("%s: %s.retry.times must not be negative", where, ctx)
+		l.add("%s: %s.retry.times must not be negative", l.where, ctx)
 	}
 	if s.Sensitive && (s.Kind() != "run" || s.Register == "") {
-		l.add("%s: %s.sensitive only applies to a run step with register", where, ctx)
+		l.add("%s: %s.sensitive only applies to a run step with register", l.where, ctx)
 	}
 	if kind == "steps" && !l.f.IsDAG() {
 		// In order, a step can only use results of steps before it.
 		for _, ref := range StepIDRefs(s) {
 			if l.stepIDs[ref] && !l.ranBefore[ref] {
-				l.add("%s: %s uses step %q, which has not run yet at this point", where, ctx, ref)
+				l.add("%s: %s uses step %q, which has not run yet at this point", l.where, ctx, ref)
 			}
 		}
 	}
@@ -544,13 +526,13 @@ func (l *flowLint) step(kind, ctx string, s Step, last bool) {
 	}
 	if s.Register != "" {
 		if !nameRe.MatchString(s.Register) {
-			l.add("%s: %s.register name must start with a letter and contain only letters, digits, _ and -", where, ctx)
+			l.add("%s: %s.register name must start with a letter and contain only letters, digits, _ and -", l.where, ctx)
 		}
 		l.registered[s.Register] = true
 	}
 	switch s.Kind() {
 	case "":
-		l.add("%s: %s must set exactly one of run / interact / ensure / browser", where, ctx)
+		l.add("%s: %s must set exactly one of run / interact / ensure / browser", l.where, ctx)
 	case "run":
 		l.checkCmd(ctx+".run", s.Run)
 	case "interact":
@@ -563,12 +545,11 @@ func (l *flowLint) step(kind, ctx string, s Step, last bool) {
 }
 
 func (l *flowLint) stepOutputs(kind, ctx string, s Step) {
-	where := l.where
 	if s.ID == "" {
-		l.add("%s: %s: outputs / sensitive_outputs need an id (they are read as {{.steps.<id>.outputs.<key>}})", where, ctx)
+		l.add("%s: %s: outputs / sensitive_outputs need an id (they are read as {{.steps.<id>.outputs.<key>}})", l.where, ctx)
 	}
 	if kind != "steps" {
-		l.add("%s: %s: outputs only apply to steps, not on_fail", where, ctx)
+		l.add("%s: %s: outputs only apply to steps, not on_fail", l.where, ctx)
 	}
 	switch s.Kind() {
 	case "run", "interact":
@@ -582,35 +563,34 @@ func (l *flowLint) stepOutputs(kind, ctx string, s Step) {
 		}
 		for _, k := range append(append([]string{}, s.Outputs...), s.SensitiveOutputs...) {
 			if !read[k] {
-				l.add("%s: %s: output %q of a browser step needs a read action with as: %s", where, ctx, k, k)
+				l.add("%s: %s: output %q of a browser step needs a read action with as: %s", l.where, ctx, k, k)
 			}
 		}
 	default:
-		l.add("%s: %s: outputs only apply to run, interact and browser steps", where, ctx)
+		l.add("%s: %s: outputs only apply to run, interact and browser steps", l.where, ctx)
 	}
 	seenOut := map[string]bool{}
 	for _, k := range append(append([]string{}, s.Outputs...), s.SensitiveOutputs...) {
 		if !OutputKeyRe.MatchString(k) {
-			l.add("%s: %s: output name %q must start with a letter or _ and contain only letters, digits and _", where, ctx, k)
+			l.add("%s: %s: output name %q must start with a letter or _ and contain only letters, digits and _", l.where, ctx, k)
 		}
 		if seenOut[k] {
-			l.add("%s: %s: output %q is declared twice", where, ctx, k)
+			l.add("%s: %s: output %q is declared twice", l.where, ctx, k)
 		}
 		seenOut[k] = true
 	}
 }
 
 func (l *flowLint) stepEnv(ctx string, s Step) {
-	where := l.where
 	if k := s.Kind(); k != "run" && k != "interact" {
-		l.add("%s: %s: env and cwd only apply to run and interact steps", where, ctx)
+		l.add("%s: %s: env and cwd only apply to run and interact steps", l.where, ctx)
 	}
 	for _, k := range sortedKeys(s.Env) {
 		switch {
 		case !envNameRe.MatchString(k):
-			l.add("%s: %s.env: name %q must start with a letter or _ and contain only letters, digits and _", where, ctx, k)
+			l.add("%s: %s.env: name %q must start with a letter or _ and contain only letters, digits and _", l.where, ctx, k)
 		case k == OutputEnvName:
-			l.add("%s: %s.env: %s is set by autoflow and cannot be overridden", where, ctx, k)
+			l.add("%s: %s.env: %s is set by autoflow and cannot be overridden", l.where, ctx, k)
 		}
 		l.checkTmpl(ctx+".env."+k, s.Env[k])
 	}
@@ -619,33 +599,32 @@ func (l *flowLint) stepEnv(ctx string, s Step) {
 
 // interact checks an interact step; last tells whether it is the last of its list.
 func (l *flowLint) interact(kind, ctx string, s Step, last bool) {
-	where := l.where
 	in := s.Interact
 	l.checkCmd(ctx+".interact.run", in.Run)
 	if in.Handoff && !in.EchoEnabled() {
-		l.add("%s: %s.interact.handoff requires echo (output must be visible after the handoff)", where, ctx)
+		l.add("%s: %s.interact.handoff requires echo (output must be visible after the handoff)", l.where, ctx)
 	}
 	if in.Proxy {
 		if in.Handoff {
-			l.add("%s: %s.interact: proxy and handoff are mutually exclusive", where, ctx)
+			l.add("%s: %s.interact: proxy and handoff are mutually exclusive", l.where, ctx)
 		}
 		if kind != "steps" || !last {
-			l.add("%s: %s.interact.proxy must be the last step of the flow (not in on_fail)", where, ctx)
+			l.add("%s: %s.interact.proxy must be the last step of the flow (not in on_fail)", l.where, ctx)
 		}
 		if s.Retry != nil && s.Retry.Times > 0 {
-			l.add("%s: %s: a proxy step cannot retry (the ssh stream may already be consumed)", where, ctx)
+			l.add("%s: %s: a proxy step cannot retry (the ssh stream may already be consumed)", l.where, ctx)
 		}
 	}
 	// Without answers the step still has something to do when it waits for a
 	// success pattern: start a program, and go on (or hand the terminal over) once
 	// it is ready.
 	if len(in.Answers) == 0 && len(in.Success) == 0 && !in.Proxy {
-		l.add("%s: %s.interact needs answers, or a success pattern to wait for", where, ctx)
+		l.add("%s: %s.interact needs answers, or a success pattern to wait for", l.where, ctx)
 	}
 	for j, a := range in.Answers {
 		actx := fmt.Sprintf("%s.interact.answers[%d]", ctx, j)
 		if a.Expect == "" {
-			l.add("%s: %s.expect must not be empty", where, actx)
+			l.add("%s: %s.expect must not be empty", l.where, actx)
 		}
 		l.checkRe(actx+".expect", a.Expect)
 		n := 0
@@ -656,20 +635,20 @@ func (l *flowLint) interact(kind, ctx string, s Step, last bool) {
 		}
 		switch {
 		case n > 1:
-			l.add("%s: %s: send, text and send_reg are mutually exclusive", where, actx)
+			l.add("%s: %s: send, text and send_reg are mutually exclusive", l.where, actx)
 		case n == 0:
-			l.add("%s: %s must set send (secret name), text (literal) or send_reg (register name)", where, actx)
+			l.add("%s: %s must set send (secret name), text (literal) or send_reg (register name)", l.where, actx)
 		case a.Send != "":
 			if _, ok := l.c.Secrets[a.Send]; !ok {
-				l.add("%s: %s.send refers to unknown secret %q", where, actx, a.Send)
+				l.add("%s: %s.send refers to unknown secret %q", l.where, actx, a.Send)
 			}
 		case a.SendReg != "":
 			if !l.sendRegOK(a.SendReg) {
-				l.add("%s: %s.send_reg refers to register %q, which does not exist or is defined after this step", where, actx, a.SendReg)
+				l.add("%s: %s.send_reg refers to register %q, which does not exist or is defined after this step", l.where, actx, a.SendReg)
 			}
 		}
 		if a.Max < 0 {
-			l.add("%s: %s.max must not be negative", where, actx)
+			l.add("%s: %s.max must not be negative", l.where, actx)
 		}
 	}
 	for j, re := range in.Success {
@@ -698,26 +677,25 @@ func (l *flowLint) browser(bctx string, b *Browser) {
 
 // browserAction checks one action of a browser step and adds the name it reads to readSoFar.
 func (l *flowLint) browserAction(actx string, a BrowserAction, readSoFar map[string]bool) {
-	where := l.where
 	if a.If != nil {
 		if !readSoFar[a.If.Read] {
-			l.add("%s: %s.if.read refers to %q, which no earlier read action of this step reads", where, actx, a.If.Read)
+			l.add("%s: %s.if.read refers to %q, which no earlier read action of this step reads", l.where, actx, a.If.Read)
 		}
 		if a.If.Match == "" {
-			l.add("%s: %s.if.match must not be empty", where, actx)
+			l.add("%s: %s.if.match must not be empty", l.where, actx)
 		}
 		l.checkRe(actx+".if.match", a.If.Match)
 	}
 	switch a.Kind() {
 	case "":
-		l.add("%s: %s must set exactly one of %s", where, actx, BrowserActionKinds)
+		l.add("%s: %s must set exactly one of %s", l.where, actx, BrowserActionKinds)
 	case "select":
 		sl := a.Select
 		if sl.Selector == "" {
-			l.add("%s: %s.select.selector must not be empty", where, actx)
+			l.add("%s: %s.select.selector must not be empty", l.where, actx)
 		}
 		if (sl.Value == "") == (sl.Label == "") {
-			l.add("%s: %s.select must set exactly one of value (the option's value attribute) or label (its text)", where, actx)
+			l.add("%s: %s.select must set exactly one of value (the option's value attribute) or label (its text)", l.where, actx)
 		}
 		l.checkTmpl(actx+".select.selector", sl.Selector)
 		l.checkTmpl(actx+".select.value", sl.Value)
@@ -725,15 +703,15 @@ func (l *flowLint) browserAction(actx string, a BrowserAction, readSoFar map[str
 	case "read":
 		rd := a.Read
 		if rd.Selector == "" {
-			l.add("%s: %s.read.selector must not be empty", where, actx)
+			l.add("%s: %s.read.selector must not be empty", l.where, actx)
 		}
 		l.checkTmpl(actx+".read.selector", rd.Selector)
 		l.checkRe(actx+".read.match", rd.Match)
 		switch {
 		case !OutputKeyRe.MatchString(rd.As):
-			l.add("%s: %s.read.as %q must start with a letter or _ and contain only letters, digits and _", where, actx, rd.As)
+			l.add("%s: %s.read.as %q must start with a letter or _ and contain only letters, digits and _", l.where, actx, rd.As)
 		case readSoFar[rd.As]:
-			l.add("%s: %s.read.as %q is already read by an earlier action of this step", where, actx, rd.As)
+			l.add("%s: %s.read.as %q is already read by an earlier action of this step", l.where, actx, rd.As)
 		}
 		readSoFar[rd.As] = true
 	case "frame":
@@ -742,11 +720,11 @@ func (l *flowLint) browserAction(actx string, a BrowserAction, readSoFar map[str
 		w := a.Window
 		switch {
 		case w.URL != "" && w.Which != "":
-			l.add("%s: %s.window must be a word or {url: regexp}, not both", where, actx)
+			l.add("%s: %s.window must be a word or {url: regexp}, not both", l.where, actx)
 		case w.URL != "":
 			l.checkRe(actx+".window.url", w.URL)
 		case w.Which != "new" && w.Which != "main":
-			l.add("%s: %s.window must be new (a window the actions have not been in), main, or {url: regexp}", where, actx)
+			l.add("%s: %s.window must be new (a window the actions have not been in), main, or {url: regexp}", l.where, actx)
 		}
 	case "goto":
 		l.checkTmpl(actx+".goto", a.Goto)
@@ -758,13 +736,13 @@ func (l *flowLint) browserAction(actx string, a BrowserAction, readSoFar map[str
 		l.checkRe(actx+".wait_url", a.WaitURL)
 	case "press":
 		if a.Press.Selector == "" || a.Press.Key == "" {
-			l.add("%s: %s.press needs selector and key", where, actx)
+			l.add("%s: %s.press needs selector and key", l.where, actx)
 		}
 		l.checkTmpl(actx+".press.selector", a.Press.Selector)
 	case "fill":
 		fl := a.Fill
 		if fl.Selector == "" {
-			l.add("%s: %s.fill.selector must not be empty", where, actx)
+			l.add("%s: %s.fill.selector must not be empty", l.where, actx)
 		}
 		l.checkTmpl(actx+".fill.selector", fl.Selector)
 		n := 0
@@ -775,18 +753,18 @@ func (l *flowLint) browserAction(actx string, a BrowserAction, readSoFar map[str
 		}
 		switch {
 		case n != 1:
-			l.add("%s: %s.fill must set exactly one of send (secret name), text (literal), send_reg (register name) or from (a name read earlier in this step)", where, actx)
+			l.add("%s: %s.fill must set exactly one of send (secret name), text (literal), send_reg (register name) or from (a name read earlier in this step)", l.where, actx)
 		case fl.From != "":
 			if !readSoFar[fl.From] {
-				l.add("%s: %s.fill.from refers to %q, which no earlier read action of this step reads", where, actx, fl.From)
+				l.add("%s: %s.fill.from refers to %q, which no earlier read action of this step reads", l.where, actx, fl.From)
 			}
 		case fl.Send != "":
 			if _, ok := l.c.Secrets[fl.Send]; !ok {
-				l.add("%s: %s.fill.send refers to unknown secret %q", where, actx, fl.Send)
+				l.add("%s: %s.fill.send refers to unknown secret %q", l.where, actx, fl.Send)
 			}
 		case fl.SendReg != "":
 			if !l.sendRegOK(fl.SendReg) {
-				l.add("%s: %s.fill.send_reg refers to register %q, which does not exist or is defined after this step", where, actx, fl.SendReg)
+				l.add("%s: %s.fill.send_reg refers to register %q, which does not exist or is defined after this step", l.where, actx, fl.SendReg)
 			}
 		default:
 			l.checkTmpl(actx+".fill.text", fl.Text)
@@ -795,22 +773,21 @@ func (l *flowLint) browserAction(actx string, a BrowserAction, readSoFar map[str
 }
 
 func (l *flowLint) ensure(ctx string, e *Ensure) {
-	where := l.where
 	target, ok := l.c.Flows[e.Flow]
 	if !ok {
-		l.add("%s: %s.ensure refers to unknown flow %q", where, ctx, e.Flow)
+		l.add("%s: %s.ensure refers to unknown flow %q", l.where, ctx, e.Flow)
 		return
 	}
 	if target.Check == nil {
-		l.add("%s: %s.ensure target flow %q has no check, so it cannot tell whether it is satisfied", where, ctx, e.Flow)
+		l.add("%s: %s.ensure target flow %q has no check, so it cannot tell whether it is satisfied", l.where, ctx, e.Flow)
 	}
 	if target.HasProxy() {
-		l.add("%s: %s.ensure target flow %q has a proxy step; only autoflow proxy can run it", where, ctx, e.Flow)
+		l.add("%s: %s.ensure target flow %q has a proxy step; only autoflow proxy can run it", l.where, ctx, e.Flow)
 	}
 	for _, k := range sortedKeys(e.Params) {
 		v := e.Params[k]
 		if _, ok := target.Params[k]; !ok {
-			l.add("%s: %s.ensure passes param %q, which flow %q does not declare", where, ctx, k, e.Flow)
+			l.add("%s: %s.ensure passes param %q, which flow %q does not declare", l.where, ctx, k, e.Flow)
 		}
 		l.checkTmpl(ctx+".ensure.params."+k, v)
 	}

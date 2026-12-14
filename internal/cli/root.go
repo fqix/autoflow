@@ -126,9 +126,6 @@ func newRootCmd(a *app) *cobra.Command {
 		newGopassCmd(a),
 		newVersionCmd(a),
 	)
-	for _, name := range []string{"keep", "status", "service", "launchd"} {
-		root.AddCommand(newRemovedCmd(a, name))
-	}
 	// cobra's own `completion <shell>` command; like the other groups, it is a usage error
 	// without a shell or with one it does not know.
 	root.InitDefaultCompletionCmd()
@@ -160,23 +157,6 @@ func newVersionCmd(a *app) *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			fmt.Fprintln(a.stdout, "autoflow", buildVersion(a.version))
 			return nil
-		},
-	}
-}
-
-// newRemovedCmd keeps the name of a command that went away with background session
-// keepalive, to say so. Its options are not parsed, so an old service definition that still
-// runs `autoflow keep --state ...` gets this message and not an unknown-option error.
-func newRemovedCmd(a *app, name string) *cobra.Command {
-	return &cobra.Command{
-		Use:                name,
-		Hidden:             true,
-		DisableFlagParsing: true,
-		// Not the root's PersistentPreRunE: nothing is read for a command that does nothing.
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
-		RunE: func(*cobra.Command, []string) error {
-			fmt.Fprintf(a.stderr, "❌ autoflow %s was removed together with background session keepalive; sessions are renewed on demand by autoflow run and autoflow proxy\n", name)
-			return exit(exitUsage)
 		},
 	}
 }
