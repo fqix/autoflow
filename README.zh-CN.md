@@ -576,7 +576,7 @@ go run ./cmd/autoflow lint -c examples           # 仓库里的示例必须始�
   ```
 - 行为有变化时，同时更新两份 README、对应命令的 `--help`，必要时再加一个 [examples/](examples/README.md) 里的示例。
 - 提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/)。
-- PR 用评论合并，和 Prow 一样：维护者 review 后评论 `/lgtm`，同意合并时评论 `/approve`。两个标签都在且检查通过后，PR 以 rebase 方式合并；有新的推送时 `lgtm` 会被去掉。
+- PR 用评论合并，和 Prow 一样：维护者 review 后评论 `/lgtm`（github-actions 随即批准这个 PR），同意合并时评论 `/approve`。两个标签都在且检查通过后，PR 以 rebase 方式合并；有新的推送时 `lgtm` 会被去掉。
 
 ## 致谢
 
