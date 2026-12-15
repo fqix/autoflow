@@ -5,7 +5,8 @@
 #
 # Steps: install tools -> (unit tests) -> build -> Secret Service / QR checks ->
 # real OpenSSH bastion with password + TOTP behind `ProxyCommand autoflow proxy`, the second
-# time with the password and seed in a gopass age store that autoflow sets up itself.
+# time with the password and seed in a KeePass database that autoflow creates and
+# keepassxc-cli reads and changes.
 # SKIP_UNIT=1 skips `go vet` / `go test` (CI runs them in a separate job).
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
@@ -17,11 +18,11 @@ finish() {
 	if [ "$rc" = 0 ]; then echo "✅ $i/$N › $CUR  $d"; else echo "❌ $i/$N › $CUR  $d (rc=$rc)"; FAIL=1; fi
 }
 
-step "install zbar / libsecret / gnome-keyring / openssh"
+step "install zbar / libsecret / gnome-keyring / openssh / keepassxc-cli"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends \
 	zbar-tools qrencode libsecret-tools gnome-keyring dbus dbus-daemon \
-	openssh-server openssh-client libpam-google-authenticator procps >/dev/null 2>&1
+	openssh-server openssh-client libpam-google-authenticator procps keepassxc-minimal >/dev/null 2>&1
 finish $?
 
 step "go vet + go test -race"

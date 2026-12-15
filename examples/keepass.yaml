@@ -1,0 +1,47 @@
+# Passwords and OTP seeds kept in a KeePass database (a .kdbx file), which autoflow reads and
+# writes itself; KeePassXC and the KeePass apps for phones open the same file.
+#
+#   autoflow keepass init                                       # a new KDBX 4 database, the passphrase twice
+#   autoflow keepass set work/bastion                           # the password
+#   autoflow keepass set work/bastion --field UserName --force  # alice
+#   pbpaste | autoflow keepass set work/bastion --field otp --force   # otpauth://totp/...
+#
+# The entry work/bastion (the group work, the title bastion) then holds the fields
+#
+#   Password  the-bastion-password
+#   UserName  alice
+#   otp       otpauth://totp/Bastion:alice?secret=BASE32SEED&issuer=Bastion
+#
+# which is also where KeePassXC puts them, so an entry made there works as well. A database
+# that uses the Argon2id key derivation has to be switched to Argon2d in KeePassXC first.
+#
+# The passphrase comes from keepass.key below; without it autoflow asks on the terminal before
+# the flow starts. Keep it in a keychain item, e.g.
+#   security add-generic-password -s autoflow -a keepass -T "" -w
+version: 1
+
+keepass:
+  key: kp_pass                      # the secret with the database's passphrase
+  # file: ~/Sync/secrets.kdbx       # default: ~/.local/share/autoflow/secrets.kdbx
+  # key_file: ~/.config/autoflow/keepass.key
+
+secrets:
+  kp_pass:        {keychain: {service: autoflow, account: keepass}}
+  kp_bastion_pw:  {keepass: {entry: work/bastion}}               # the entry's Password
+  kp_bastion_otp: {keepass: {entry: work/bastion, otp: true}}    # a TOTP code from its otp field
+  # Another field: {keepass: {entry: work/bastion, field: UserName}}
+
+flows:
+  keepass-bastion:
+    desc: log in to the MFA bastion with the password and OTP seed kept in KeePass (ssh ControlMaster)
+    # The password is only sent to the bastion itself, never through a ProxyJump / ProxyCommand.
+    guards: [{ssh_direct: bastion}]
+    check: {run: [ssh, -O, check, -o, "ControlPath=~/.ssh/cm-%r@%h:%p", bastion]}   # a running master connection means logged in
+    steps:
+      - interact:
+          run: [ssh, -fN, -o, ControlMaster=auto, -o, "ControlPath=~/.ssh/cm-%r@%h:%p", -o, ControlPersist=8h, bastion]
+          answers:
+            - {expect: '(?i)password:\s*$', send: kp_bastion_pw}
+            - {expect: '(?i)(verification code|otp).*:\s*$', send: kp_bastion_otp}
+          fail: ['(?i)permission denied|authentication failed']
+        timeout: 2m

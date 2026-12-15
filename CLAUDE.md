@@ -34,8 +34,8 @@ Tests that skip silently depending on the machine (CI lists them in a "Tests ski
   `go run ./cmd/autoflow browser install`; `AUTOFLOW_BROWSER_TESTS=1` turns "not installed" into a failure
 
 Linux end-to-end tests (real Secret Service, real OpenSSH bastion with password + TOTP behind
-`ProxyCommand autoflow proxy`, once more with both in a gopass age store that `autoflow gopass`
-sets up) run as root in a
+`ProxyCommand autoflow proxy`, once more with both in a KeePass database that `autoflow keepass`
+creates and `keepassxc-cli` reads and changes) run as root in a
 throwaway container:
 
 ```bash
@@ -73,10 +73,10 @@ the image build and e2e fail on that pull request until they follow.
 Request path for `autoflow run`: `cmd/autoflow/main.go` (only `main`, and the `version` that
 release builds inject) → `cli.Main` → the cobra tree (`newRootCmd` in `internal/cli/root.go`) →
 `newRunCmd` → `app.loadConfig` (`config.Load`, which merges a file or a directory of YAML, then
-`config.Lint`) → `flow.Runner`. `otp`, `pass`, `gopass`, `proxy` and `browser` do not use
+`config.Lint`) → `flow.Runner`. `otp`, `pass`, `keepass`, `proxy` and `browser` do not use
 `loadConfig`: `proxy` calls `loadLinted` itself, `otp` and `pass` load the config leniently for
-`otp_key` only (`app.otpStore`), `gopass` leniently for `gopass_key` (and with `loadLinted`
-for `import --secret`), `browser` does not read it.
+`otp_key` only (`app.otpStore`), `keepass` leniently for its `keepass` block (and with
+`loadLinted` for `import --secret`), `browser` does not read it.
 
 `internal/cli` follows the usual cobra layout: one `new...Cmd(a *app)` constructor per command,
 which declares that command's options, its argument count (`cobra.ExactArgs`, ...) and its help.
@@ -92,10 +92,10 @@ knows (flows, `-p` names and values, targets, secret names) as `ValidArgsFunctio
 
 | Package | Role |
 |---|---|
-| `internal/cli` | The command line: the cobra command tree, option parsing, completion callbacks, master key handling (`otpkey.go`), the gopass passphrase (`gopass.go`) and the `otp` / `pass` / `gopass` / `proxy` / `browser` commands. Tests drive it through `Main`. |
+| `internal/cli` | The command line: the cobra command tree, option parsing, completion callbacks, master key handling (`otpkey.go`), the KeePass passphrase (`keepass.go`) and the `otp` / `pass` / `keepass` / `proxy` / `browser` commands. Tests drive it through `Main`. |
 | `internal/config` | YAML types, loading/merging (`KnownFields` on, so unknown keys fail), and all static validation (`lint.go`; `dag.go` with the needs graph on `heimdalr/dag`; `shell.go`, which parses string commands as bash with `mvdan.cc/sh/v3/syntax` after replacing each `{{...}}` by a placeholder of the same length). Executes nothing. |
 | `internal/tmpl` | `text/template` rendering over `Data{Vars, Params, Reg, Steps, Fail, Pass}`; a missing key is an error. `Data.Secret` rides along but templates cannot read it. `Pass` is a lookup, called for the entries a template names (`PassRefs` walks the parse tree). |
-| `internal/secret` | `Resolver` for the secret sources (keychain, cotp, totp, otp, pass, gopass, command, env; `gopass.go` reads through gopass's Go API, `gopassstore.go` sets up an age store and writes entries behind `autoflow gopass`), the platform `Keyring`, `OTPStore` behind `autoflow otp`, `PassStore` behind `autoflow pass` (both on `items`), export / import, and the cross-process `OTPLedger`. |
+| `internal/secret` | `Resolver` for the secret sources (keychain, cotp, totp, otp, pass, keepass, command, env; `keepass.go` reads and writes a KDBX file through gokeepasslib behind `keepass` sources and `autoflow keepass`), the platform `Keyring`, `OTPStore` behind `autoflow otp`, `PassStore` behind `autoflow pass` (both on `items`), export / import, and the cross-process `OTPLedger`. |
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
@@ -165,25 +165,20 @@ Things that span several files and are easy to break:
   The commands that write take the store with `keyToWrite`, so that a new file's key is asked
   for on the terminal when none was given.
   The generic `keychain` source does not use it.
-- **gopass is embedded and quiet, and flows only read it.** A `gopass` source reads the user's
-  gopass store through gopass's Go API (`internal/secret/gopass.go`), never the `gopass`
-  command. Every call gets a `quiet` context (`ctxutil.WithHidden` and friends): gopass prints
-  to the process's stdout, which under `autoflow proxy` is the ssh stream. Flows write, commit
-  and push nothing; only `autoflow gopass` writes (`GopassStore`, through the public `api.Set`).
-  gopass keeps its store setup and age agent in `internal/` packages, so `GopassStore.Init`
-  writes gopass's on-disk format itself (the scrypt-encrypted `~/.config/gopass/age/identities`
-  and the store's `.age-recipients`, X25519 like gopass's own setup); `TestGopassStoreInitWriteRead`
-  opens such a store with gopass's code and has to keep passing on a gopass upgrade.
-  The age passphrase travels like the master key: `opts.needGopassKey` takes it from the secret
-  the config names as `gopass_key`, else asks on `/dev/tty` when the root store is age and
-  gopass's agent is off (`secret.GopassUsesAge`), checks it (`CheckPassphrase`) and passes it
-  on as `Resolver.GopassKey` / `GopassStore.Passphrase`, which put it into the context of
-  `api.New` with `ctxutil.WithAgePassphrase` (the age backend takes it when the store opens).
-  Code that builds a resolver must pass it on (`newResolver`, `secretsCheck`,
-  `readConfiguredKey` for an `otp_key` kept in gopass). Without it gopass unlocks on its own:
-  its agent, else pinentry with no context, so reads go through `untilDone`, which gives up
-  when the step's context ends. `otp: true` makes it a code source:
-  `Secret.ProducesCodes` puts it under the same replay guard as `otp` / `totp` / `cotp`.
+- **A KeePass database is one file, decrypted once and written whole.** `secret.Keepass` decrypts
+  the KDBX file in `Open` (the Argon2 key derivation is the slow part, so `opts.needKeepassKey`
+  opens it once, before a flow starts, and hands the same `Keepass` to every resolver as
+  `Resolver.Keepass`; code that builds a resolver must pass it on, like the master key:
+  `newResolver`, `secretsCheck`, `readConfiguredKey` for an `otp_key` kept in KeePass) and
+  keeps only the entries that `keepass` sources of the config name. The passphrase comes from
+  the secret `keepass.key` names, else `/dev/tty`; there is no agent, so no terminal and no
+  `keepass.key` is an error. Writes go through `Keepass.Update`: lock file, decode, change,
+  encode, atomic rename, refused when the file changed meanwhile (KeePassXC saving) and for
+  KDBX 3 files (gokeepasslib writes KDBX 3 attachments that KeePassXC reads as empty).
+  gokeepasslib takes Argon2id's id for AES-KDF, so `decode` checks the KDF id itself.
+  `KeepassEditor.saveHistory` keeps KeePass's history shape (one `History`, entries without
+  their own history): gokeepasslib does not enforce it, and KeePassXC refuses a file that
+  breaks it. `scripts/e2e/proxycommand.sh` checks both directions against `keepassxc-cli`.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
   was removed on purpose: a login happens only when `run` or `proxy` is invoked.
 - **Platform differences are data, not build tags.** `Keyring`, `OTPStore` and `qr.Decoder`
@@ -203,14 +198,11 @@ Things that span several files and are easy to break:
   putting stubs on `PATH`.
 - `TestExamplesLint` loads every file in `examples/` alone and the directory as a whole: each
   example must be self-contained and names must not clash across files.
-- Tests that open a real gopass store call `isolateGopass` (`internal/secret/gopass_test.go`,
-  `internal/cli/gopass_test.go`): `GOPASS_HOMEDIR` alone is not enough, since gopass also reads
-  `GOPASS_CONFIG`, `PASSWORD_STORE_DIR` and `/etc/gopass/config`; the cli tests point
-  `GOPASS_HOMEDIR` at an empty directory by default. Age stores are set up with
-  `GopassStore.Init` and a low `secret.GopassScryptWorkFactor`, and always get the passphrase:
-  without one gopass asks through pinentry, which on a developer's Mac is a GUI dialog that
-  blocks the test. `scripts/e2e/proxycommand.sh` covers the age store end to end, without the
-  gopass command.
+- The cli tests point `AUTOFLOW_KEEPASS_FILE` at a file that does not exist, so that they never
+  open the developer's KeePass database (`newKeepassFile` gives a test its own). The `secret`
+  and `cli` tests lower `secret.KeepassArgon2Memory` / `KeepassUnlockTime` so that databases
+  open fast. `scripts/e2e/proxycommand.sh` covers a database end to end, with `keepassxc-cli`
+  on the other side.
 
 ## Conventions
 
@@ -220,7 +212,6 @@ Things that span several files and are easy to break:
   with the same meaning, since tests assert on log output.
 - Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`,
   `heimdalr/dag` for the needs and ensure graphs, `mvdan.cc/sh/v3` for its `syntax` parser only,
-  `expr-lang/expr` for `when`, and `gopass`, whose Go API the gopass source embeds and which
-  brings most of the module graph, with `filippo.io/age` for setting up its age store); raw mode is done
+  `expr-lang/expr` for `when`, and `tobischo/gokeepasslib` for KeePass databases); raw mode is done
   with termios ioctls from the standard library rather than `golang.org/x/term`.
 - Commit messages follow Conventional Commits (`feat:`, `docs:`, `ci:`, `refactor:`), in English.

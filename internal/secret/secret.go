@@ -1,5 +1,5 @@
 // Package secret fetches secrets from the keychain, cotp, TOTP, the stores behind
-// `autoflow otp` and `autoflow pass`, a gopass store, a command or an env var.
+// `autoflow otp` and `autoflow pass`, a KeePass database, a command or an env var.
 //
 // Values are returned as []byte; callers Wipe them after use. Error messages never contain secret values.
 package secret
@@ -46,12 +46,9 @@ type Resolver struct {
 	// OTPKey is the master key of the accounts behind otp sources and of the entries behind
 	// pass sources, or nil (see MasterKey).
 	OTPKey *MasterKey
-	// Gopass reads the entries behind gopass sources; nil means gopass itself (see gopassAPI).
-	Gopass GopassReader
-	// GopassKey is the passphrase of the age identities behind gopass sources (see
-	// GopassStore.Passphrase); nil leaves unlocking to gopass.
-	GopassKey []byte
-	gopassMu  sync.Mutex
+	// Keepass is the unlocked KeePass database behind keepass sources; nil when its
+	// passphrase was not given.
+	Keepass *Keepass
 
 	// OTP replay protection: each OTP secret is resolved serially and never returns the previous code again.
 	// Servers such as Teleport reject a reused code when parallel batch logins share one account.
@@ -87,7 +84,7 @@ const (
 // maxDepth bounds secret-to-secret references (lint already rejects self references; this is a backstop).
 const maxDepth = 4
 
-// Resolve returns the secret called name. Sources that produce codes (cotp, totp, otp, gopass
+// Resolve returns the secret called name. Sources that produce codes (cotp, totp, otp, keepass
 // with otp) wait for a code that was not sent yet.
 func (r *Resolver) Resolve(ctx context.Context, name string) ([]byte, error) {
 	s, ok := r.Secrets[name]
@@ -170,8 +167,12 @@ func otpIdentity(s config.Secret) string {
 		return "otp:" + s.OTP.Keychain + "/" + s.OTP.Name
 	case "totp":
 		return "totp:" + s.TOTP.Seed
-	case "gopass":
-		return "gopass:" + s.Gopass.Name + "#" + s.Gopass.Field
+	case "keepass":
+		field := s.Keepass.Field
+		if field == "" {
+			field = "otp" // where KeepassSeed looks without one
+		}
+		return "keepass:" + s.Keepass.Entry + "#" + field
 	}
 	return ""
 }
@@ -259,8 +260,8 @@ func (r *Resolver) fetch(ctx context.Context, s config.Secret, depth int) ([]byt
 		return TOTP(k.Secret, r.Now(), k.Period, k.Digits, k.Algorithm)
 	case "pass":
 		return PassStore{Run: r.Run, GOOS: r.GOOS, Keychain: s.Pass.Keychain, File: r.StoreFile, Key: r.OTPKey}.Get(ctx, s.Pass.Name)
-	case "gopass":
-		return r.fetchGopass(ctx, s.Gopass)
+	case "keepass":
+		return r.fetchKeepass(ctx, s.Keepass)
 	case "command":
 		out, err := r.Run(ctx, nil, "/bin/sh", "-c", s.Command)
 		if err != nil {

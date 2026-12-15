@@ -123,7 +123,7 @@ func newRootCmd(a *app) *cobra.Command {
 		newBrowserCmd(a),
 		newOTPCmd(a),
 		newPassCmd(a),
-		newGopassCmd(a),
+		newKeepassCmd(a),
 		newVersionCmd(a),
 	)
 	// cobra's own `completion <shell>` command; like the other groups, it is a usage error

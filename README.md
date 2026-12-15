@@ -47,7 +47,7 @@ The token is read from its source only when the prompt appears, typed into the p
 - [Features](#features)
 - [Install](#install) · [Quick start](#quick-start)
 - [Configuration reference](#configuration-reference) · [Commands and exit codes](#commands-and-exit-codes)
-- Secrets: [OTP accounts](#otp-accounts) · [Passwords](#passwords) · [gopass](#gopass)
+- Secrets: [OTP accounts](#otp-accounts) · [Passwords](#passwords) · [KeePass](#keepass)
 - [Advanced flows](#advanced-flows) · [Batch runs](#batch-runs)
 - [Security model](#security-model)
 - [Project status](#project-status) · [Contributing](#contributing) · [Acknowledgements](#acknowledgements) · [License](#license)
@@ -93,7 +93,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 - The secret store starts only when the container gets a keyring password, in `AUTOFLOW_KEYRING_PASSWORD` or in the file `AUTOFLOW_KEYRING_PASSWORD_FILE` names: `keychain` / `otp` sources and `autoflow otp` then work as on a Linux desktop. The password unlocks the keyring, or creates it the first time; a wrong one exits with 2. Without the volume the keyring is gone with the container.
 - That password is all that protects the volume: whoever can start the container with it can read what is stored. A [master key](#master-key) still encrypts OTP accounts on top of it.
 - Without a keyring password there is no secret store: use `env` or `command` sources, and a `totp` source for codes. OTP accounts and passwords can also live in a [store file](#store-file) on a volume, which needs the master key but no keyring: `-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`.
-- A `gopass` source needs the store and gopass's configuration on a volume, which `/store` is there for (`-e GOPASS_HOMEDIR=/store/gopass -v autoflow-store:/store`), and its passphrase through `gopass_key`, for example an `env` source; `autoflow gopass init` sets one up there.
+- A `keepass` source needs the database on a volume (`-e AUTOFLOW_KEEPASS_FILE=/store/secrets.kdbx -v autoflow-store:/store`) and its passphrase through `keepass.key`, for example an `env` source; `autoflow keepass init` creates it there.
 - No Chromium and no QR decoder, so no browser steps and no `--qr`. A flow with `handoff` needs `docker run -it`.
 - Mounted files have to be readable by uid 10001.
 
@@ -107,7 +107,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 | `otp add --qr clipboard` | built in | `wl-paste` (Wayland) or `xclip` (X11), plus `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`, `gnome-screenshot`, `spectacle` or ImageMagick `import`, plus `zbarimg` |
 | `browser` steps (web logins) | `autoflow browser install` (Playwright driver + Chromium) | same, plus `--with-deps` for Chromium's system libraries |
-| `gopass` secrets, `autoflow gopass` | built in, no `gopass` command needed | built in, no `gopass` command needed |
+| `keepass` secrets, `autoflow keepass` | built in, no KeePass program needed | built in, no KeePass program needed |
 
 On a headless Linux server, start a Secret Service yourself (for example `gnome-keyring-daemon --unlock` inside `dbus-run-session`).
 
@@ -139,9 +139,10 @@ secrets:                      # exactly one source per secret
   tok:  {command: "gopass show -o x"}                    # stdout, trailing newline removed
   tp:   {otp: {name: teleport}}                          # an account managed by `autoflow otp`
   tpw:  {pass: {name: teleport}}                         # a password managed by `autoflow pass` (see "Passwords")
-  gp:   {gopass: {name: work/vpn, field: user}}          # an entry of the gopass store: its password, a field, or with otp: true a code (see "gopass")
+  kp:   {keepass: {entry: work/vpn, field: UserName}}    # an entry of the KeePass database: its Password, a field, or with otp: true a code (see "KeePass")
 
 otp_key: tok                  # optional: the secret that provides the OTP master key (see "Master key"); nothing is read without it
+keepass: {file: ~/secrets.kdbx, key: pw}   # optional: the KeePass database behind keepass sources and the secret with its passphrase (see "KeePass")
 
 inventory:                    # batch target groups (ssh aliases, kube contexts, ...)
   dev: [host-a, host-b]
@@ -205,7 +206,7 @@ String-form commands (`run`, `interact.run`, `check.run`, the same in `on_fail`,
 | `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
 | `autoflow otp ...` | manage TOTP accounts and their master key, see below |
 | `autoflow pass ...` | manage passwords; export / import passwords and TOTP accounts, see below |
-| `autoflow gopass ...` | set up a gopass age store, write entries, copy autoflow's entries into it, see [gopass](#gopass) |
+| `autoflow keepass ...` | create a KeePass database, write entries, copy autoflow's entries or config secrets into it, see [KeePass](#keepass) |
 | `autoflow completion bash \| zsh \| fish \| powershell` | print a shell completion script |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
@@ -268,7 +269,7 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 - `rotate` re-encrypts with the key in `AUTOFLOW_OTP_KEY_NEW` (or `_NEW_FILE`) and can be repeated after an interruption. There is no way back to plain storage and no recovery: lose the key, and every account has to be enrolled again.
 - A store that was never migrated keeps working without a key.
 
-To skip typing the key, name a secret that holds it with the top-level `otp_key` (any `keychain`, `gopass`, `command` or `env` source). Nothing is read without it, and the `otp` commands read the config (`-c`) for this one setting:
+To skip typing the key, name a secret that holds it with the top-level `otp_key` (any `keychain`, `keepass`, `command` or `env` source). Nothing is read without it, and the `otp` commands read the config (`-c`) for this one setting:
 
 ```yaml
 secrets:
@@ -334,39 +335,42 @@ flows:
 - An encrypted export holds the values as they are stored: only the same master key opens them, and only under the same names. `--plain` decrypts; treat that file like the passwords themselves. An import stores everything under the target store's own key.
 - `autoflow otp key rotate` re-encrypts passwords together with the accounts, and `otp key status` counts them.
 
-## gopass
+## KeePass
 
-A `gopass` source reads an entry of a [gopass](https://github.com/gopasspw/gopass) password store. autoflow embeds gopass's Go API and uses gopass's own configuration and directories, so it needs no `gopass` command: `autoflow gopass` sets up an age store and writes entries, and the `gopass` command, where there is one, sees the same store.
+A `keepass` source reads an entry of a KeePass database (a `.kdbx` file), the format of KeePassXC, KeePass and the KeePass apps for phones. autoflow reads and writes it in-process ([gokeepasslib](https://github.com/tobischo/gokeepasslib)), so it needs no other program: `autoflow keepass` creates a database and writes entries, and KeePassXC opens the same file.
 
 ```bash
-autoflow gopass init                                 # an age store; the passphrase is asked for twice
-autoflow gopass set work/vpn                         # the password (the entry's first line), asked for twice
-autoflow gopass set work/vpn --field user --force    # a "user: ..." line; the value is typed or piped, never an argument
-pbpaste | autoflow gopass set work/vpn --field otpauth --force   # the otpauth:// link that otp: true reads
-autoflow gopass import --all --prefix autoflow/      # copy every autoflow pass / otp entry (--dry-run first)
-autoflow gopass import --secret vpn_pw=work/vpn      # copy a keychain, command or env secret of the config
-autoflow gopass ls                                   # the entry names
+autoflow keepass init                                   # a new KDBX 4 database; the passphrase is asked for twice
+autoflow keepass set work/vpn                           # the password, asked for twice
+autoflow keepass set work/vpn --field UserName --force  # another field; the value is typed or piped, never an argument
+pbpaste | autoflow keepass set work/vpn --field otp --force   # the otpauth:// link that otp: true reads, in KeePassXC's otp field
+autoflow keepass import --all --prefix autoflow/        # copy every autoflow pass / otp entry (--dry-run first)
+autoflow keepass import --secret vpn_pw=work/vpn --secret vpn_seed=work/vpn#otp  # copy keychain, command or env secrets of the config
+autoflow keepass ls                                     # the entry paths
 ```
 
 ```yaml
+keepass:
+  file: ~/Sync/secrets.kdbx                  # optional: else $AUTOFLOW_KEEPASS_FILE, else ~/.local/share/autoflow/secrets.kdbx
+  key: keepass-pw                            # the secret that holds the passphrase (a keychain, command or env source)
+  key_file: ~/.config/autoflow/keepass.key   # optional: a KeePass key file, used with the passphrase
 secrets:
-  vpn_pw:     {gopass: {name: work/vpn}}                 # the entry's password (its first line)
-  vpn_user:   {gopass: {name: work/vpn, field: user}}    # the value of a "user: ..." line
-  vpn_otp:    {gopass: {name: work/vpn, otp: true}}      # a TOTP code from the seed the entry holds
-  otp-master: {gopass: {name: autoflow/otp-key}}         # the OTP master key can live in gopass too
-  gopass-age: {keychain: {service: autoflow, account: gopass-age}}   # the passphrase of the age store
-gopass_key: gopass-age
+  keepass-pw: {keychain: {service: autoflow, account: keepass}}
+  vpn_pw:     {keepass: {entry: work/vpn}}                   # the entry's Password
+  vpn_user:   {keepass: {entry: work/vpn, field: UserName}}  # another field, by its KeePass name
+  vpn_otp:    {keepass: {entry: work/vpn, otp: true}}        # a TOTP code from the seed in the entry's otp field
+  otp-master: {keepass: {entry: autoflow/otp-key}}           # the OTP master key can live in KeePass too
 otp_key: otp-master
 ```
 
-- `autoflow gopass init` sets up gopass's root store where gopass's configuration says it is (`~/.local/share/gopass/stores/root` by default): a new age identity, encrypted with the passphrase, in `~/.config/gopass/age/identities` (an existing one is reused when the passphrase opens it), and the store's `.age-recipients`. The store is a plain directory without git; an existing store is left alone.
-- The passphrase of an age store comes from the secret the top-level `gopass_key` names (a `keychain`, `command` or `env` source), else it is asked for on the terminal (hidden, 1 minute), before a flow starts, and checked right away: a wrong one stops with exit code 2 before anything is sent. autoflow hands it to gopass, so neither gopass's age agent nor pinentry is involved. Without `gopass_key` and without a terminal (under `autoflow proxy` from an IDE, in CI), unlocking is left to gopass: its age agent if `age.agent-enabled` is on and the `gopass` command started it, else pinentry, which fails where no window can appear.
-- A gpg store, or an age store whose agent is turned on, is unlocked by gopass as before (gpg-agent, the age agent); `gopass_key` is then not needed.
-- With `otp: true` the seed is found where `gopass otp` looks for it: the `field` given; else an `otpauth` field, an `otpauth://` line, a `totp` field, and last the password. It is an `otpauth://totp/` link or a bare base32 seed (SHA1, 6 digits, 30 s). autoflow computes the code and never sends the same one twice, as with the other code sources. HOTP entries are refused.
-- Flows only read: nothing is committed or pushed, and gopass prints nothing (its messages would otherwise go to stdout, which is the ssh stream under `autoflow proxy`). `autoflow gopass set` and `import` change an existing entry only with `--force`, and keep its other lines; in a store kept in git they leave their changes uncommitted.
-- A passphrase that gopass asks for itself (pinentry) counts against the step's timeout: when the step times out (or on Ctrl-C) autoflow stops waiting, though the prompt window may stay open until you close it.
-- On a machine where gopass has never run, the first read writes gopass's default configuration (`~/.config/gopass/config`), as the `gopass` command would.
-- `--dry-run` reads nothing; `autoflow secrets check <name>` decrypts and shows the length only. gopass keeps the passphrase and the values it decrypts as Go strings, which cannot be wiped; autoflow wipes its own copies.
+- An entry is named by its path below the root group, groups and title separated by `/`, as `autoflow keepass ls` and `keepassxc-cli` show it. Fields go by their KeePass names (`Title`, `UserName`, `Password`, `URL`, `Notes`) or are custom ones; a missing field is an error, and so is a path that two entries share.
+- The passphrase comes from the secret that `keepass.key` names (a `keychain`, `command` or `env` source), else it is asked for on the terminal (hidden, 1 minute), before a flow starts. The database is decrypted right away, so a wrong passphrase or key file stops with exit code 2 before anything is sent; without `keepass.key` and without a terminal it is an error. A run decrypts the file once (the key derivation takes about half a second for a database that `autoflow keepass init` made) and keeps only the entries that `keepass` sources of the config name.
+- With `otp: true` the seed is in the `otp` field, where KeePassXC keeps it, or in the `field` given: an `otpauth://totp/` link or a bare base32 seed. autoflow computes the code and never sends the same one twice, as with the other code sources.
+- `autoflow keepass init` creates a KDBX 4 database (Argon2d over 64 MiB, tuned to about half a second here, and ChaCha20), locked with the passphrase and with `keepass.key_file` when the config names one (the key file must exist). An existing file is left alone.
+- autoflow opens KDBX 3.1 and 4 databases whose key derivation is Argon2d or AES-KDF. It cannot open one that uses Argon2id (KeePassXC offers it): switch that one to Argon2d in KeePassXC's database security settings. It writes only KDBX 4 databases; a KDBX 3.1 one is read-only until KeePassXC saves it as KDBX 4. The end-to-end tests check both directions against KeePassXC 2.7 (`keepassxc-cli`).
+- `set` and `import` change an existing entry only with `--force`: its earlier state goes into its history, as an edit in KeePassXC does, and its other fields stay. Fields other than `Title`, `UserName`, `URL` and `Notes` are stored protected. The file is replaced atomically under a lock file next to it; when another program changed it in the meantime (KeePassXC saving it), nothing is written: close the database there and try again. `import` writes all its entries or none.
+- `--dry-run` reads nothing; `autoflow keepass import --dry-run` unlocks the database to tell which entries exist, but reads no secret it would copy. `autoflow secrets check <name>` decrypts and shows the length only. gokeepasslib keeps the passphrase and the values as Go strings, which cannot be wiped; autoflow wipes its own copies.
+- From gopass: `gopass` sources, `gopass_key` and `autoflow gopass` were removed after v0.10.0. With the `gopass` command, read each entry through `command` sources (`{command: "gopass show -o teleport"}` for the password, `{command: "gopass show teleport otpauth"}` for the otpauth:// link), copy them with `autoflow keepass import --secret <secret>=<entry> --secret <secret>=<entry>#otp`, check them with `autoflow secrets check`, then point the secrets at `keepass` sources.
 
 ## Advanced flows
 
@@ -545,7 +549,7 @@ autoflow check kube-api --targets dev --json          # batch check, JSON on std
 - A `fail` match, a prompt seen more than `max` times (default 1), or a failed step that already sent a secret is **never retried**: retrying burns OTPs and risks a lockout.
 - An OTP code is never sent twice, within one run or across processes.
 - `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts.
-- [gopass](#gopass) entries are only as safe as the passphrase of the age identities: keep it where `gopass_key` asks you (a keychain item created with `-T ""`) rather than in a variable. If gopass's age agent unlocks the store instead, any process of your user can read it while the agent is unlocked, so give it a timeout.
+- [KeePass](#keepass) entries are only as safe as the database's passphrase (and key file): keep the passphrase where `keepass.key` asks you (a keychain item created with `-T ""`) rather than in a variable, and the database file where only you can read it.
 - Secrets and TOTP seeds live on this machine, so the second factor is as strong as the machine. A [master key](#master-key) keeps the seeds encrypted in the secret store, and stored [passwords](#passwords) always are.
 
 Found a way around one of these? Please report it privately: see [SECURITY.md](SECURITY.md).
@@ -580,7 +584,7 @@ go run ./cmd/autoflow lint -c examples           # the shipped examples must sta
 
 ## Acknowledgements
 
-autoflow stands on [creack/pty](https://github.com/creack/pty) (pseudo-terminals), [cobra](https://github.com/spf13/cobra) (command line), [expr](https://github.com/expr-lang/expr) (`when` conditions), [mvdan/sh](https://github.com/mvdan/sh) (shell syntax checks in lint), [heimdalr/dag](https://github.com/heimdalr/dag) (dependency graphs), [playwright-go](https://github.com/mxschmitt/playwright-go) (browser steps), [age](https://github.com/FiloSottile/age) and [gopass](https://github.com/gopasspw/gopass) (gopass stores), and [yaml.v3](https://github.com/go-yaml/yaml).
+autoflow stands on [creack/pty](https://github.com/creack/pty) (pseudo-terminals), [cobra](https://github.com/spf13/cobra) (command line), [expr](https://github.com/expr-lang/expr) (`when` conditions), [mvdan/sh](https://github.com/mvdan/sh) (shell syntax checks in lint), [heimdalr/dag](https://github.com/heimdalr/dag) (dependency graphs), [playwright-go](https://github.com/mxschmitt/playwright-go) (browser steps), [gokeepasslib](https://github.com/tobischo/gokeepasslib) (KeePass databases), and [yaml.v3](https://github.com/go-yaml/yaml).
 
 ## License
 

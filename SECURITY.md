@@ -52,7 +52,7 @@ These are limits of the design, described in the README, not vulnerabilities:
 - OTP accounts in a store without a master key are plain entries: any process running as
   you can read them from the secret store.
 - A master key or passphrase that the config hands out without asking (`otp_key`,
-  `gopass_key`, `AUTOFLOW_OTP_KEY_FILE`) can be used by any process running as you.
+  `keepass.key`, `AUTOFLOW_OTP_KEY_FILE`) can be used by any process running as you.
 - Secrets and seeds live on the machine that logs in, so the second factor is as strong as
   that machine.
 - A config written to send a secret somewhere does so. autoflow runs the commands a config

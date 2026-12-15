@@ -61,42 +61,42 @@ func (a *app) paramFlagVar(c *cobra.Command) {
 }
 
 type opts struct {
-	config       string
-	params       paramFlag
-	dryRun       bool
-	force        bool
-	targets      string
-	targetParam  string
-	parallel     int
-	failFast     bool
-	json         bool
-	stateDir     string
-	otpKey       *secret.MasterKey // from AUTOFLOW_OTP_KEY / AUTOFLOW_OTP_KEY_FILE
-	otpKeySrc    string            // the variable otpKey came from
-	otpKeyNew    *secret.MasterKey // from AUTOFLOW_OTP_KEY_NEW(_FILE), for otp key rotate
-	otpCfg       *config.Config    // otp commands: the config, if it could be loaded (for otp_key)
-	otpCfgNote   string            // otp commands: why it could not
-	keychain     string
-	storeFile    string // from AUTOFLOW_STORE_FILE: OTP accounts and passwords live in this file
-	gopassKey    []byte // the gopass store's age passphrase, see needGopassKey
-	gopassKeySrc string
-	yes          bool
-	codes        bool
-	qr           string
-	issuer       string
-	account      string
-	algorithm    string
-	digits       int
-	period       int
-	cotpMaster   string
-	verbose      bool
-	withDeps     bool
-	user         string
-	url          string
-	length       int
-	noSymbols    bool
-	plain        bool
-	out          string
+	config      string
+	params      paramFlag
+	dryRun      bool
+	force       bool
+	targets     string
+	targetParam string
+	parallel    int
+	failFast    bool
+	json        bool
+	stateDir    string
+	otpKey      *secret.MasterKey // from AUTOFLOW_OTP_KEY / AUTOFLOW_OTP_KEY_FILE
+	otpKeySrc   string            // the variable otpKey came from
+	otpKeyNew   *secret.MasterKey // from AUTOFLOW_OTP_KEY_NEW(_FILE), for otp key rotate
+	otpCfg      *config.Config    // otp commands: the config, if it could be loaded (for otp_key)
+	otpCfgNote  string            // otp commands: why it could not
+	keychain    string
+	storeFile   string          // from AUTOFLOW_STORE_FILE: OTP accounts and passwords live in this file
+	keepass     *secret.Keepass // the unlocked KeePass database, see needKeepassKey
+	keepassSrc  string
+	yes         bool
+	codes       bool
+	qr          string
+	issuer      string
+	account     string
+	algorithm   string
+	digits      int
+	period      int
+	cotpMaster  string
+	verbose     bool
+	withDeps    bool
+	user        string
+	url         string
+	length      int
+	noSymbols   bool
+	plain       bool
+	out         string
 }
 
 func cmdBatch(ctx context.Context, r *flow.Runner, cfg *config.Config, name string, checkOnly bool, o *opts, stdout, stderr io.Writer) int {
@@ -250,7 +250,7 @@ func secretsCheck(ctx context.Context, cfg *config.Config, names []string, o *op
 	res := secret.NewResolver(cfg.Secrets)
 	res.OTPKey = o.otpKey
 	res.StoreFile = o.storeFile
-	res.GopassKey = o.gopassKey
+	res.Keepass = o.keepass
 	failed := 0
 	for _, n := range names {
 		s, ok := cfg.Secrets[n]
@@ -381,14 +381,13 @@ func newSecretsCmd(a *app) *cobra.Command {
 					all = append(all, n)
 				}
 			}
-			if usesGopass(cfg, cfg.ExpandSecrets(all)) {
-				if err := a.o.needGopassKey(ctx, cfg, a.stderr); err != nil {
-					fmt.Fprintln(a.stderr, "❌", err)
-					return exit(exitUsage)
+			// A passphrase or key that cannot be had is not fatal here: nothing is sent
+			// anywhere, and the check below reports it for each secret that needs it.
+			if usesKeepass(cfg, cfg.ExpandSecrets(all)) {
+				if err := a.o.needKeepassKey(ctx, cfg, false, a.stderr); err != nil {
+					fmt.Fprintln(a.stderr, "🟡", err)
 				}
 			}
-			// A key that cannot be had is not fatal here: nothing is sent anywhere, and the
-			// check below reports it for each secret that needs it.
 			if err := a.o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.ExpandSecrets(all)), false, a.stderr); err != nil && !errors.Is(err, secret.ErrOTPLocked) {
 				fmt.Fprintln(a.stderr, "❌", err)
 				return exit(exitUsage)
@@ -460,10 +459,10 @@ func (a *app) runFlow(name string, checkOnly bool) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if !checkOnly && !o.dryRun {
-		// Only a real run sends secrets: ask for the gopass passphrase and the master key now
+		// Only a real run sends secrets: ask for the KeePass passphrase and the master key now
 		// if the flow's secrets need them and they were not given.
-		if usesGopass(cfg, cfg.FlowSecrets(name)) {
-			if err := o.needGopassKey(ctx, cfg, stderr); err != nil {
+		if usesKeepass(cfg, cfg.FlowSecrets(name)) {
+			if err := o.needKeepassKey(ctx, cfg, false, stderr); err != nil {
 				fmt.Fprintln(stderr, "❌", err)
 				return exitUsage
 			}

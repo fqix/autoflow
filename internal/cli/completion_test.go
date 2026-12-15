@@ -116,7 +116,7 @@ func TestComplete(t *testing.T) {
 		{"completion shells", []string{"completion", ""}, noFiles, "bash fish powershell zsh"},
 		{"another config with -c", []string{"run", "-c", other, ""}, noFiles, "elsewhere"},
 		{"broken config", []string{"run", "-c", "/nonexistent/autoflow", ""}, noFiles, ""},
-		{"removed commands are not offered", []string{"k"}, noFiles, ""},
+		{"removed commands are not offered", []string{"keep"}, noFiles, "keepass"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
