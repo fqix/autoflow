@@ -196,27 +196,15 @@ Every command takes `--help`; options go after the subcommand, and an option a c
 
 ### Alfred (macOS)
 
-`contrib/alfred` is an [Alfred](https://www.alfredapp.com/) workflow (Powerpack). Build it in a clone and open the result to import it:
+`contrib/alfred` is an [Alfred](https://www.alfredapp.com/) workflow (Powerpack): build it in a clone with `contrib/alfred/build.sh` and open `dist/autoflow.alfredworkflow` to import it.
 
-```bash
-contrib/alfred/build.sh            # writes dist/autoflow.alfredworkflow
-open dist/autoflow.alfredworkflow
-```
-
-| Keyword | Lists | Enter |
+| Keyword | Enter | Also |
 |---|---|---|
-| `af` | flows, with their `desc` | runs `autoflow run <flow>`; for a flow with a `check`, ⌘ Enter runs only the check (`autoflow check`) and ⌥ Enter ignores it (`autoflow run --force`) |
-| `otp` | OTP accounts whose name, issuer or account contains the words typed | copies `autoflow otp code <name>`; ⌃ Enter deletes the account (`otp rm`) once a dialog confirms it |
-| `otp add <name>` | ways to add the account | `autoflow otp add <name>` from a QR code on the screen (`--qr screen`), a QR image on the clipboard (`--qr clipboard`), or an otpauth:// link or Base32 seed typed in a dialog |
-| `pw` | logins that have a stored password | copies `autoflow pass show <name>`; ⌃ Enter deletes the password (`pass rm`) once a dialog confirms it |
-| `pw add <name> [user] [URL]` | ways to add the password | `autoflow pass add` with a password typed twice in a dialog, or `autoflow pass gen`, whose password is copied |
+| `af <flow>` | `autoflow run` | for a flow with a `check`: ⌘ runs only the check, ⌥ adds `--force` |
+| `otp <name>` | copies the code (the next one when this one is about to expire) | ⌃ deletes the account; `otp add <name>` adds one from a QR code on the screen or the clipboard, or a typed link or seed |
+| `pw <name>` | copies the password | ⌃ deletes it; `pw add <name> [user] [URL]` stores a typed or a generated one |
 
-The workflow tells how an action went in a notification (`af` also posts one when it starts): the result and the last line of output (on failure the last `❌` line), and appends the whole output to `~/Library/Logs/autoflow-alfred.log`. A code or password goes from autoflow to the pasteboard through a pipe, marked concealed and transient (nspasteboard.org) so that clipboard histories, Alfred's included, skip it, and is cleared after 30 seconds unless something else was copied meanwhile. A password or seed typed in a dialog reaches autoflow on stdin, never as an argument. The icons are drawn in `contrib/alfred/icons/*.svg`; `build.sh` renders them with AppKit. Alfred starts the workflow without a terminal and without your shell profile:
-
-- `autoflow` and the commands that flows run are looked up in `~/.local/bin`, `~/go/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the system directories;
-- variables your shell exports (`AUTOFLOW_CONFIG`, `AUTOFLOW_OTP_KEY_FILE`, `AUTOFLOW_STORE_FILE`, ...) are not seen: set them as the workflow's environment variables in Alfred;
-- the notifications are posted with osascript (Alfred's own do not reach Notification Center on every macOS), so macOS lists them under Script Editor: allow its notifications in System Settings;
-- nothing can be asked on the terminal, so give the master key through `otp_key` and the KeePass passphrase through `keepass.key`, and run flows with `handoff` or without defaults for their parameters from a terminal.
+Results come as notifications, posted with osascript (Alfred's own do not reach Notification Center on every macOS), so macOS lists them under Script Editor, whose notifications have to be allowed in System Settings; flow output goes to `~/Library/Logs/autoflow-alfred.log`. Copied codes and passwords are marked concealed and transient, so clipboard histories skip them, and are cleared after 30 seconds; secrets typed in a dialog reach autoflow on stdin. Alfred runs the workflow without a terminal or your shell profile: `autoflow` is looked up in `~/.local/bin`, `~/go/bin` and Homebrew's folders, exported variables such as `AUTOFLOW_CONFIG` go in the workflow's environment variables, the master key and the KeePass passphrase have to come from `otp_key` and `keepass.key`, and flows with `handoff` or with parameters that have no default stay in the terminal.
 
 ## OTP accounts
 
