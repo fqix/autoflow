@@ -55,7 +55,9 @@ file), and publishes it to
 `docker` commands, no extra actions. The image's entry point is `scripts/docker-entrypoint.sh`:
 given a keyring password it starts a session bus and gnome-keyring before it execs autoflow.
 
-`.github/workflows/lgtm.yml` gives maintainers Prow-style commands: `/lgtm` and `/approve` add the
+`.github/workflows/lgtm.yml` only calls the workflow of the same name in `fqix/.github` (`@main`,
+shared with the other fqix repositories: change it there), which gives maintainers (write access)
+Prow-style commands: `/lgtm` and `/approve` add the
 `lgtm` and `approved` labels (`cancel` after either removes it; `/lgtm` also approves the pull
 request as github-actions, which the repository's Actions settings must allow, and loses that
 approval with its label), a new push removes `lgtm` (where the `pull_request` token may; the merge
