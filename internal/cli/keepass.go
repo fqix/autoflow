@@ -36,7 +36,7 @@ writes only KDBX 4 ones; it changes the file only while no other program has cha
 func newKeepassCmd(a *app) *cobra.Command {
 	c := &cobra.Command{Use: "keepass", Short: "create and write the KeePass database that keepass sources read", Long: keepassLong}
 	group(a, c)
-	c.AddCommand(newKeepassInitCmd(a), newKeepassSetCmd(a), newKeepassImportCmd(a), newKeepassLsCmd(a))
+	c.AddCommand(newKeepassInitCmd(a), newKeepassSetCmd(a), newKeepassImportCmd(a), newKeepassExportCmd(a), newKeepassLsCmd(a))
 	return c
 }
 
@@ -117,6 +117,49 @@ and writes nothing, but unlocks the database to tell which entries exist.`,
 	c.Flags().StringArrayVar(&fromSecrets, "secret", nil, "copy a config secret: <secret>=<entry>[#<field>] (repeatable)")
 	c.Flags().BoolVar(&a.o.force, "force", false, "change entries that KeePass already has")
 	c.Flags().BoolVar(&a.o.dryRun, "dry-run", false, "show what would be written, write nothing")
+	return c
+}
+
+func newKeepassExportCmd(a *app) *cobra.Command {
+	var all bool
+	var prefix string
+	c := &cobra.Command{
+		Use:   "export [name ...]",
+		Short: "write KeePass entries as an export that autoflow pass import reads",
+		Long: `Write KeePass entries as JSON in the format of autoflow pass export, so that autoflow pass
+import reads it: the entry <prefix><name> for each name, or with --all every entry under
+--prefix, called by its path without the prefix (the reverse of keepass import --prefix). An
+entry's Password, UserName and URL become a password entry, its otp field (an otpauth:// link
+or a bare base32 seed) an OTP account of the same name. Notes, other fields, attachments and
+history have no place in an export; their field names are listed on stderr, never values.
+
+autoflow's stores take names of letters, digits, _ . and - that start with a letter: an entry
+whose name is not one (a path with /) stops the export before anything is written, so name the
+entries to export or use --prefix.
+
+The secrets are encrypted with the OTP master key (AUTOFLOW_OTP_KEY, otp_key, or asked for on
+the terminal), exactly as autoflow pass export writes them, so the export can only be imported
+with that key. --plain writes them in the clear: treat that output like the passwords
+themselves. The output goes to stdout, or with --out into a new file that only you can read.`,
+		Example: `  autoflow keepass export --all --prefix af/ --out ~/autoflow-backup.json
+  autoflow keepass export teleport jumpserver | autoflow pass import -`,
+		RunE: func(c *cobra.Command, args []string) error {
+			if !all && len(args) == 0 {
+				fmt.Fprintln(a.stderr, "❌ name the entries to export, or use --all")
+				return exit(exitUsage)
+			}
+			if all && len(args) > 0 {
+				fmt.Fprintln(a.stderr, "❌ --all and entry names cannot be combined")
+				return exit(exitUsage)
+			}
+			return exit(keepassExport(context.Background(), a, args, all, prefix))
+		},
+	}
+	c.Flags().BoolVar(&all, "all", false, "export every entry under --prefix")
+	c.Flags().StringVar(&prefix, "prefix", "", "export the entries under this group path, without it in their names, e.g. af/")
+	c.Flags().BoolVar(&a.o.plain, "plain", false, "write the secrets in the clear")
+	c.Flags().StringVar(&a.o.out, "out", "", "write to this new file (mode 0600) instead of stdout")
+	c.Flags().BoolVar(&a.o.force, "force", false, "replace the file given with --out")
 	return c
 }
 
@@ -409,6 +452,47 @@ func readNewValue(prompt string, stderr io.Writer) ([]byte, error) {
 		return nil, err
 	}
 	return v, nil
+}
+
+func keepassExport(ctx context.Context, a *app, names []string, all bool, prefix string) int {
+	o, stderr := a.o, a.stderr
+	cfg, err := keepassConfig(o.config)
+	if err == nil {
+		err = o.needKeepassKey(ctx, cfg, true, stderr)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitUsage
+	}
+	var key *secret.MasterKey
+	if !o.plain {
+		// The key of autoflow's own store, which is where the export is meant to go.
+		store, err := a.otpStore(ctx, keyAlways)
+		if err != nil {
+			fmt.Fprintln(stderr, "💡 --plain writes the secrets in the clear, without the master key")
+			return exitUsage // otpStore reported why
+		}
+		if key = store.Key; key == nil {
+			fmt.Fprintln(stderr, "❌ encrypting the export needs the OTP master key: set AUTOFLOW_OTP_KEY, name its secret as otp_key, or run in a terminal; --plain writes the secrets in the clear")
+			return exitUsage
+		}
+	}
+	e, notes, err := o.keepass.Export(names, all, prefix, key)
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitFailed
+	}
+	if all && len(e.Passwords) == 0 && len(e.OTP) == 0 {
+		fmt.Fprintf(stderr, "🟡 no entry under the prefix %q has a password or an OTP seed: the export is empty\n", prefix)
+	}
+	for _, n := range notes {
+		mark := "🟡"
+		if strings.HasPrefix(n.Note, "skipped") {
+			mark = "⏩"
+		}
+		fmt.Fprintf(stderr, "%s KeePass entry %s: %s\n", mark, n.Path, n.Note)
+	}
+	return writeExport(e, o, a.stdout, stderr)
 }
 
 // keepassPlan is one entry keepass import writes.

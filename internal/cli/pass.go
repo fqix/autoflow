@@ -457,6 +457,12 @@ func passExport(ctx context.Context, store secret.OTPStore, names []string, o *o
 		fmt.Fprintln(stderr, "❌", err)
 		return passErrCode(err)
 	}
+	return writeExport(e, o, stdout, stderr)
+}
+
+// writeExport writes an export as JSON to stdout or, with --out, to a new private file, and
+// says what it holds.
+func writeExport(e *secret.Export, o *opts, stdout, stderr io.Writer) int {
 	var buf bytes.Buffer
 	defer func() { secret.Wipe(buf.Bytes()) }()
 	enc := json.NewEncoder(&buf)

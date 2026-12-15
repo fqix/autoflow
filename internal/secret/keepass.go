@@ -506,3 +506,115 @@ func argon2Iterations(mem uint64, par uint32, target time.Duration) uint64 {
 	it := uint64(target / max(time.Since(start), time.Millisecond))
 	return min(max(it, 2), 100)
 }
+
+// KeepassNote is something KeepassExport says about an entry: one it left out, or fields
+// of it that the export has no place for. It never holds a value.
+type KeepassNote struct {
+	Path string
+	Note string
+}
+
+// exportedFields are the fields an export carries: the password entry's and the OTP seed.
+var exportedFields = map[string]bool{"Title": true, "UserName": true, "Password": true, "URL": true, "otp": true}
+
+// Export turns entries into an export that `autoflow pass import` reads: the entries
+// prefix+name for names, or with all every entry under prefix, each called by its path
+// without prefix. An entry's Password, UserName and URL become a password entry; its otp
+// field, an otpauth:// link or a bare base32 seed, an OTP account of the same name. With key
+// the secrets are sealed for that master key, as `autoflow pass export` writes them; without
+// it they are in the clear. A name that autoflow's stores cannot hold (letters, digits, _ . -,
+// starting with a letter) is an error for the whole export, so that nothing is left out
+// unnoticed. Notes, other fields, attachments and history have no place in an export:
+// notes name the fields left out, and the entries with neither a password nor a seed.
+func (k *Keepass) Export(names []string, all bool, prefix string, key *MasterKey) (*Export, []KeepassNote, error) {
+	paths := make([]string, 0, len(names))
+	if all {
+		existing, err := k.Names()
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, p := range existing {
+			if strings.HasPrefix(p, prefix) {
+				paths = append(paths, p)
+			}
+		}
+	} else {
+		for _, n := range names {
+			if p := prefix + n; !slices.Contains(paths, p) { // pass import refuses a name twice
+				paths = append(paths, p)
+			}
+		}
+	}
+	var invalid []string
+	for _, p := range paths {
+		if !ValidOTPName(strings.TrimPrefix(p, prefix)) {
+			invalid = append(invalid, p)
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, nil, fmt.Errorf("autoflow cannot store these entries under their names (letters, digits, _ . - only, starting with a letter; no /): %s; name the entries to export, or use --prefix", strings.Join(invalid, ", "))
+	}
+
+	e := &Export{Format: ExportFormat, Passwords: []ExportPass{}, OTP: []ExportOTP{}}
+	if key != nil {
+		e.KeyID = key.ID()
+	}
+	var notes []KeepassNote
+	for _, p := range paths {
+		f, err := k.Entry(p)
+		if err != nil {
+			return nil, nil, err
+		}
+		name := strings.TrimPrefix(p, prefix)
+		pw, seed := f["Password"], f["otp"]
+		if pw == "" && seed == "" {
+			notes = append(notes, KeepassNote{p, "skipped: it has neither a Password nor an otp field"})
+			continue
+		}
+		var dropped []string
+		for field, v := range f {
+			if !exportedFields[field] && v != "" {
+				dropped = append(dropped, field)
+			}
+		}
+		if len(dropped) > 0 {
+			sort.Strings(dropped)
+			notes = append(notes, KeepassNote{p, "left out: " + strings.Join(dropped, ", ")})
+		}
+		if pw != "" {
+			if err := CheckPassword([]byte(pw)); err != nil {
+				return nil, nil, fmt.Errorf("KeePass entry %q: %w", p, err)
+			}
+			x := ExportPass{Name: name, User: f["UserName"], URL: f["URL"], Password: pw}
+			if key != nil {
+				sealed, err := key.SealPass(name, []byte(pw))
+				if err != nil {
+					return nil, nil, fmt.Errorf("encrypt %q: %w", name, err)
+				}
+				x.Password, x.Sealed = "", string(bytes.TrimSpace(sealed))
+			}
+			e.Passwords = append(e.Passwords, x)
+		}
+		if seed != "" {
+			otp, err := ParseOTPInput([]byte(seed), OTPKey{Account: name})
+			if err != nil {
+				return nil, nil, fmt.Errorf("the OTP seed in KeePass entry %q: %w", p, err)
+			}
+			uri := []byte(otp.URI())
+			x := ExportOTP{Name: name, Issuer: otp.Issuer, Account: otp.Account, URI: string(uri)}
+			if key != nil {
+				sealed, err := key.Seal(name, uri)
+				if err != nil {
+					Wipe(uri)
+					Wipe(otp.Secret)
+					return nil, nil, fmt.Errorf("encrypt %q: %w", name, err)
+				}
+				x.URI, x.Sealed = "", string(bytes.TrimSpace(sealed))
+			}
+			Wipe(uri)
+			Wipe(otp.Secret)
+			e.OTP = append(e.OTP, x)
+		}
+	}
+	return e, notes, nil
+}

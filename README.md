@@ -206,7 +206,7 @@ String-form commands (`run`, `interact.run`, `check.run`, the same in `on_fail`,
 | `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
 | `autoflow otp ...` | manage TOTP accounts and their master key, see below |
 | `autoflow pass ...` | manage passwords; export / import passwords and TOTP accounts, see below |
-| `autoflow keepass ...` | create a KeePass database, write entries, copy autoflow's entries or config secrets into it, see [KeePass](#keepass) |
+| `autoflow keepass ...` | create a KeePass database, write entries, copy autoflow's entries or config secrets into it and export entries for `autoflow pass import`, see [KeePass](#keepass) |
 | `autoflow completion bash \| zsh \| fish \| powershell` | print a shell completion script |
 
 Exit codes: `0` success, `1` failure, `2` usage or config error, `3` a prompt exceeded `max`, `4` a `fail` pattern matched, `124` timeout.
@@ -346,6 +346,7 @@ autoflow keepass set work/vpn --field UserName --force  # another field; the val
 pbpaste | autoflow keepass set work/vpn --field otp --force   # the otpauth:// link that otp: true reads, in KeePassXC's otp field
 autoflow keepass import --all --prefix autoflow/        # copy every autoflow pass / otp entry (--dry-run first)
 autoflow keepass import --secret vpn_pw=work/vpn --secret vpn_seed=work/vpn#otp  # copy keychain, command or env secrets of the config
+autoflow keepass export --all --prefix autoflow/ --out ~/kp.json   # entries as an export that `autoflow pass import` reads
 autoflow keepass ls                                     # the entry paths
 ```
 
@@ -369,6 +370,7 @@ otp_key: otp-master
 - `autoflow keepass init` creates a KDBX 4 database (Argon2d over 64 MiB, tuned to about half a second here, and ChaCha20), locked with the passphrase and with `keepass.key_file` when the config names one (the key file must exist). An existing file is left alone.
 - autoflow opens KDBX 3.1 and 4 databases whose key derivation is Argon2d or AES-KDF. It cannot open one that uses Argon2id (KeePassXC offers it): switch that one to Argon2d in KeePassXC's database security settings. It writes only KDBX 4 databases; a KDBX 3.1 one is read-only until KeePassXC saves it as KDBX 4. The end-to-end tests check both directions against KeePassXC 2.7 (`keepassxc-cli`).
 - `set` and `import` change an existing entry only with `--force`: its earlier state goes into its history, as an edit in KeePassXC does, and its other fields stay. Fields other than `Title`, `UserName`, `URL` and `Notes` are stored protected. The file is replaced atomically under a lock file next to it; when another program changed it in the meantime (KeePassXC saving it), nothing is written: close the database there and try again. `import` writes all its entries or none.
+- `autoflow keepass export` is the way back: it writes entries in the format of `autoflow pass export` (encrypted with the OTP master key unless `--plain`), so `autoflow pass import` reads it, from a file or a pipe (`autoflow keepass export teleport | autoflow pass import -`). An entry's Password, UserName and URL become a password entry and its `otp` field an OTP account of the same name; Notes, other fields, attachments and history have no place in it, and their field names are listed on stderr. `--prefix` strips a group path, the reverse of `import --prefix`; an entry whose name autoflow's stores cannot hold (a path with `/`) stops the export before anything is written. To back up the database itself, copy the `.kdbx` file: it is encrypted as it is.
 - `--dry-run` reads nothing; `autoflow keepass import --dry-run` unlocks the database to tell which entries exist, but reads no secret it would copy. `autoflow secrets check <name>` decrypts and shows the length only. gokeepasslib keeps the passphrase and the values as Go strings, which cannot be wiped; autoflow wipes its own copies.
 - From gopass: `gopass` sources, `gopass_key` and `autoflow gopass` were removed after v0.10.0. With the `gopass` command, read each entry through `command` sources (`{command: "gopass show -o teleport"}` for the password, `{command: "gopass show teleport otpauth"}` for the otpauth:// link), copy them with `autoflow keepass import --secret <secret>=<entry> --secret <secret>=<entry>#otp`, check them with `autoflow secrets check`, then point the secrets at `keepass` sources.
 

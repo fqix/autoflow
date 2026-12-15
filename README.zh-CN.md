@@ -206,7 +206,7 @@ flows:
 | `autoflow browser install \| status` | 下载 / 检查 `browser` step 使用的 Chromium |
 | `autoflow otp ...` | 管理 TOTP 账号及其主密钥，见下文 |
 | `autoflow pass ...` | 管理密码；导出 / 导入密码和 TOTP 账号，见下文 |
-| `autoflow keepass ...` | 建 KeePass 数据库、写条目、把 autoflow 的条目或配置里的 secret 复制进去，见 [KeePass](#keepass) |
+| `autoflow keepass ...` | 建 KeePass 数据库、写条目、把 autoflow 的条目或配置里的 secret 复制进去，以及把条目导出给 `autoflow pass import`，见 [KeePass](#keepass) |
 | `autoflow completion bash \| zsh \| fish \| powershell` | 输出 shell 补全脚本 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
@@ -346,6 +346,7 @@ autoflow keepass set work/vpn --field UserName --force  # 写别的字段；值�
 pbpaste | autoflow keepass set work/vpn --field otp --force   # 写 otp: true 要读的 otpauth:// 链接，即 KeePassXC 的 otp 字段
 autoflow keepass import --all --prefix autoflow/        # 复制 autoflow pass / otp 的全部条目（先加 --dry-run 看看）
 autoflow keepass import --secret vpn_pw=work/vpn --secret vpn_seed=work/vpn#otp  # 复制配置里 keychain、command 或 env 来源的 secret
+autoflow keepass export --all --prefix autoflow/ --out ~/kp.json   # 把条目导出成 `autoflow pass import` 能读的文件
 autoflow keepass ls                                     # 列出条目路径
 ```
 
@@ -369,6 +370,7 @@ otp_key: otp-master
 - `autoflow keepass init` 新建 KDBX 4 数据库（Argon2d、64 MiB，按本机约半秒调整轮数；加密算法 ChaCha20），用口令加密；配置里写了 `keepass.key_file` 时同时用这个密钥文件（文件必须已经存在）。已有的文件不会被改动。
 - autoflow 能打开密钥派生为 Argon2d 或 AES-KDF 的 KDBX 3.1 和 KDBX 4 数据库，打不开使用 Argon2id 的（KeePassXC 提供这个选项）：请在 KeePassXC 的数据库安全设置里改成 Argon2d。它只写 KDBX 4 数据库；KDBX 3.1 的库只能读，用 KeePassXC 另存为 KDBX 4 后才能写。端到端测试会用 KeePassXC 2.7（`keepassxc-cli`）双向检查兼容性。
 - `set` 和 `import` 只有加 `--force` 才会修改已有条目：修改前的状态放进它的历史记录（和在 KeePassXC 里编辑一样），其他字段保持不变。除 `Title`、`UserName`、`URL`、`Notes` 以外的字段都以受保护方式存储。文件在旁边的锁文件保护下原子替换；如果期间被其他程序改过（比如 KeePassXC 保存了它），就什么都不写：请先在那边关掉数据库再重试。`import` 要么写入全部条目，要么一条都不写。
+- `autoflow keepass export` 是反方向：按 `autoflow pass export` 的格式写出条目（除非加 `--plain`，否则用 OTP 主密钥加密），`autoflow pass import` 可以从文件或管道读取（`autoflow keepass export teleport | autoflow pass import -`）。条目的 Password、UserName、URL 成为一个密码条目，`otp` 字段成为同名的 OTP 账号；Notes、其他字段、附件和历史记录在导出格式里没有位置，会在 stderr 列出被略过的字段名。`--prefix` 去掉分组路径前缀，和 `import --prefix` 相反；autoflow 存储放不下的条目名（带 `/` 的路径）会让整个导出在写出任何东西之前停止。要备份数据库本身，直接复制 `.kdbx` 文件即可，它本身就是加密的。
 - `--dry-run` 什么都不读；`autoflow keepass import --dry-run` 会解锁数据库以判断哪些条目已存在，但不读取要复制的 secret。`autoflow secrets check <名字>` 会解密，但只显示长度。gokeepasslib 把口令和值保存为 Go 字符串，无法清零；autoflow 会清零自己的那份副本。
 - 从 gopass 迁移：`gopass` 来源、`gopass_key` 和 `autoflow gopass` 在 v0.10.0 之后已移除。有 `gopass` 命令的话，用 `command` 来源读出每个条目（密码用 `{command: "gopass show -o teleport"}`，otpauth:// 链接用 `{command: "gopass show teleport otpauth"}`），用 `autoflow keepass import --secret <secret>=<条目> --secret <secret>=<条目>#otp` 复制过去，用 `autoflow secrets check` 核对，再把各个 secret 改成 `keepass` 来源。
 

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,4 +266,91 @@ func otpInput(t *testing.T, content string) {
 	old := otpStdin
 	otpStdin = f
 	t.Cleanup(func() { otpStdin = old; _ = f.Close() })
+}
+
+// keepass export writes what pass import reads: encrypted with the master key, a round trip
+// through a store file gives the same values; --plain is in the clear; a path with / stops it.
+func TestCLIKeepassExport(t *testing.T) {
+	t.Setenv(secret.StoreFileEnv, filepath.Join(t.TempDir(), "store.json")) // never the real keychain
+	keepassInitDB(t)
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	cfg := writeConfig(t, `
+secrets:
+  kk: {env: CLI_KEEPASS_KEY}
+keepass: {key: kk}
+`)
+	passInput(t, cliPassword+"\n")
+	if code, _, errs := run("keepass", "set", "teleport", "-c", cfg); code != exitOK {
+		t.Fatalf("set: %d %q", code, errs)
+	}
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	passInput(t, "otpauth://totp/Teleport:alice?secret="+cliSeed+"&issuer=Teleport\n")
+	if code, _, errs := run("keepass", "set", "teleport", "--field", "otp", "--force", "-c", cfg); code != exitOK {
+		t.Fatalf("set otp: %d %q", code, errs)
+	}
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	passInput(t, "note\n")
+	if code, _, errs := run("keepass", "set", "work/vpn", "--field", "Notes", "-c", cfg); code != exitOK {
+		t.Fatalf("set work/vpn: %d %q", code, errs)
+	}
+
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	if code, _, errs := run("keepass", "export", "-c", cfg); code != exitUsage || !strings.Contains(errs, "or use --all") {
+		t.Fatalf("no names: %d %q", code, errs)
+	}
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	if code, out, errs := run("keepass", "export", "--all", "--plain", "-c", cfg); code != exitFailed || out != "" || !strings.Contains(errs, "work/vpn") {
+		t.Fatalf("--all with a path: %d %q %q", code, out, errs)
+	}
+	// Encrypted needs the master key: none in the environment and no terminal.
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	t.Setenv(secret.MasterKeyEnv, "")
+	_ = os.Unsetenv(secret.MasterKeyEnv) // t.Setenv restores it afterwards
+	typeKey(t, "", errNoTerminal)
+	if code, _, errs := run("keepass", "export", "teleport", "-c", cfg); code != exitUsage || !strings.Contains(errs, "--plain") {
+		t.Fatalf("without a master key: %d %q", code, errs)
+	}
+
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	if code, _, errs := run("keepass", "export", "--all", "--prefix", "nope/", "--plain", "-c", cfg); code != exitOK || !strings.Contains(errs, "the export is empty") {
+		t.Fatalf("an empty --all: %d %q", code, errs)
+	}
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	code, out, errs := run("keepass", "export", "teleport", "--plain", "-c", cfg)
+	var plain secret.Export
+	if err := json.Unmarshal([]byte(out), &plain); code != exitOK || err != nil || plain.Format != secret.ExportFormat ||
+		len(plain.Passwords) != 1 || plain.Passwords[0].Password != cliPassword || len(plain.OTP) != 1 || !strings.Contains(errs, "in the clear") {
+		t.Fatalf("--plain: %d %q %q", code, out, errs)
+	}
+
+	key := newKeyText(t)
+	file := filepath.Join(t.TempDir(), "backup.json")
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	code, out, errs = runKey(t, key, "keepass", "export", "teleport", "--out", file, "-c", cfg)
+	if code != exitOK || out != "" || !strings.Contains(errs, "exported 1 password(s) and 1 OTP account(s) to "+file) {
+		t.Fatalf("export: %d %q %q", code, out, errs)
+	}
+	raw, _ := os.ReadFile(file)
+	if st, _ := os.Stat(file); bytes.Contains(raw, []byte(cliPassword)) || bytes.Contains(raw, []byte(cliSeed)) || st.Mode().Perm() != 0o600 {
+		t.Fatalf("the export is not private and sealed: %s", raw)
+	}
+	t.Setenv("CLI_KEEPASS_KEY", cliKeepassPass)
+	if code, _, errs := runKey(t, key, "keepass", "export", "teleport", "--out", file, "-c", cfg); code != exitFailed || !strings.Contains(errs, "exists already") {
+		t.Fatalf("export over a file: %d %q", code, errs)
+	}
+
+	// Into autoflow's own store (the store file), and read back as pass and otp sources.
+	if code, _, errs := runKey(t, key, "pass", "import", file); code != exitOK {
+		t.Fatalf("pass import: %d %q", code, errs)
+	}
+	back := writeConfig(t, `
+secrets:
+  pw:   {pass: {name: teleport}}
+  code: {otp: {name: teleport}}
+flows: {x: {steps: [{run: "true"}]}}
+`)
+	code, out, errs = runKey(t, key, "secrets", "check", "pw", "code", "-c", back)
+	if code != exitOK || !strings.Contains(squash(out), fmt.Sprintf("pw pass, length %d", len(cliPassword))) || !strings.Contains(squash(out), "code otp, length 6") {
+		t.Fatalf("secrets check after the round trip: %d %q %q", code, out, errs)
+	}
 }
