@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Real OpenSSH: a bastion that asks for a password and a TOTP code (reused codes rejected)
 # in front of a key-only target, reached with `ProxyCommand autoflow proxy`. Runs as root
-# in a throwaway container (see run.sh): it creates users alice and bob and starts two sshd.
-# bob's password and TOTP seed live in a gopass age store that autoflow sets up, and he has
-# his own login rate limit at the bastion.
+# in a throwaway container (see run.sh): it creates users alice and carol and starts two sshd.
+# carol's password and TOTP seed live in a KeePass database that autoflow creates and
+# KeePassXC reads and changes too; she has her own login rate limit at the bastion.
 set -u
 ok=0; bad=0
 check() {
@@ -12,7 +12,7 @@ check() {
 	if "$@"; then echo "  ✅ $name  $(( $(date +%s) - t0 ))s"; ok=$((ok+1)); else echo "  ❌ $name  $(( $(date +%s) - t0 ))s"; bad=$((bad+1)); fi
 }
 SEED=JBSWY3DPEHPK3PXP # public demo seed
-SEED_BOB=KRUGKIDROVUWG2ZA # another one, for bob
+SEED_CAROL=MFRGGZDFMZTWQ2LK # another one, for carol
 W=$(mktemp -d); cd "$W" || exit 1
 
 # --- servers
@@ -20,15 +20,15 @@ id alice >/dev/null 2>&1 || useradd -m -s /bin/bash alice
 echo 'alice:bastion-pw' | chpasswd
 printf '%s\n" RATE_LIMIT 10 30\n" WINDOW_SIZE 1\n" DISALLOW_REUSE\n" TOTP_AUTH\n' $SEED > /home/alice/.google_authenticator
 chown alice: /home/alice/.google_authenticator; chmod 400 /home/alice/.google_authenticator
-id bob >/dev/null 2>&1 || useradd -m -s /bin/bash bob
-echo 'bob:bob-pw' | chpasswd
-printf '%s\n" RATE_LIMIT 10 30\n" WINDOW_SIZE 1\n" DISALLOW_REUSE\n" TOTP_AUTH\n' $SEED_BOB > /home/bob/.google_authenticator
-chown bob: /home/bob/.google_authenticator; chmod 400 /home/bob/.google_authenticator
+id carol >/dev/null 2>&1 || useradd -m -s /bin/bash carol
+echo 'carol:carol-pw' | chpasswd
+printf '%s\n" RATE_LIMIT 10 30\n" WINDOW_SIZE 1\n" DISALLOW_REUSE\n" TOTP_AUTH\n' $SEED_CAROL > /home/carol/.google_authenticator
+chown carol: /home/carol/.google_authenticator; chmod 400 /home/carol/.google_authenticator
 cp /etc/pam.d/sshd /etc/pam.d/sshd-bastion; echo 'auth required pam_google_authenticator.so' >> /etc/pam.d/sshd-bastion
 mkdir -p /run/sshd; ssh-keygen -A >/dev/null
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"
 install -d -o alice -m 700 /home/alice/.ssh; install -o alice -m 600 "$W/key.pub" /home/alice/.ssh/authorized_keys
-install -d -o bob -m 700 /home/bob/.ssh; install -o bob -m 600 "$W/key.pub" /home/bob/.ssh/authorized_keys
+install -d -o carol -m 700 /home/carol/.ssh; install -o carol -m 600 "$W/key.pub" /home/carol/.ssh/authorized_keys
 cat > "$W/bastion.conf" <<C
 Port 2222
 ListenAddress 127.0.0.1
@@ -79,24 +79,24 @@ Host target target-cm
   LogLevel ERROR
 Host target
   ProxyCommand autoflow proxy jump -c $W/af.yaml --state-dir $W/state -p via=bastion -p target=%h:%p
-Host bastion-gp
+Host bastion-kp
   HostName 127.0.0.1
   Port 2222
-  User bob
+  User carol
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
   LogLevel ERROR
-Host target-gp
+Host target-kp
   HostName 127.0.0.1
   Port 2223
-  User bob
+  User carol
   IdentityFile $W/key
   IdentitiesOnly yes
   BatchMode yes
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
   LogLevel ERROR
-  ProxyCommand autoflow proxy jumpgp -c $W/af-gopass.yaml --state-dir $W/state -p target=%h:%p
+  ProxyCommand autoflow proxy jumpkp -c $W/af-keepass.yaml --state-dir $W/state -p target=%h:%p
 Host target-cm
   ProxyCommand autoflow proxy jump -c $W/af.yaml --state-dir $W/state -p via=bastion-cm -p target=%h:%p
 C
@@ -145,60 +145,81 @@ check "wrong OTP fails with a reason and no retry" sh -c "
 	[ \$rc != 0 ] && grep -q '❌ autoflow proxy jump' $W/errw && [ \$(grep -c 'answered secret bastion_otp' $W/errw) = 1 ] || { cat $W/errw; false; }"
 check "the ledger holds hashes only" sh -c "! grep -q $SEED $W/state/otp-ledger.json && ls -l $W/state/otp-ledger.json | grep -q '^-rw-------'"
 
-# --- bob: the password and the TOTP seed in a gopass age store that autoflow sets up and
-# writes, read through the embedded gopass API with the passphrase from gopass_key: neither
-# the gopass command nor its age agent is involved.
-export GOPASS_HOMEDIR=$W/gopass # gopass's config, identities and store all live here
-export GP_AGE=e2e-age-pass
-gpcfg() { # $1: file, $2: extra top-level lines
+# --- carol: the password and the TOTP seed in a KeePass database that autoflow creates and
+# writes, with the passphrase from keepass.key. KeePassXC (keepassxc-cli) reads what autoflow
+# wrote and changes the file, and autoflow reads a database that KeePassXC made.
+export KP_PASS=e2e-keepass-pass
+kpcfg() { # $1: file, $2: extra top-level lines
 	cat > "$1" <<C
 version: 1
 secrets:
-  gp_pw:  {gopass: {name: bastion/bob}}
-  gp_otp: {gopass: {name: bastion/bob, otp: true}}
-  gp_key: {env: GP_AGE}
+  kp_pw:   {keepass: {entry: bastion/carol}}
+  kp_otp:  {keepass: {entry: bastion/carol, otp: true}}
+  kp_user: {keepass: {entry: bastion/carol, field: UserName}}
+  kp_key:  {env: KP_PASS}
 $2
 flows:
-  jumpgp:
-    desc: reach a host behind the bastion as bob, with his credentials in gopass
+  jumpkp:
+    desc: reach a host behind the bastion as carol, with her credentials in KeePass
     params:
       target: {required: true}
     steps:
       - name: tunnel
         timeout: 60s
         interact:
-          run: [ssh, -F, $W/ssh_config, bastion-gp, -W, "{{.params.target}}"]
+          run: [ssh, -F, $W/ssh_config, bastion-kp, -W, "{{.params.target}}"]
           answers:
-            - {expect: '(?i)password:\s*$', send: gp_pw}
-            - {expect: '(?i)verification code:\s*$', send: gp_otp}
+            - {expect: '(?i)password:\s*$', send: kp_pw}
+            - {expect: '(?i)verification code:\s*$', send: kp_otp}
           fail: ['Permission denied']
           echo: false
           proxy: true
 C
 }
-gpcfg "$W/af-gopass.yaml" "gopass_key: gp_key"
-gpcfg "$W/af-gopass-nokey.yaml" ""
-check "gopass: autoflow sets up an age store and writes bob's password and otpauth link" sh -c "
-	autoflow gopass init -c $W/af-gopass.yaml >$W/gp-setup.log 2>&1 &&
-	printf 'bob-pw\n' | autoflow gopass set bastion/bob -c $W/af-gopass.yaml >>$W/gp-setup.log 2>&1 &&
-	printf 'otpauth://totp/Bastion:bob?secret=$SEED_BOB&issuer=Bastion\n' | autoflow gopass set bastion/bob --field otpauth --force -c $W/af-gopass.yaml >>$W/gp-setup.log 2>&1 &&
-	[ \"\$(autoflow gopass ls)\" = bastion/bob ] &&
-	f=\$(find $W/gopass -name bob.age) && grep -q age-encryption.org \$f && ! grep -q -e bob-pw -e $SEED_BOB \$f &&
-	! grep -rq -e $GP_AGE -e AGE-SECRET-KEY $W/gopass || { cat $W/gp-setup.log; false; }"
-check "gopass: no passphrase and no terminal, nothing is sent, the error names gopass_key" sh -c "
-	ssh -F $W/ssh_config -o ProxyCommand='autoflow proxy jumpgp -c $W/af-gopass-nokey.yaml --state-dir $W/state -p target=%h:%p' target-gp true </dev/null 2>$W/gperr; rc=\$?
-	[ \$rc != 0 ] && grep -q 'gopass_key' $W/gperr && ! grep -q 'answered secret' $W/gperr || { cat $W/gperr; false; }"
-check "gopass: a wrong passphrase stops before the login" sh -c "
-	GP_AGE=wrong $S target-gp true 2>$W/gpwrong; rc=\$?
-	[ \$rc != 0 ] && grep -q 'the passphrase does not open' $W/gpwrong && ! grep -q 'answered secret' $W/gpwrong || { cat $W/gpwrong; false; }"
-check "gopass: ssh through the bastion with both from gopass; -v on stderr only" sh -c "
-	$S -o ProxyCommand='autoflow proxy jumpgp -v -c $W/af-gopass.yaml --state-dir $W/state -p target=%h:%p' target-gp 'echo gp-ok' 2>$W/gpverr | grep -q '^gp-ok\$' &&
-	grep -q 'answered secret gp_otp' $W/gpverr && ! grep -q -e bob-pw -e $SEED_BOB -e $GP_AGE $W/gpverr || { cat $W/gpverr; false; }"
-check "gopass: 2 parallel connections, a fresh code for each" sh -c "
-	for i in 1 2; do ($S target-gp 'echo gpar-ok' > $W/gpar\$i 2>&1 &); done
-	sleep 1; while pgrep -f '^autoflow proxy jumpgp' >/dev/null; do sleep 1; done; sleep 1
-	[ \"\$(cat $W/gpar1 $W/gpar2 | grep -c gpar-ok)\" = 2 ] || { cat $W/gpar1 $W/gpar2; false; }"
-unset GOPASS_HOMEDIR GP_AGE
+KP=$W/keepass/secrets.kdbx
+kpcfg "$W/af-keepass.yaml" "keepass: {file: $KP, key: kp_key}"
+kpcfg "$W/af-keepass-nokey.yaml" "keepass: {file: $KP}"
+kx() { echo "$KP_PASS" | keepassxc-cli "$1" -q "${@:2}"; } # keepassxc-cli <command> <args>, passphrase on stdin
+check "keepass: autoflow creates the database and writes carol's password and otpauth link" sh -c "
+	autoflow keepass init -c $W/af-keepass.yaml >$W/kp-setup.log 2>&1 &&
+	printf 'carol-pw\n' | autoflow keepass set bastion/carol -c $W/af-keepass.yaml >>$W/kp-setup.log 2>&1 &&
+	printf 'otpauth://totp/Bastion:carol?secret=$SEED_CAROL&issuer=Bastion\n' | autoflow keepass set bastion/carol --field otp --force -c $W/af-keepass.yaml >>$W/kp-setup.log 2>&1 &&
+	[ \"\$(autoflow keepass ls -c $W/af-keepass.yaml)\" = bastion/carol ] &&
+	! grep -q -e carol-pw -e $SEED_CAROL -e $KP_PASS $KP && ls -l $KP | grep -q '^-rw-------' || { cat $W/kp-setup.log; false; }"
+check "keepass: KeePassXC reads what autoflow wrote: password, TOTP code, Argon2d" bash -c "
+	$(declare -f kx)
+	[ \"\$(kx show $KP bastion/carol -s -a Password)\" = carol-pw ] &&
+	kx show $KP bastion/carol -t | grep -Eq '^[0-9]{6}\$' &&
+	kx db-info $KP | grep -q 'KDF: Argon2d'"
+check "keepass: autoflow reads the file after KeePassXC changed it (a field, a new entry)" bash -c "
+	$(declare -f kx)
+	printf '%s\n' \"\$KP_PASS\" | keepassxc-cli edit -q -u carol $KP bastion/carol &&
+	printf '%s\n%s\n' \"\$KP_PASS\" other-pw | keepassxc-cli add -q -p $KP bastion/other &&
+	autoflow secrets check kp_user kp_pw -c $W/af-keepass.yaml | grep -q 'kp_user.*length 5' &&
+	[ \"\$(autoflow keepass ls -c $W/af-keepass.yaml | tr '\n' ' ')\" = 'bastion/carol bastion/other ' ]"
+check "keepass: autoflow reads a database that KeePassXC created" bash -c "
+	cat > $W/seed.xml <<'X'
+<KeePassFile><Root><Group><Name>Root</Name><Group><Name>work</Name>
+<Entry><String><Key>Title</Key><Value>vpn</Value></String><String><Key>Password</Key><Value ProtectInMemory=\"True\">kx-made-pw</Value></String></Entry>
+</Group></Group></Root></KeePassFile>
+X
+	printf '%s\n%s\n' \"\$KP_PASS\" \"\$KP_PASS\" | keepassxc-cli import -q -p $W/seed.xml $W/kx.kdbx &&
+	printf 'version: 1\nsecrets:\n  k: {env: KP_PASS}\n  v: {keepass: {entry: work/vpn}}\nkeepass: {file: $W/kx.kdbx, key: k}\n' > $W/af-kx.yaml &&
+	autoflow secrets check v -c $W/af-kx.yaml | grep -q 'v.*length 10'"
+check "keepass: no passphrase and no terminal, nothing is sent, the error names keepass.key" sh -c "
+	ssh -F $W/ssh_config -o ProxyCommand='autoflow proxy jumpkp -c $W/af-keepass-nokey.yaml --state-dir $W/state -p target=%h:%p' target-kp true </dev/null 2>$W/kperr; rc=\$?
+	[ \$rc != 0 ] && grep -q 'keepass.key' $W/kperr && ! grep -q 'answered secret' $W/kperr || { cat $W/kperr; false; }"
+check "keepass: a wrong passphrase stops before the login" sh -c "
+	KP_PASS=wrong $S target-kp true 2>$W/kpwrong; rc=\$?
+	[ \$rc != 0 ] && grep -q 'wrong passphrase' $W/kpwrong && ! grep -q 'answered secret' $W/kpwrong || { cat $W/kpwrong; false; }"
+check "keepass: ssh through the bastion with both from KeePass; -v on stderr only" sh -c "
+	$S -o ProxyCommand='autoflow proxy jumpkp -v -c $W/af-keepass.yaml --state-dir $W/state -p target=%h:%p' target-kp 'echo kp-ok' 2>$W/kpverr | grep -q '^kp-ok\$' &&
+	grep -q 'answered secret kp_otp' $W/kpverr && ! grep -q -e carol-pw -e $SEED_CAROL -e $KP_PASS $W/kpverr || { cat $W/kpverr; false; }"
+check "keepass: 2 parallel connections, a fresh code for each" sh -c "
+	for i in 1 2; do ($S target-kp 'echo kpar-ok' > $W/kpar\$i 2>&1 &); done
+	sleep 1; while pgrep -f '^autoflow proxy jumpkp' >/dev/null; do sleep 1; done; sleep 1
+	[ \"\$(cat $W/kpar1 $W/kpar2 | grep -c kpar-ok)\" = 2 ] || { cat $W/kpar1 $W/kpar2; false; }"
+unset KP_PASS
 
 ssh -F "$W/ssh_config" -O exit bastion-cm 2>/dev/null
 kill "$(cat "$W/bastion.pid")" "$(cat "$W/target.pid")" 2>/dev/null

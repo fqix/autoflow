@@ -29,10 +29,9 @@ type Config struct {
 	// OTPKey names the secret that provides the OTP master key (see secret.MasterKey), for
 	// when it is not in the environment. Nothing is read unless this is set.
 	OTPKey string `yaml:"otp_key"`
-	// GopassKey names the secret that provides the passphrase of the gopass store's age
-	// identities, for gopass sources and autoflow gopass. Without it the passphrase is asked
-	// for on the terminal when gopass would otherwise ask through pinentry.
-	GopassKey string `yaml:"gopass_key"`
+	// Keepass says where the KeePass database behind keepass sources is and how it is
+	// unlocked; nil keeps the defaults (see KeepassFiles).
+	Keepass *KeepassConfig `yaml:"keepass"`
 
 	// origin records which file defined each var / secret / flow, for error messages.
 	origin map[string]string
@@ -45,7 +44,7 @@ type Secret struct {
 	TOTP     *TOTPRef     `yaml:"totp"`
 	OTP      *OTPRef      `yaml:"otp"`
 	Pass     *PassRef     `yaml:"pass"`
-	Gopass   *GopassRef   `yaml:"gopass"`
+	Keepass  *KeepassRef  `yaml:"keepass"`
 	Command  string       `yaml:"command"`
 	Env      string       `yaml:"env"`
 }
@@ -77,13 +76,57 @@ type PassRef struct {
 	Keychain string `yaml:"keychain"`
 }
 
-// GopassRef reads an entry of the gopass password store, through gopass's Go API: the
-// entry's password (its first line), or the value of Field. With OTP, autoflow computes a
-// TOTP code from the seed the entry holds instead (see secret.GopassSeed).
-type GopassRef struct {
-	Name  string `yaml:"name"`
+// KeepassConfig is the top-level keepass setting: the database file, the secret that holds
+// its passphrase, and an optional key file.
+type KeepassConfig struct {
+	File    string `yaml:"file"`
+	Key     string `yaml:"key"`
+	KeyFile string `yaml:"key_file"`
+}
+
+// KeepassRef reads an entry of the KeePass database: its Password, or the value of Field
+// (a KeePass field name such as UserName or URL, or a custom one). With OTP, autoflow
+// computes a TOTP code from the seed in the entry's otp field (or Field) instead. Entry is
+// the entry's path below the root group, groups and title separated by /.
+type KeepassRef struct {
+	Entry string `yaml:"entry"`
 	Field string `yaml:"field"`
 	OTP   bool   `yaml:"otp"`
+}
+
+// KeepassFileEnv names the variable that gives the KeePass database's path when the config
+// does not (keepass.file).
+const KeepassFileEnv = "AUTOFLOW_KEEPASS_FILE"
+
+// KeepassFiles returns the KeePass database's path and its key file ("" for none): keepass.file,
+// else $AUTOFLOW_KEEPASS_FILE, else $XDG_DATA_HOME/autoflow/secrets.kdbx (~/.local/share when
+// XDG_DATA_HOME is unset). A leading ~/ is the home directory.
+func (c *Config) KeepassFiles() (file, keyFile string) {
+	if c != nil && c.Keepass != nil {
+		file, keyFile = expandHome(c.Keepass.File), expandHome(c.Keepass.KeyFile)
+	}
+	if file == "" {
+		file = expandHome(os.Getenv(KeepassFileEnv))
+	}
+	if file == "" {
+		base := os.Getenv("XDG_DATA_HOME")
+		if base == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				base = filepath.Join(home, ".local", "share")
+			}
+		}
+		file = filepath.Join(base, "autoflow", "secrets.kdbx")
+	}
+	return file, keyFile
+}
+
+func expandHome(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, rest)
+		}
+	}
+	return p
 }
 
 // TOTPRef makes autoflow compute the OTP itself (RFC 6238). Seed names the secret holding the base32 seed.
@@ -112,8 +155,8 @@ func (s Secret) Source() string {
 	if s.Pass != nil {
 		kinds = append(kinds, "pass")
 	}
-	if s.Gopass != nil {
-		kinds = append(kinds, "gopass")
+	if s.Keepass != nil {
+		kinds = append(kinds, "keepass")
 	}
 	if s.Command != "" {
 		kinds = append(kinds, "command")
@@ -133,8 +176,8 @@ func (s Secret) ProducesCodes() bool {
 	switch s.Source() {
 	case "cotp", "totp", "otp":
 		return true
-	case "gopass":
-		return s.Gopass.OTP
+	case "keepass":
+		return s.Keepass.OTP
 	}
 	return false
 }
@@ -619,12 +662,12 @@ func (c *Config) merge(o *Config, file string) error {
 		c.OTPKey = o.OTPKey
 		c.origin["otp_key/"] = file
 	}
-	if o.GopassKey != "" {
-		if prev, ok := c.origin["gopass_key/"]; ok {
-			return fmt.Errorf("gopass_key is defined in both %s and %s", prev, file)
+	if o.Keepass != nil {
+		if prev, ok := c.origin["keepass/"]; ok {
+			return fmt.Errorf("keepass is defined in both %s and %s", prev, file)
 		}
-		c.GopassKey = o.GopassKey
-		c.origin["gopass_key/"] = file
+		c.Keepass = o.Keepass
+		c.origin["keepass/"] = file
 	}
 	for _, k := range sortedKeys(o.Inventory) {
 		v := o.Inventory[k]

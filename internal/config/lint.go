@@ -58,20 +58,27 @@ func Lint(c *Config) []error {
 		case !ok:
 			add("otp_key: refers to unknown secret %q", c.OTPKey)
 		case s.ProducesCodes():
-			add("otp_key: secret %q is a %s source that produces codes; the master key needs a keychain, gopass, command or env source", c.OTPKey, src)
+			add("otp_key: secret %q is a %s source that produces codes; the master key needs a keychain, keepass, command or env source", c.OTPKey, src)
 		case src == "pass":
-			add("otp_key: secret %q is a pass source, which the master key itself protects; the master key needs a keychain, gopass, command or env source", c.OTPKey)
+			add("otp_key: secret %q is a pass source, which the master key itself protects; the master key needs a keychain, keepass, command or env source", c.OTPKey)
 		}
 	}
-	if c.GopassKey != "" {
-		s, ok := c.Secrets[c.GopassKey]
-		switch src := s.Source(); {
-		case !ok:
-			add("gopass_key: refers to unknown secret %q", c.GopassKey)
-		case src != "keychain" && src != "command" && src != "env":
-			// gopass would need the passphrase to open itself; a code is no passphrase; a
-			// pass source needs the master key, which otp_key may keep in gopass.
-			add("gopass_key: secret %q is a %s source; the gopass passphrase needs a keychain, command or env source", c.GopassKey, src)
+	if k := c.Keepass; k != nil {
+		if k.Key != "" {
+			s, ok := c.Secrets[k.Key]
+			switch src := s.Source(); {
+			case !ok:
+				add("keepass.key: refers to unknown secret %q", k.Key)
+			case src != "keychain" && src != "command" && src != "env":
+				// The database would have to be open to read its own passphrase; a code is no
+				// passphrase; a pass source needs the master key, which may be kept in KeePass.
+				add("keepass.key: secret %q is a %s source; the KeePass passphrase needs a keychain, command or env source", k.Key, src)
+			}
+		}
+		for _, f := range [][2]string{{"file", k.File}, {"key_file", k.KeyFile}} {
+			if strings.TrimSpace(f[1]) != f[1] {
+				add("keepass.%s %q must not start or end with spaces", f[0], f[1])
+			}
 		}
 	}
 	for _, name := range c.FlowNames() {
@@ -114,7 +121,7 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 	}
 	switch s.Source() {
 	case "":
-		add("%s: set exactly one source (keychain / cotp / totp / otp / pass / gopass / command / env)", where)
+		add("%s: set exactly one source (keychain / cotp / totp / otp / pass / keepass / command / env)", where)
 	case "keychain":
 		if s.Keychain.Service == "" {
 			add("%s: keychain.service must not be empty", where)
@@ -131,17 +138,16 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 		} else if !otpNameRe.MatchString(s.Pass.Name) {
 			add("%s: pass.name %q is invalid: start with a letter; use letters, digits, ., _ and -", where, s.Pass.Name)
 		}
-	case "gopass":
-		g := s.Gopass
+	case "keepass":
+		k := s.Keepass
 		switch {
-		case g.Name == "":
-			add("%s: gopass.name must not be empty (an entry as gopass list shows it)", where)
-		case strings.HasPrefix(g.Name, "/") || strings.HasPrefix(g.Name, "-") || strings.TrimSpace(g.Name) != g.Name ||
-			slices.ContainsFunc(strings.Split(g.Name, "/"), func(p string) bool { return p == "" || p == "." || p == ".." }):
-			add("%s: gopass.name %q is invalid: a path such as work/vpn, without leading /, empty or . / .. parts", where, g.Name)
+		case k.Entry == "":
+			add("%s: keepass.entry must not be empty (an entry as autoflow keepass ls shows it, such as work/vpn)", where)
+		case strings.TrimSpace(k.Entry) != k.Entry || slices.Contains(strings.Split(k.Entry, "/"), ""):
+			add("%s: keepass.entry %q is invalid: groups and title separated by /, without leading or trailing / or spaces", where, k.Entry)
 		}
-		if g.Field != "" && strings.TrimSpace(g.Field) != g.Field {
-			add("%s: gopass.field %q must not start or end with spaces", where, g.Field)
+		if k.Field != "" && strings.TrimSpace(k.Field) != k.Field {
+			add("%s: keepass.field %q must not start or end with spaces", where, k.Field)
 		}
 	case "cotp":
 		if s.Cotp.Issuer == "" {
@@ -164,8 +170,8 @@ func lintSecret(c *Config, name string, s Secret, add func(string, ...any)) {
 			add("%s: totp.seed refers to unknown secret %q", where, t.Seed)
 		} else if src := seed.Source(); src == "totp" || src == "cotp" {
 			add("%s: totp.seed must point to a secret that stores the seed, not a %s source", where, src)
-		} else if src == "gopass" && seed.Gopass.OTP {
-			add("%s: totp.seed must point to a secret that stores the seed, not a gopass source with otp: true (that one computes the code itself)", where)
+		} else if src == "keepass" && seed.Keepass.OTP {
+			add("%s: totp.seed must point to a secret that stores the seed, not a keepass source with otp: true (that one computes the code itself)", where)
 		}
 		if t.Digits != 0 && (t.Digits < 6 || t.Digits > 10) {
 			add("%s: totp.digits must be between 6 and 10", where)

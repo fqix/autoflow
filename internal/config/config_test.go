@@ -156,15 +156,15 @@ flows:
 func TestOTPKeyOption(t *testing.T) {
 	const flows = "flows: {a: {steps: [{run: x}]}}\n"
 	for name, c := range map[string]struct{ doc, want string }{
-		"keychain":   {"secrets: {m: {keychain: {service: autoflow, account: K}}}\notp_key: m\n", ""},
-		"command":    {"secrets: {m: {command: 'pass show k'}}\notp_key: m\n", ""},
-		"env":        {"secrets: {m: {env: K}}\notp_key: m\n", ""},
-		"gopass":     {"secrets: {m: {gopass: {name: autoflow/otp-key}}}\notp_key: m\n", ""},
-		"gopass otp": {"secrets: {m: {gopass: {name: autoflow/vpn, otp: true}}}\notp_key: m\n", "is a gopass source that produces codes"},
-		"unset":      {"secrets: {m: {env: K}}\n", ""},
-		"unknown":    {"otp_key: nope\n", `otp_key: refers to unknown secret "nope"`},
-		"otp":        {"secrets: {m: {otp: {name: x}}}\notp_key: m\n", "is a otp source"},
-		"totp":       {"secrets: {s: {env: S}, m: {totp: {seed: s}}}\notp_key: m\n", "is a totp source"},
+		"keychain":    {"secrets: {m: {keychain: {service: autoflow, account: K}}}\notp_key: m\n", ""},
+		"command":     {"secrets: {m: {command: 'pass show k'}}\notp_key: m\n", ""},
+		"env":         {"secrets: {m: {env: K}}\notp_key: m\n", ""},
+		"keepass":     {"secrets: {m: {keepass: {entry: autoflow/otp-key}}}\notp_key: m\n", ""},
+		"keepass otp": {"secrets: {m: {keepass: {entry: vpn, otp: true}}}\notp_key: m\n", "is a keepass source that produces codes"},
+		"unset":       {"secrets: {m: {env: K}}\n", ""},
+		"unknown":     {"otp_key: nope\n", `otp_key: refers to unknown secret "nope"`},
+		"otp":         {"secrets: {m: {otp: {name: x}}}\notp_key: m\n", "is a otp source"},
+		"totp":        {"secrets: {s: {env: S}, m: {totp: {seed: s}}}\notp_key: m\n", "is a totp source"},
 	} {
 		cfg, err := Parse([]byte(c.doc+flows), "t.yaml")
 		if err != nil {
@@ -188,20 +188,25 @@ func TestOTPKeyOption(t *testing.T) {
 	}
 }
 
-func TestGopassKeyOption(t *testing.T) {
+func TestKeepassOption(t *testing.T) {
 	const flows = "flows: {a: {steps: [{run: x}]}}\n"
 	for name, c := range map[string]struct{ doc, want string }{
-		"keychain": {"secrets: {p: {keychain: {service: gopass-age}}}\ngopass_key: p\n", ""},
-		"command":  {"secrets: {p: {command: 'op read x'}}\ngopass_key: p\n", ""},
-		"env":      {"secrets: {p: {env: P}}\ngopass_key: p\n", ""},
-		"unknown":  {"gopass_key: nope\n", `gopass_key: refers to unknown secret "nope"`},
-		"gopass":   {"secrets: {p: {gopass: {name: x}}}\ngopass_key: p\n", "is a gopass source; the gopass passphrase needs a keychain, command or env source"},
-		"pass":     {"secrets: {p: {pass: {name: x}}}\ngopass_key: p\n", "is a pass source"},
-		"otp":      {"secrets: {p: {otp: {name: x}}}\ngopass_key: p\n", "is a otp source"},
+		"keychain":       {"secrets: {p: {keychain: {service: autoflow, account: keepass}}}\nkeepass: {key: p}\n", ""},
+		"command":        {"secrets: {p: {command: 'op read x'}}\nkeepass: {key: p, file: ~/s.kdbx, key_file: ~/k.key}\n", ""},
+		"env":            {"secrets: {p: {env: P}}\nkeepass: {key: p}\n", ""},
+		"no key":         {"keepass: {file: /tmp/s.kdbx}\n", ""},
+		"unknown":        {"keepass: {key: nope}\n", `keepass.key: refers to unknown secret "nope"`},
+		"keepass":        {"secrets: {p: {keepass: {entry: x}}}\nkeepass: {key: p}\n", "is a keepass source; the KeePass passphrase needs a keychain, command or env source"},
+		"pass":           {"secrets: {p: {pass: {name: x}}}\nkeepass: {key: p}\n", "is a pass source"},
+		"file spaces":    {"keepass: {file: ' /tmp/s.kdbx'}\n", "keepass.file"},
+		"key_file space": {"keepass: {key_file: '/tmp/k '}\n", "keepass.key_file"},
+		"unknown field":  {"keepass: {path: /tmp/s.kdbx}\n", "path"},
 	} {
 		cfg, err := Parse([]byte(c.doc+flows), "t.yaml")
 		if err != nil {
-			t.Errorf("%s: %v", name, err)
+			if c.want == "" || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s: %v", name, err)
+			}
 			continue
 		}
 		errs := Lint(cfg)
@@ -210,13 +215,39 @@ func TestGopassKeyOption(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	for file, doc := range map[string]string{"a.yaml": "secrets: {p: {env: P}}\ngopass_key: p\n" + flows, "b.yaml": "gopass_key: p\n"} {
+	for file, doc := range map[string]string{"a.yaml": "keepass: {file: /a.kdbx}\n" + flows, "b.yaml": "keepass: {key_file: /k}\n"} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "gopass_key is defined in both") {
-		t.Fatalf("gopass_key in two files: %v", err)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "keepass is defined in both") {
+		t.Fatalf("keepass in two files: %v", err)
+	}
+}
+
+func TestKeepassFiles(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	t.Setenv(KeepassFileEnv, "")
+	t.Setenv("XDG_DATA_HOME", "/data")
+	for name, c := range map[string]struct {
+		cfg           *Config
+		env           string
+		file, keyFile string
+	}{
+		"default":     {nil, "", "/data/autoflow/secrets.kdbx", ""},
+		"env":         {&Config{}, "/env.kdbx", "/env.kdbx", ""},
+		"config wins": {&Config{Keepass: &KeepassConfig{File: "~/s.kdbx", KeyFile: "~/k"}}, "/env.kdbx", filepath.Join(home, "s.kdbx"), filepath.Join(home, "k")},
+		"only key":    {&Config{Keepass: &KeepassConfig{KeyFile: "/k"}}, "", "/data/autoflow/secrets.kdbx", "/k"},
+	} {
+		t.Setenv(KeepassFileEnv, c.env)
+		if f, k := c.cfg.KeepassFiles(); f != c.file || k != c.keyFile {
+			t.Errorf("%s: KeepassFiles = %q, %q; want %q, %q", name, f, k, c.file, c.keyFile)
+		}
+	}
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv(KeepassFileEnv, "")
+	if f, _ := (*Config)(nil).KeepassFiles(); f != filepath.Join(home, ".local", "share", "autoflow", "secrets.kdbx") {
+		t.Errorf("without XDG_DATA_HOME: %q", f)
 	}
 }
 
@@ -297,14 +328,13 @@ func TestLintFindsProblems(t *testing.T) {
 		"pass computed name":         {"flows: {a: {steps: [{run: 'echo {{index .pass .params.x}}'}]}}", "index .pass needs the entry name"},
 		"pass unknown field":         {"flows: {a: {steps: [{run: 'echo {{.pass.x.password}}'}]}}", "a password entry has the fields user and url"},
 		"two sources":                {"secrets: {a: {env: X, command: y}}", "set exactly one source"},
-		"gopass no name":             {"secrets: {a: {gopass: {field: user}}}", "gopass.name must not be empty"},
-		"gopass absolute":            {"secrets: {a: {gopass: {name: /work/vpn}}}", "gopass.name \"/work/vpn\" is invalid"},
-		"gopass dot dot":             {"secrets: {a: {gopass: {name: work/../vpn}}}", "gopass.name"},
-		"gopass empty part":          {"secrets: {a: {gopass: {name: work//vpn}}}", "gopass.name"},
-		"gopass dash":                {"secrets: {a: {gopass: {name: -vpn}}}", "gopass.name"},
-		"gopass field spaces":        {"secrets: {a: {gopass: {name: vpn, field: ' user'}}}", "gopass.field"},
-		"gopass and env":             {"secrets: {a: {gopass: {name: vpn}, env: X}}", "set exactly one source"},
-		"totp seed gopass otp":       {"secrets: {s: {gopass: {name: vpn, otp: true}}, a: {totp: {seed: s}}}", "not a gopass source with otp: true"},
+		"keepass no entry":           {"secrets: {a: {keepass: {field: UserName}}}", "keepass.entry must not be empty"},
+		"keepass leading slash":      {"secrets: {a: {keepass: {entry: /work/vpn}}}", "keepass.entry \"/work/vpn\" is invalid"},
+		"keepass empty part":         {"secrets: {a: {keepass: {entry: work//vpn}}}", "keepass.entry"},
+		"keepass trailing slash":     {"secrets: {a: {keepass: {entry: work/}}}", "keepass.entry"},
+		"keepass field spaces":       {"secrets: {a: {keepass: {entry: vpn, field: ' UserName'}}}", "keepass.field"},
+		"keepass and env":            {"secrets: {a: {keepass: {entry: vpn}, env: X}}", "set exactly one source"},
+		"totp seed keepass otp":      {"secrets: {s: {keepass: {entry: vpn, otp: true}}, a: {totp: {seed: s}}}", "not a keepass source with otp: true"},
 		"totp self":                  {"secrets: {a: {totp: {seed: a}}}", "must not refer to itself"},
 		"totp bad seed":              {"secrets: {s: {cotp: {issuer: x}}, a: {totp: {seed: s}}}", "must point to a secret that stores the seed"},
 		"bad algorithm":              {"secrets: {s: {env: S}, a: {totp: {seed: s, algorithm: md5}}}", "algorithm"},

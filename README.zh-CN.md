@@ -47,7 +47,7 @@ token 只在提示出现时才从来源读取，写进 pty，并在输出里打�
 - [特性](#特性)
 - [安装](#安装) · [快速开始](#快速开始)
 - [配置参考](#配置参考) · [命令与退出码](#命令与退出码)
-- 秘密：[OTP 账号管理](#otp-账号管理) · [密码](#密码) · [gopass](#gopass)
+- 秘密：[OTP 账号管理](#otp-账号管理) · [密码](#密码) · [KeePass](#keepass)
 - [编排进阶](#编排进阶) · [批量执行](#批量执行)
 - [安全模型](#安全模型)
 - [项目状态](#项目状态) · [参与贡献](#参与贡献) · [致谢](#致谢) · [License](#license)
@@ -93,7 +93,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 - 给了密钥库密码，密钥库才会启动：密码放在 `AUTOFLOW_KEYRING_PASSWORD` 里，或放在 `AUTOFLOW_KEYRING_PASSWORD_FILE` 指向的文件里。之后 `keychain`、`otp` 两种来源和 `autoflow otp` 的用法和 Linux 桌面上一样。这个密码用来解锁密钥库，第一次则用它创建；密码不对时以退出码 2 退出。不挂卷的话，密钥库随容器一起消失。
 - 卷里的内容只靠这个密码保护：能带着它启动容器的人，都能读出里面存的东西。[主密钥](#主密钥)仍然可以在此之上加密 OTP 账号。
 - 不给密钥库密码就没有密钥库：秘密用 `env` 或 `command` 来源，验证码用 `totp` 来源。OTP 账号和密码也可以放在卷上的一个[存储文件](#存储文件)里，它需要主密钥，但不需要密钥库：`-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY -v autoflow-store:/store`。
-- `gopass` 来源需要把库和 gopass 配置放在卷上，`/store` 就是为卷准备的（`-e GOPASS_HOMEDIR=/store/gopass -v autoflow-store:/store`），口令通过 `gopass_key` 提供，例如 `env` 来源；`autoflow gopass init` 可以直接在那里建库。
+- `keepass` 来源需要把数据库放在卷上（`-e AUTOFLOW_KEEPASS_FILE=/store/secrets.kdbx -v autoflow-store:/store`），口令通过 `keepass.key` 提供，例如 `env` 来源；`autoflow keepass init` 可以直接在那里建库。
 - 没有 Chromium，也没有二维码识别工具，所以不能用 browser step 和 `--qr`。含 `handoff` 的 flow 要用 `docker run -it`。
 - 挂载进去的文件要让 uid 10001 读得到。
 
@@ -107,7 +107,7 @@ docker build -t autoflow --build-arg VERSION=$(git describe --tags --always) .  
 | `otp add --qr clipboard` | 内置 | `wl-paste`（Wayland）或 `xclip`（X11），加 `zbarimg` |
 | `otp add --qr screen` | `screencapture` | `grim` + `slurp`、`gnome-screenshot`、`spectacle` 或 ImageMagick `import`，加 `zbarimg` |
 | `browser` step（网页登录） | `autoflow browser install`（Playwright 驱动 + Chromium） | 同左，另可加 `--with-deps` 安装 Chromium 依赖的系统库 |
-| `gopass` 来源、`autoflow gopass` | 内置，不需要 `gopass` 命令 | 内置，不需要 `gopass` 命令 |
+| `keepass` 来源、`autoflow keepass` | 内置，不需要 KeePass 程序 | 内置，不需要 KeePass 程序 |
 
 无桌面的 Linux 服务器需要自己启动 Secret Service，例如在 `dbus-run-session` 里执行 `gnome-keyring-daemon --unlock`。
 
@@ -139,9 +139,10 @@ secrets:                      # 每个 secret 只能有一种来源
   tok:  {command: "gopass show -o x"}                    # 取 stdout，去掉末尾换行
   tp:   {otp: {name: teleport}}                          # 由 autoflow otp 管理的账号
   tpw:  {pass: {name: teleport}}                         # 由 autoflow pass 管理的密码（见「密码」）
-  gp:   {gopass: {name: work/vpn, field: user}}          # gopass 库里的条目：密码、某个字段，或加 otp: true 取验证码（见「gopass」）
+  kp:   {keepass: {entry: work/vpn, field: UserName}}    # KeePass 数据库里的条目：Password、某个字段，或加 otp: true 取验证码（见「KeePass」）
 
 otp_key: tok                  # 可选：提供 OTP 主密钥的 secret（见「主密钥」）；不写就什么都不读
+keepass: {file: ~/secrets.kdbx, key: pw}   # 可选：keepass 来源使用的 KeePass 数据库，以及保存其口令的 secret（见「KeePass」）
 
 inventory:                    # 批量目标分组（ssh 别名、kube context 等）
   dev: [host-a, host-b]
@@ -205,7 +206,7 @@ flows:
 | `autoflow browser install \| status` | 下载 / 检查 `browser` step 使用的 Chromium |
 | `autoflow otp ...` | 管理 TOTP 账号及其主密钥，见下文 |
 | `autoflow pass ...` | 管理密码；导出 / 导入密码和 TOTP 账号，见下文 |
-| `autoflow gopass ...` | 建 gopass age 库、写条目、把 autoflow 的条目复制进去，见 [gopass](#gopass) |
+| `autoflow keepass ...` | 建 KeePass 数据库、写条目、把 autoflow 的条目或配置里的 secret 复制进去，见 [KeePass](#keepass) |
 | `autoflow completion bash \| zsh \| fish \| powershell` | 输出 shell 补全脚本 |
 
 退出码：`0` 成功，`1` 失败，`2` 用法或配置错误，`3` 同一提示超过 `max`，`4` 命中 `fail`，`124` 超时。
@@ -268,7 +269,7 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 - `rotate` 用 `AUTOFLOW_OTP_KEY_NEW`（或 `_NEW_FILE`）里的新密钥重新加密，中断后可以重新执行。没有恢复成明文的办法，也无法找回：密钥一丢，所有账号都要重新绑定。
 - 从未迁移过的密钥库不需要密钥，照常工作。
 
-不想每次输入密钥，可以用顶层的 `otp_key` 指定一个保存它的 secret（`keychain`、`gopass`、`command`、`env` 来源都可以）。不写就什么都不读；`otp` 系列命令会为这一个设置读取配置（`-c`）：
+不想每次输入密钥，可以用顶层的 `otp_key` 指定一个保存它的 secret（`keychain`、`keepass`、`command`、`env` 来源都可以）。不写就什么都不读；`otp` 系列命令会为这一个设置读取配置（`-c`）：
 
 ```yaml
 secrets:
@@ -334,39 +335,42 @@ flows:
 - 密文导出里是密钥库中原样的值：只有同一把主密钥能解开，而且只能用原来的名字。`--plain` 会解密，这个文件要当作密码本身来保管。导入时一律按目标密钥库自己的主密钥重新保存。
 - `autoflow otp key rotate` 会把密码和账号一起重新加密，`otp key status` 会统计密码数量。
 
-## gopass
+## KeePass
 
-`gopass` 来源读取 [gopass](https://github.com/gopasspw/gopass) 密码库里的条目。autoflow 内嵌了 gopass 的 Go API，用的是 gopass 自己的配置和目录，所以不需要 `gopass` 命令：`autoflow gopass` 负责建 age 库和写条目；装了 `gopass` 命令的话，它看到的是同一个库。
+`keepass` 来源读取 KeePass 数据库（`.kdbx` 文件）里的条目，这是 KeePassXC、KeePass 以及手机上各种 KeePass 应用使用的格式。autoflow 在进程内读写它（[gokeepasslib](https://github.com/tobischo/gokeepasslib)），不需要别的程序：`autoflow keepass` 新建数据库、写条目，KeePassXC 打开的是同一个文件。
 
 ```bash
-autoflow gopass init                                 # 新建 age 库，口令输入两次
-autoflow gopass set work/vpn                         # 写密码（条目第一行），输入两次
-autoflow gopass set work/vpn --field user --force    # 写「user: ...」一行；值从终端输入或管道读，不走命令行参数
-pbpaste | autoflow gopass set work/vpn --field otpauth --force   # 写 otp: true 要读的 otpauth:// 链接
-autoflow gopass import --all --prefix autoflow/      # 复制 autoflow pass / otp 的全部条目（先加 --dry-run 看看）
-autoflow gopass import --secret vpn_pw=work/vpn      # 复制配置里某个 keychain、command 或 env 来源的值
-autoflow gopass ls                                   # 列出条目名
+autoflow keepass init                                   # 新建 KDBX 4 数据库，口令输入两次
+autoflow keepass set work/vpn                           # 写密码，输入两次
+autoflow keepass set work/vpn --field UserName --force  # 写别的字段；值从终端输入或管道读，不走命令行参数
+pbpaste | autoflow keepass set work/vpn --field otp --force   # 写 otp: true 要读的 otpauth:// 链接，即 KeePassXC 的 otp 字段
+autoflow keepass import --all --prefix autoflow/        # 复制 autoflow pass / otp 的全部条目（先加 --dry-run 看看）
+autoflow keepass import --secret vpn_pw=work/vpn --secret vpn_seed=work/vpn#otp  # 复制配置里 keychain、command 或 env 来源的 secret
+autoflow keepass ls                                     # 列出条目路径
 ```
 
 ```yaml
+keepass:
+  file: ~/Sync/secrets.kdbx                  # 可选：不写时取 $AUTOFLOW_KEEPASS_FILE，再不行用 ~/.local/share/autoflow/secrets.kdbx
+  key: keepass-pw                            # 保存口令的 secret（keychain、command 或 env 来源）
+  key_file: ~/.config/autoflow/keepass.key   # 可选：KeePass 密钥文件，和口令一起用
 secrets:
-  vpn_pw:     {gopass: {name: work/vpn}}                 # 条目的密码（第一行）
-  vpn_user:   {gopass: {name: work/vpn, field: user}}    # 「user: ...」这一行的值
-  vpn_otp:    {gopass: {name: work/vpn, otp: true}}      # 用条目里的种子算出的 TOTP 验证码
-  otp-master: {gopass: {name: autoflow/otp-key}}         # OTP 主密钥也可以放在 gopass 里
-  gopass-age: {keychain: {service: autoflow, account: gopass-age}}   # age 库的口令
-gopass_key: gopass-age
+  keepass-pw: {keychain: {service: autoflow, account: keepass}}
+  vpn_pw:     {keepass: {entry: work/vpn}}                   # 条目的 Password
+  vpn_user:   {keepass: {entry: work/vpn, field: UserName}}  # 别的字段，用 KeePass 的字段名
+  vpn_otp:    {keepass: {entry: work/vpn, otp: true}}        # 用条目 otp 字段里的种子算出的 TOTP 验证码
+  otp-master: {keepass: {entry: autoflow/otp-key}}           # OTP 主密钥也可以放在 KeePass 里
 otp_key: otp-master
 ```
 
-- `autoflow gopass init` 在 gopass 配置指定的位置（默认 `~/.local/share/gopass/stores/root`）建立根库：生成一个新的 age 身份，用口令加密后存到 `~/.config/gopass/age/identities`（已有身份文件且口令能打开时直接沿用），再写库里的 `.age-recipients`。库是普通目录，不带 git；已经有库时什么都不改。
-- age 库的口令取自顶层 `gopass_key` 指定的 secret（`keychain`、`command` 或 `env` 来源）；没配置时在终端询问（不回显，1 分钟），在 flow 开始之前问，并立即校验：口令不对就以退出码 2 结束，什么都不会发送。autoflow 把口令直接交给 gopass，不经过 gopass 的 age agent，也不用 pinentry。既没有 `gopass_key` 也没有终端时（例如在 IDE 里经 `autoflow proxy`、在 CI 里），解锁交给 gopass 自己：开了 `age.agent-enabled` 且 `gopass` 命令启动了 agent 就用 agent，否则用 pinentry，弹不出窗口的地方会失败。
-- gpg 库，以及开了 agent 的 age 库，照旧由 gopass 解锁（gpg-agent、age agent），这时不需要 `gopass_key`。
-- 加了 `otp: true` 时，种子的查找顺序和 `gopass otp` 相同：先看指定的 `field`；没指定就依次找 `otpauth` 字段、正文里的 `otpauth://` 行、`totp` 字段，最后用密码本身。种子可以是 `otpauth://totp/` 链接，也可以是纯 base32 种子（SHA1、6 位、30 秒）。验证码由 autoflow 计算，和其他验证码来源一样，同一个码不会发送两次。HOTP 条目会被拒绝。
-- flow 只读：不提交也不推送；gopass 不会打印任何东西（否则它的消息会写到 stdout，而在 `autoflow proxy` 下 stdout 是 ssh 数据流）。`autoflow gopass set` 和 `import` 只有加 `--force` 才会改已有条目，条目里的其他行保持不变；库放在 git 里时，它们的改动不会提交。
-- 由 gopass 自己询问的口令（pinentry）计入该步骤的超时：步骤超时（或按 Ctrl-C）时 autoflow 不再等待，但口令窗口可能要你自己关掉。
-- 在从没运行过 gopass 的机器上，第一次读取会写出 gopass 的默认配置（`~/.config/gopass/config`），和 `gopass` 命令的行为一样。
-- `--dry-run` 什么都不读；`autoflow secrets check <名字>` 会解密，但只显示长度。gopass 把口令和解密出来的值保存为 Go 字符串，无法清零；autoflow 会清零自己的那份副本。
+- 条目用它在根分组下的路径来指定：分组和标题之间用 `/` 分隔，和 `autoflow keepass ls`、`keepassxc-cli` 显示的一致。字段用 KeePass 的字段名（`Title`、`UserName`、`Password`、`URL`、`Notes`），也可以是自定义字段；字段不存在会报错，两个条目路径相同也会报错。
+- 口令取自 `keepass.key` 指定的 secret（`keychain`、`command` 或 `env` 来源）；没配置时在 flow 开始前于终端询问（不回显，等 1 分钟）。数据库会立即解密，所以口令或密钥文件不对时以退出码 2 停止，什么都不会发送；既没有 `keepass.key` 也没有终端时直接报错。一次运行只解密一次文件（`autoflow keepass init` 建的库，密钥派生约需半秒），并且只保留配置里 `keepass` 来源用到的条目。
+- 加了 `otp: true` 时，种子取自 `otp` 字段（KeePassXC 存放的位置），或者指定的 `field`：可以是 `otpauth://totp/` 链接，也可以是裸 base32 种子。验证码由 autoflow 计算，和其他验证码来源一样，同一个码不会发送两次。
+- `autoflow keepass init` 新建 KDBX 4 数据库（Argon2d、64 MiB，按本机约半秒调整轮数；加密算法 ChaCha20），用口令加密；配置里写了 `keepass.key_file` 时同时用这个密钥文件（文件必须已经存在）。已有的文件不会被改动。
+- autoflow 能打开密钥派生为 Argon2d 或 AES-KDF 的 KDBX 3.1 和 KDBX 4 数据库，打不开使用 Argon2id 的（KeePassXC 提供这个选项）：请在 KeePassXC 的数据库安全设置里改成 Argon2d。它只写 KDBX 4 数据库；KDBX 3.1 的库只能读，用 KeePassXC 另存为 KDBX 4 后才能写。端到端测试会用 KeePassXC 2.7（`keepassxc-cli`）双向检查兼容性。
+- `set` 和 `import` 只有加 `--force` 才会修改已有条目：修改前的状态放进它的历史记录（和在 KeePassXC 里编辑一样），其他字段保持不变。除 `Title`、`UserName`、`URL`、`Notes` 以外的字段都以受保护方式存储。文件在旁边的锁文件保护下原子替换；如果期间被其他程序改过（比如 KeePassXC 保存了它），就什么都不写：请先在那边关掉数据库再重试。`import` 要么写入全部条目，要么一条都不写。
+- `--dry-run` 什么都不读；`autoflow keepass import --dry-run` 会解锁数据库以判断哪些条目已存在，但不读取要复制的 secret。`autoflow secrets check <名字>` 会解密，但只显示长度。gokeepasslib 把口令和值保存为 Go 字符串，无法清零；autoflow 会清零自己的那份副本。
+- 从 gopass 迁移：`gopass` 来源、`gopass_key` 和 `autoflow gopass` 在 v0.10.0 之后已移除。有 `gopass` 命令的话，用 `command` 来源读出每个条目（密码用 `{command: "gopass show -o teleport"}`，otpauth:// 链接用 `{command: "gopass show teleport otpauth"}`），用 `autoflow keepass import --secret <secret>=<条目> --secret <secret>=<条目>#otp` 复制过去，用 `autoflow secrets check` 核对，再把各个 secret 改成 `keepass` 来源。
 
 ## 编排进阶
 
@@ -545,7 +549,7 @@ autoflow check kube-api --targets dev --json          # 批量 check，结果 JS
 - 命中 `fail`、同一提示超过 `max`（默认 1）次、或已经发送过秘密的步骤失败，都**不重试**：重试只会多消耗 OTP，增加锁号风险。
 - 同一个验证码不会发送两次，单次运行内和跨进程都是如此。
 - `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板。
-- [gopass](#gopass) 条目的安全取决于 age 身份的口令：把口令放在每次都会问你的地方（用 `-T ""` 创建的钥匙串条目），由 `gopass_key` 读取，而不要放在环境变量里。如果改由 gopass 的 age agent 解锁，agent 解锁期间你这个用户的任何进程都能读取，所以要给它设超时。
+- [KeePass](#keepass) 条目的安全取决于数据库的口令（和密钥文件）：把口令放在每次都会问你的地方（用 `-T ""` 创建的钥匙串条目），由 `keepass.key` 读取，而不要放在环境变量里；数据库文件也要只有你自己能读。
 - 秘密和 TOTP 种子保存在这台机器上，第二因素的强度取决于这台机器本身的安全。[主密钥](#主密钥)让种子在密钥库里保持加密，保存的[密码](#密码)则始终加密。
 
 发现了绕过上面某一条的办法？请私下报告，见 [SECURITY.md](SECURITY.md)。
@@ -580,7 +584,7 @@ go run ./cmd/autoflow lint -c examples           # 仓库里的示例必须始�
 
 ## 致谢
 
-autoflow 建立在这些项目之上：[creack/pty](https://github.com/creack/pty)（伪终端）、[cobra](https://github.com/spf13/cobra)（命令行）、[expr](https://github.com/expr-lang/expr)（`when` 条件）、[mvdan/sh](https://github.com/mvdan/sh)（lint 里的 shell 语法检查）、[heimdalr/dag](https://github.com/heimdalr/dag)（依赖图）、[playwright-go](https://github.com/mxschmitt/playwright-go)（browser step）、[age](https://github.com/FiloSottile/age) 和 [gopass](https://github.com/gopasspw/gopass)（gopass 库），以及 [yaml.v3](https://github.com/go-yaml/yaml)。
+autoflow 建立在这些项目之上：[creack/pty](https://github.com/creack/pty)（伪终端）、[cobra](https://github.com/spf13/cobra)（命令行）、[expr](https://github.com/expr-lang/expr)（`when` 条件）、[mvdan/sh](https://github.com/mvdan/sh)（lint 里的 shell 语法检查）、[heimdalr/dag](https://github.com/heimdalr/dag)（依赖图）、[playwright-go](https://github.com/mxschmitt/playwright-go)（browser step）、[gokeepasslib](https://github.com/tobischo/gokeepasslib)（KeePass 数据库），以及 [yaml.v3](https://github.com/go-yaml/yaml)。
 
 ## License
 
