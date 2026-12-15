@@ -55,6 +55,10 @@ file), and publishes it to
 `docker` commands, no extra actions. The image's entry point is `scripts/docker-entrypoint.sh`:
 given a keyring password it starts a session bus and gnome-keyring before it execs autoflow.
 
+`.github/workflows/lgtm.yml`: a maintainer's `/lgtm` comment on a pull request waits for its
+checks and rebase-merges it with the `MERGE_TOKEN` secret (not `GITHUB_TOKEN`, whose push would
+start no workflow on main); `/lgtm cancel` stops a waiting run.
+
 ## Architecture
 
 Request path for `autoflow run`: `cmd/autoflow/main.go` (only `main`, and the `version` that
