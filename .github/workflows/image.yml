@@ -113,6 +113,23 @@ jobs:
           if printf x | docker run -i --rm -v store:/store -e AUTOFLOW_STORE_FILE=/store/other.json autoflow:ci pass add demo; then
             echo "a store file took an entry without a master key"; exit 1
           fi
+
+          # A KeePass database on a volume, created and written in the container, its
+          # passphrase from keepass.key; the same flow answers its prompts from it.
+          docker volume create kp
+          kp=(-v kp:/store -e AUTOFLOW_KEEPASS_FILE=/store/secrets.kdbx -v "$PWD/flows:/config:ro")
+          printf 'secrets:\n  kp_pass: {env: KP_PASS}\nkeepass: {key: kp_pass}\n' > flows/keepass.yaml
+          sed -e 's/stored: {pass: {name: demo}}/stored: {keepass: {entry: ci\/demo}}/' \
+            -e 's/code: {otp: {name: demo}}/code: {keepass: {entry: ci\/demo, otp: true}}/' flows/keyring.yaml > flows/keyring.yaml.new
+          mv flows/keyring.yaml.new flows/keyring.yaml
+          docker run --rm "${kp[@]}" -e KP_PASS=ci-only autoflow:ci keepass init
+          printf 's3cret\n' | docker run -i --rm "${kp[@]}" -e KP_PASS=ci-only autoflow:ci keepass set ci/demo
+          printf 'JBSWY3DPEHPK3PXP\n' | docker run -i --rm "${kp[@]}" -e KP_PASS=ci-only autoflow:ci keepass set ci/demo --field otp --force
+          docker run --rm "${kp[@]}" -e KP_PASS=ci-only autoflow:ci run keyring
+          if out=$(docker run --rm "${kp[@]}" -e KP_PASS=wrong autoflow:ci run keyring 2>&1); then
+            echo "a wrong KeePass passphrase opened the database"; exit 1
+          fi
+          grep -q 'wrong passphrase' <<<"$out" || { echo "$out"; exit 1; }
       - name: Push ${{ env.TAG }}-${{ matrix.arch }}
         if: github.event_name == 'push'
         env:
