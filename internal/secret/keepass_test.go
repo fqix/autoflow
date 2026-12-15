@@ -3,6 +3,8 @@ package secret
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -378,5 +380,85 @@ func TestKeepassSeed(t *testing.T) {
 		if string(v) != want || (want == "") != (err != nil) {
 			t.Errorf("KeepassSeed(%q) = %q, %v", field, v, err)
 		}
+	}
+}
+
+// Export writes what `autoflow pass import` reads: sealed for the store's master key, a
+// round trip gives the same password, user, URL and OTP seed back.
+func TestKeepassExport(t *testing.T) {
+	k := newKeepass(t)
+	set(t, k, "teleport", KeepassChange{Password: ptr("tp-pw"), Fields: map[string]string{
+		"UserName": "alice", "URL": "https://tp", "otp": "otpauth://totp/Teleport:alice?secret=" + rfcSeed + "&issuer=Teleport",
+		"Notes": "a note", "extra": "x"}}, false)
+	set(t, k, "jumpserver", KeepassChange{Fields: map[string]string{"otp": rfcSeed}}, false)
+	set(t, k, "empty", KeepassChange{}, false)
+	set(t, k, "af/a", KeepassChange{Password: ptr("a-pw")}, false)
+	set(t, k, "work/vpn", KeepassChange{Password: ptr("v")}, false)
+	r := &Keepass{File: k.File, Passphrase: []byte("pw")}
+
+	// A path with / cannot be a name in autoflow's stores: nothing is exported.
+	if _, _, err := r.Export(nil, true, "", nil); err == nil || !strings.Contains(err.Error(), "af/a, work/vpn") {
+		t.Fatalf("--all with paths: %v", err)
+	}
+	// --prefix strips the group, the reverse of keepass import --prefix.
+	e, _, err := r.Export(nil, true, "af/", nil)
+	if err != nil || len(e.Passwords) != 1 || e.Passwords[0].Name != "a" || e.Passwords[0].Password != "a-pw" {
+		t.Fatalf("--prefix af/: %+v, %v", e, err)
+	}
+	if e, _, err := r.Export([]string{"a", "a"}, false, "af/", nil); err != nil || len(e.Passwords) != 1 {
+		t.Fatalf("a name given twice: %+v, %v", e, err)
+	}
+	if _, _, err := r.Export([]string{"nope"}, false, "", nil); err == nil || !strings.Contains(err.Error(), "no entry") {
+		t.Fatalf("missing entry: %v", err)
+	}
+
+	// In the clear: fields, a bare seed made a link, notes for what is left out.
+	e, notes, err := r.Export([]string{"teleport", "jumpserver", "empty"}, false, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Passwords) != 1 || e.Passwords[0] != (ExportPass{Name: "teleport", User: "alice", URL: "https://tp", Password: "tp-pw"}) {
+		t.Fatalf("passwords: %+v", e.Passwords)
+	}
+	if len(e.OTP) != 2 || e.OTP[0].Name != "teleport" || e.OTP[0].Issuer != "Teleport" || e.OTP[1].Name != "jumpserver" ||
+		!strings.HasPrefix(e.OTP[1].URI, "otpauth://totp/") || !strings.Contains(e.OTP[1].URI, rfcSeed) || e.KeyID != "" {
+		t.Fatalf("otp: %+v key %q", e.OTP, e.KeyID)
+	}
+	got := fmt.Sprint(notes)
+	if !strings.Contains(got, "{teleport left out: Notes, extra}") || !strings.Contains(got, "{empty skipped") || strings.Contains(got, "a note") {
+		t.Fatalf("notes: %s", got)
+	}
+
+	// Sealed, then imported into a store file with the same key.
+	key, err := NewMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, err = r.Export([]string{"teleport", "jumpserver"}, false, "", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(e)
+	if bytes.Contains(raw, []byte("tp-pw")) || bytes.Contains(raw, []byte(rfcSeed)) || e.KeyID != key.ID() {
+		t.Fatalf("a sealed export holds a secret in the clear: %s", raw)
+	}
+	store := OTPStore{File: filepath.Join(t.TempDir(), "store.json"), GOOS: "linux", Key: key}
+	ctx := context.Background()
+	if _, err := store.Import(ctx, e, false, false); err != nil {
+		t.Fatal(err)
+	}
+	pw, err := store.pass().Get(ctx, "teleport")
+	if err != nil || string(pw) != "tp-pw" {
+		t.Fatalf("imported password %q, %v", pw, err)
+	}
+	for _, n := range []string{"teleport", "jumpserver"} {
+		if otp, err := store.Get(ctx, n); err != nil || string(otp.Secret) != rfcSeed {
+			t.Fatalf("imported OTP %s: %v", n, err)
+		}
+	}
+	// Another key cannot import it.
+	other, _ := NewMasterKey()
+	if _, err := (OTPStore{File: filepath.Join(t.TempDir(), "s.json"), GOOS: "linux", Key: other}).Import(ctx, e, false, false); err == nil {
+		t.Fatal("imported with another master key")
 	}
 }

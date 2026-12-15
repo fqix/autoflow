@@ -155,7 +155,8 @@ Things that span several files and are easy to break:
   added there too, or a rotation locks it out. The user name and URL of an entry are metadata,
   stored in the clear: `PassStore.Meta` reads them without the key, which is what
   `{{.pass.<name>.user}}` and `--dry-run` rely on. `pass export` writes ciphertext unless
-  `--plain`; nothing else may print a password except `pass show` and `pass gen` on stdout.
+  `--plain`, and so does `keepass export` (the same format, sealed with the OTP master key);
+  nothing else may print a password except `pass show` and `pass gen` on stdout.
 - **A store file is the platform store by another name.** `AUTOFLOW_STORE_FILE` (read in
   `opts.loadMasterKeys`) travels as `OTPStore.File`, `PassStore.File` and `Resolver.StoreFile`,
   and `items` / `Keyring` branch on it (`internal/secret/filestore.go`): code that builds a
