@@ -31,12 +31,13 @@ type Runner func(ctx context.Context, stdin []byte, name string, args ...string)
 // ErrNoImage means the clipboard holds no image.
 var ErrNoImage = errors.New("the clipboard holds no image")
 
-// coreImageScript decodes every QR code in an image file, or in the clipboard image when the
-// first argument is --clipboard, and prints one payload per line.
+// coreImageScript decodes every QR code in the image file its argument names, or in the clipboard
+// image when it has no argument, and prints one payload per line. (osascript takes an argument
+// that starts with a dash for one of its own options, so no marker such as --clipboard.)
 const coreImageScript = `ObjC.import('Foundation'); ObjC.import('CoreImage'); ObjC.import('AppKit');
 function run(argv) {
   var img;
-  if (argv[0] === '--clipboard') {
+  if (argv.length === 0) {
     var pb = $.NSPasteboard.generalPasteboard;
     var data = pb.dataForType($.NSPasteboardTypePNG);
     if (data.isNil()) data = pb.dataForType($.NSPasteboardTypeTIFF);
@@ -110,7 +111,7 @@ func (d Decoder) Payloads(ctx context.Context, source string) ([][]byte, error) 
 	switch source {
 	case Clipboard:
 		if d.GOOS == "darwin" {
-			return d.coreImage(ctx, "--clipboard")
+			return d.coreImage(ctx, "")
 		}
 		return d.linuxClipboard(ctx)
 	case Screen:
@@ -125,15 +126,17 @@ func (d Decoder) Payloads(ctx context.Context, source string) ([][]byte, error) 
 	return d.zbar(ctx, source)
 }
 
-func (d Decoder) coreImage(ctx context.Context, arg string) ([][]byte, error) {
-	if arg != "--clipboard" {
-		abs, err := filepath.Abs(arg)
+// coreImage decodes the image file img, or the clipboard image when img is "".
+func (d Decoder) coreImage(ctx context.Context, img string) ([][]byte, error) {
+	args := []string{"-l", "JavaScript", "-e", coreImageScript}
+	if img != "" {
+		abs, err := filepath.Abs(img)
 		if err != nil {
 			return nil, err
 		}
-		arg = abs
+		args = append(args, abs)
 	}
-	out, err := d.Run(ctx, nil, "osascript", "-l", "JavaScript", "-e", coreImageScript, arg)
+	out, err := d.Run(ctx, nil, "osascript", args...)
 	if err != nil {
 		return nil, fmt.Errorf("CoreImage QR detection: %w", err)
 	}
