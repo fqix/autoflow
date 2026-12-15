@@ -1,0 +1,346 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>bundleid</key>
+	<string>io.github.fqix.autoflow</string>
+	<key>category</key>
+	<string>Tools</string>
+	<key>connections</key>
+	<dict>
+		<key>5361C0F7-DADC-49C8-A21E-BB73CA1DD532</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>99083698-6821-472B-AA5D-BA0036B858F1</string>
+				<key>modifiers</key>
+				<integer>0</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
+			</dict>
+		</array>
+		<key>D8CAF163-CCE5-405E-95B0-5A612008559F</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>B6E6165F-37E6-4CCB-9543-B15F4E84EE12</string>
+				<key>modifiers</key>
+				<integer>0</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
+			</dict>
+		</array>
+		<key>E72FF9F8-5328-4865-AF2F-3841F8C70F61</key>
+		<array>
+			<dict>
+				<key>destinationuid</key>
+				<string>6CB949F5-6551-4567-9404-D0151F5B6F97</string>
+				<key>modifiers</key>
+				<integer>0</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
+			</dict>
+		</array>
+	</dict>
+	<key>createdby</key>
+	<string>fqix</string>
+	<key>description</key>
+	<string>Run autoflow flows, copy OTP codes and passwords</string>
+	<key>disabled</key>
+	<false/>
+	<key>name</key>
+	<string>Autoflow</string>
+	<key>objects</key>
+	<array>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>alfredfiltersresults</key>
+				<true/>
+				<key>alfredfiltersresultsmatchmode</key>
+				<integer>0</integer>
+				<key>argumenttreatemptyqueryasnil</key>
+				<true/>
+				<key>argumenttrimmode</key>
+				<integer>0</integer>
+				<key>argumenttype</key>
+				<integer>1</integer>
+				<key>escaping</key>
+				<integer>102</integer>
+				<key>keyword</key>
+				<string>af</string>
+				<key>queuedelaycustom</key>
+				<integer>3</integer>
+				<key>queuedelayimmediatelyinitially</key>
+				<true/>
+				<key>queuedelaymode</key>
+				<integer>0</integer>
+				<key>queuemode</key>
+				<integer>1</integer>
+				<key>runningsubtext</key>
+				<string>Loading flows…</string>
+				<key>script</key>
+				<string>./af.sh flows</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>subtext</key>
+				<string>Run a flow (⌘ only check, ⌥ ignore the check)</string>
+				<key>title</key>
+				<string>autoflow run</string>
+				<key>type</key>
+				<integer>0</integer>
+				<key>withspace</key>
+				<true/>
+			</dict>
+			<key>type</key>
+			<string>alfred.workflow.input.scriptfilter</string>
+			<key>uid</key>
+			<string>E72FF9F8-5328-4865-AF2F-3841F8C70F61</string>
+			<key>version</key>
+			<integer>3</integer>
+		</dict>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>concurrently</key>
+				<true/>
+				<key>escaping</key>
+				<integer>102</integer>
+				<key>script</key>
+				<string>./af.sh "${af_action:-run}" "$1"</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>type</key>
+				<integer>0</integer>
+			</dict>
+			<key>type</key>
+			<string>alfred.workflow.action.script</string>
+			<key>uid</key>
+			<string>6CB949F5-6551-4567-9404-D0151F5B6F97</string>
+			<key>version</key>
+			<integer>2</integer>
+		</dict>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>alfredfiltersresults</key>
+				<false/>
+				<key>alfredfiltersresultsmatchmode</key>
+				<integer>0</integer>
+				<key>argumenttreatemptyqueryasnil</key>
+				<true/>
+				<key>argumenttrimmode</key>
+				<integer>0</integer>
+				<key>argumenttype</key>
+				<integer>1</integer>
+				<key>escaping</key>
+				<integer>102</integer>
+				<key>keyword</key>
+				<string>otp</string>
+				<key>queuedelaycustom</key>
+				<integer>3</integer>
+				<key>queuedelayimmediatelyinitially</key>
+				<true/>
+				<key>queuedelaymode</key>
+				<integer>0</integer>
+				<key>queuemode</key>
+				<integer>1</integer>
+				<key>runningsubtext</key>
+				<string>Loading OTP accounts…</string>
+				<key>script</key>
+				<string>./af.sh otp "$1"</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>subtext</key>
+				<string>Copy a code (⌃ delete); otp add &lt;name&gt; adds an account</string>
+				<key>title</key>
+				<string>autoflow otp code</string>
+				<key>type</key>
+				<integer>0</integer>
+				<key>withspace</key>
+				<true/>
+			</dict>
+			<key>type</key>
+			<string>alfred.workflow.input.scriptfilter</string>
+			<key>uid</key>
+			<string>5361C0F7-DADC-49C8-A21E-BB73CA1DD532</string>
+			<key>version</key>
+			<integer>3</integer>
+		</dict>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>concurrently</key>
+				<true/>
+				<key>escaping</key>
+				<integer>102</integer>
+				<key>script</key>
+				<string>./af.sh "${af_action:-otp-code}" "$1"</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>type</key>
+				<integer>0</integer>
+			</dict>
+			<key>type</key>
+			<string>alfred.workflow.action.script</string>
+			<key>uid</key>
+			<string>99083698-6821-472B-AA5D-BA0036B858F1</string>
+			<key>version</key>
+			<integer>2</integer>
+		</dict>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>alfredfiltersresults</key>
+				<false/>
+				<key>alfredfiltersresultsmatchmode</key>
+				<integer>0</integer>
+				<key>argumenttreatemptyqueryasnil</key>
+				<true/>
+				<key>argumenttrimmode</key>
+				<integer>0</integer>
+				<key>argumenttype</key>
+				<integer>1</integer>
+				<key>escaping</key>
+				<integer>102</integer>
+				<key>keyword</key>
+				<string>pw</string>
+				<key>queuedelaycustom</key>
+				<integer>3</integer>
+				<key>queuedelayimmediatelyinitially</key>
+				<true/>
+				<key>queuedelaymode</key>
+				<integer>0</integer>
+				<key>queuemode</key>
+				<integer>1</integer>
+				<key>runningsubtext</key>
+				<string>Loading logins…</string>
+				<key>script</key>
+				<string>./af.sh pass "$1"</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>subtext</key>
+				<string>Copy a password (⌃ delete); pw add &lt;name&gt; [user] [URL] adds one</string>
+				<key>title</key>
+				<string>autoflow pass show</string>
+				<key>type</key>
+				<integer>0</integer>
+				<key>withspace</key>
+				<true/>
+			</dict>
+			<key>type</key>
+			<string>alfred.workflow.input.scriptfilter</string>
+			<key>uid</key>
+			<string>D8CAF163-CCE5-405E-95B0-5A612008559F</string>
+			<key>version</key>
+			<integer>3</integer>
+		</dict>
+		<dict>
+			<key>config</key>
+			<dict>
+				<key>concurrently</key>
+				<true/>
+				<key>escaping</key>
+				<integer>102</integer>
+				<key>script</key>
+				<string>./af.sh "${af_action:-password}" "$1"</string>
+				<key>scriptargtype</key>
+				<integer>1</integer>
+				<key>scriptfile</key>
+				<string></string>
+				<key>type</key>
+				<integer>0</integer>
+			</dict>
+			<key>type</key>
+			<string>alfred.workflow.action.script</string>
+			<key>uid</key>
+			<string>B6E6165F-37E6-4CCB-9543-B15F4E84EE12</string>
+			<key>version</key>
+			<integer>2</integer>
+		</dict>
+	</array>
+	<key>readme</key>
+	<string>af &lt;flow&gt;   run an autoflow flow (in the background; a notification tells the result);
+            ⌘ only runs its check, ⌥ ignores the check (run --force)
+otp &lt;name&gt;  copy the current code of an OTP account; ⌃ deletes the account (asks first)
+otp add &lt;name&gt;
+            add an account: QR code on the screen, QR image on the clipboard, or a link or seed
+            typed in a dialog
+pw &lt;name&gt;   copy a stored password; ⌃ deletes it (asks first)
+pw add &lt;name&gt; [user] [URL]
+            store a password typed in a dialog, or generate one (copied)
+
+Copied codes and passwords are marked concealed and transient, so clipboard histories skip them, and are cleared after 30 seconds. Flow output goes to ~/Library/Logs/autoflow-alfred.log. Flows that hand the terminal back (handoff) or ask on the terminal cannot run here: give the OTP master key and the KeePass passphrase through the config (otp_key, keepass.key).
+
+https://github.com/fqix/autoflow/tree/main/contrib/alfred</string>
+	<key>uidata</key>
+	<dict>
+		<key>5361C0F7-DADC-49C8-A21E-BB73CA1DD532</key>
+		<dict>
+			<key>xpos</key>
+			<real>30</real>
+			<key>ypos</key>
+			<real>165</real>
+		</dict>
+		<key>6CB949F5-6551-4567-9404-D0151F5B6F97</key>
+		<dict>
+			<key>xpos</key>
+			<real>230</real>
+			<key>ypos</key>
+			<real>15</real>
+		</dict>
+		<key>99083698-6821-472B-AA5D-BA0036B858F1</key>
+		<dict>
+			<key>xpos</key>
+			<real>230</real>
+			<key>ypos</key>
+			<real>165</real>
+		</dict>
+		<key>B6E6165F-37E6-4CCB-9543-B15F4E84EE12</key>
+		<dict>
+			<key>xpos</key>
+			<real>230</real>
+			<key>ypos</key>
+			<real>315</real>
+		</dict>
+		<key>D8CAF163-CCE5-405E-95B0-5A612008559F</key>
+		<dict>
+			<key>xpos</key>
+			<real>30</real>
+			<key>ypos</key>
+			<real>315</real>
+		</dict>
+		<key>E72FF9F8-5328-4865-AF2F-3841F8C70F61</key>
+		<dict>
+			<key>xpos</key>
+			<real>30</real>
+			<key>ypos</key>
+			<real>15</real>
+		</dict>
+	</dict>
+	<key>userconfigurationconfig</key>
+	<array/>
+	<key>variablesdontexport</key>
+	<array/>
+	<key>version</key>
+	<string>dev</string>
+	<key>webaddress</key>
+	<string>https://github.com/fqix/autoflow</string>
+</dict>
+</plist>
