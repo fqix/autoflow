@@ -576,6 +576,7 @@ go run ./cmd/autoflow lint -c examples           # the shipped examples must sta
   ```
 - A change in behaviour also updates both READMEs, the command's `--help` and, where it helps, a file in [examples/](examples/README.md).
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
+- Pull requests are merged by comments, as in Prow: a maintainer writes `/lgtm` after a review and `/approve` to merge. Once both labels are on and the checks pass, the pull request is rebase-merged; a new push takes `lgtm` off again.
 
 ## Acknowledgements
 
