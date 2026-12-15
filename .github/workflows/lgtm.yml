@@ -4,23 +4,22 @@
 #   /approve, /approve cancel  add or remove the "approved" label
 #
 # Once a pull request has both labels, the run that added the second one waits
-# for its checks and rebase-merges it. A new push removes "lgtm" and stops a
-# run that is still waiting; a merge also checks that lgtm was given after the
-# head commit was pushed.
+# for its checks and rebase-merges it, but only if lgtm was given after the head
+# commit was pushed: a stale lgtm is removed instead. A new push also removes it
+# right away where the token may (not for forks and Dependabot, whose
+# pull_request runs get a read-only token; pull_request_target, which would not
+# have that limit, is disabled by default on public repositories).
 #
 # The merge uses the MERGE_TOKEN secret (a fine-grained token with Contents,
 # Pull requests and Workflows read/write on this repository; without Workflows a
 # pull request that changes a workflow cannot be merged), not GITHUB_TOKEN:
 # a push made with GITHUB_TOKEN starts no workflow, so CI and the image would not run on main.
-#
-# pull_request_target runs this file from main with a token that can write
-# labels, also for pull requests from forks; nothing here checks out their code.
 name: lgtm
 
 on:
   issue_comment:
     types: [created]
-  pull_request_target:
+  pull_request:
     types: [synchronize]
 
 permissions:
@@ -30,11 +29,10 @@ permissions:
   pull-requests: write
 
 jobs:
+  # No shared concurrency group with the commands: this job is a check of the
+  # pull request, and a command cancelling it would fail the checks a merge waits for.
   unlabel:
-    if: github.event_name == 'pull_request_target'
-    concurrency:
-      group: lgtm-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -44,8 +42,11 @@ jobs:
       - name: Remove lgtm after a push
         run: |
           if gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx lgtm; then
-            gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/lgtm" >/dev/null
-            gh pr comment "$PR" --body "⏩ New commits: the lgtm label was removed, comment /lgtm again after a review."
+            if gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/lgtm" >/dev/null; then
+              gh pr comment "$PR" --body "⏩ New commits: the lgtm label was removed, comment /lgtm again after a review." || true
+            else
+              echo "::notice::the token is read-only here; a merge refuses the stale lgtm"
+            fi
           fi
 
   command:
@@ -138,7 +139,8 @@ jobs:
           reviewed=$(gh api --paginate "repos/$GH_REPO/issues/$PR/events" \
             --jq '.[] | select(.event == "labeled" and .label.name == "lgtm") | .created_at' | sort | tail -n 1)
           if [ -z "$pushed" ] || [ -z "$reviewed" ] || [[ "$reviewed" < "$pushed" ]]; then
-            echo "::error::lgtm ($reviewed) is older than the push of $sha ($pushed), comment /lgtm again"
+            gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/lgtm" >/dev/null || true
+            echo "::error::lgtm ($reviewed) is older than the push of $sha ($pushed): removed it, comment /lgtm again"
             exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
