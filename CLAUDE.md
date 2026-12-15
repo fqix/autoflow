@@ -56,14 +56,15 @@ file), and publishes it to
 given a keyring password it starts a session bus and gnome-keyring before it execs autoflow.
 
 `.github/workflows/lgtm.yml` gives maintainers Prow-style commands: `/lgtm` and `/approve` add the
-`lgtm` and `approved` labels (`cancel` after either removes it), a new push removes `lgtm` (where
-the `pull_request` token may; the merge refuses an `lgtm` older than the head commit's push in any
-case), and once both labels are on, the pull request's checks are awaited and it is rebase-merged
-with the `MERGE_TOKEN` secret (not `GITHUB_TOKEN`, whose push would start no workflow on main).
-Dependabot (`.github/dependabot.yml`) opens weekly grouped pull requests for the Go modules and
-the actions. The Go version stays a manual bump across the files named above: when a module update
-raises the `go` line in `go.mod`, the image build and e2e fail on that pull request until they
-follow.
+`lgtm` and `approved` labels (`cancel` after either removes it; `/lgtm` also approves the pull
+request as github-actions, which the repository's Actions settings must allow, and loses that
+approval with its label), a new push removes `lgtm` (where the `pull_request` token may; the merge
+refuses an `lgtm` older than the head commit's push in any case), and once both labels are on, the
+pull request's checks are awaited and it is rebase-merged with the `MERGE_TOKEN` secret (not
+`GITHUB_TOKEN`, whose push would start no workflow on main). Dependabot (`.github/dependabot.yml`)
+opens weekly grouped pull requests for the Go modules and the actions. The Go version stays a
+manual bump across the files named above: when a module update raises the `go` line in `go.mod`,
+the image build and e2e fail on that pull request until they follow.
 
 ## Architecture
 
