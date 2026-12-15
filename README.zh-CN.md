@@ -223,6 +223,30 @@ autoflow completion fish > ~/.config/fish/completions/autoflow.fish   # fish：�
 
 按 Tab 可以补全子命令、选项、flow 名、`-p` 的参数名和取值、`--targets` 以及 secret 名，名字取自当前使用的配置（命令行前面的 `-c <路径>` 会生效）。同一行里的 `AUTOFLOW_CONFIG=...` 前缀不会被看到：请先 export，或改用 `-c`。补全脚本由 cobra 生成（各 shell 的细节见 `autoflow completion <shell> --help`）；升级后，保存成文件的脚本需要重新生成。
 
+### Alfred（macOS）
+
+`contrib/alfred` 是一个 [Alfred](https://www.alfredapp.com/) workflow（需要 Powerpack）。在仓库克隆里构建，打开生成的文件即可导入：
+
+```bash
+contrib/alfred/build.sh            # 生成 dist/autoflow.alfredworkflow
+open dist/autoflow.alfredworkflow
+```
+
+| 关键字 | 列出 | 回车 |
+|---|---|---|
+| `af` | flow 及其 `desc` | 执行 `autoflow run <flow>`；带 `check` 的 flow 上，⌘ 回车只跑 check（`autoflow check`），⌥ 回车忽略 check（`autoflow run --force`） |
+| `otp` | 名字、issuer 或账号包含所输入词的 OTP 账号 | 复制 `autoflow otp code <name>` 的结果；⌃ 回车删除账号（`otp rm`），先弹框确认 |
+| `otp add <name>` | 添加账号的几种方式 | `autoflow otp add <name>`：从屏幕上的二维码（`--qr screen`）、剪贴板里的二维码图片（`--qr clipboard`），或在对话框里输入 otpauth:// 链接或 Base32 seed |
+| `pw` | 存有密码的登录项 | 复制 `autoflow pass show <name>` 的结果；⌃ 回车删除密码（`pass rm`），先弹框确认 |
+| `pw add <name> [user] [URL]` | 添加密码的几种方式 | `autoflow pass add`，密码在对话框里输两遍；或 `autoflow pass gen`，生成的密码会被复制 |
+
+workflow 用通知告诉你每个操作的结果（`af` 开始时也会弹一条）：结果和最后一行输出（失败时取最后一行 `❌`），完整输出追加到 `~/Library/Logs/autoflow-alfred.log`。验证码和密码经管道从 autoflow 直接写进剪贴板，并标记为 concealed 和 transient（nspasteboard.org），剪贴板历史（包括 Alfred 自己的）会跳过它；30 秒后清空，期间复制过别的内容则不清。在对话框里输入的密码或 seed 经 stdin 交给 autoflow，不作为命令行参数。图标的源文件是 `contrib/alfred/icons/*.svg`，`build.sh` 用 AppKit 渲染成 PNG。Alfred 启动 workflow 时没有终端，也不读 shell 配置：
+
+- `autoflow` 以及 flow 里调用的命令，在 `~/.local/bin`、`~/go/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 和系统目录里查找；
+- shell 里 export 的变量（`AUTOFLOW_CONFIG`、`AUTOFLOW_OTP_KEY_FILE`、`AUTOFLOW_STORE_FILE` 等）看不到：在 Alfred 里把它们设为这个 workflow 的环境变量；
+- 通知由 osascript 发出（Alfred 自己的通知在有些 macOS 上到不了通知中心），所以 macOS 把它们算在"脚本编辑器"名下：请在系统设置里允许它的通知；
+- 无法在终端上提问，所以主密钥要通过 `otp_key`、KeePass 口令要通过 `keepass.key` 提供；带 `handoff` 的 flow，以及参数没有默认值的 flow，请在终端里运行。
+
 ## OTP 账号管理
 
 autoflow 把 TOTP 账号存在系统密钥库里（service `autoflow-otp`），cotp 不再是必需的。在 flow 里这样引用：`secrets: {x: {otp: {name: teleport}}}`。

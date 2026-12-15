@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,6 +76,46 @@ func TestDecodesRealImages(t *testing.T) {
 		t.Fatal("a corrupt image should fail")
 	} else if runtime.GOOS == "darwin" && !strings.Contains(err.Error(), "cannot read the image") {
 		t.Fatalf("corrupt image: %v", err)
+	}
+}
+
+// TestClipboardRealOsascript only reads the clipboard: whatever it holds, osascript has to run
+// the script, not reject its arguments.
+func TestClipboardRealOsascript(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("CoreImage is macOS only")
+	}
+	payloads, err := NewDecoder(secret.ExecRunner).Payloads(context.Background(), Clipboard)
+	for _, p := range payloads {
+		clear(p)
+	}
+	if err != nil && !errors.Is(err, ErrNoImage) {
+		t.Fatalf("clipboard: %v", err)
+	}
+}
+
+// osascript takes an argument after the script that starts with a dash for one of its own
+// options, so none may: the clipboard is asked for with no argument at all.
+func TestCoreImageArgs(t *testing.T) {
+	var calls [][]string
+	run := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		return []byte(uri("A:a", seed)), nil
+	}
+	d := Decoder{Run: run, GOOS: "darwin"}
+	png := filepath.Join(t.TempDir(), "x.png")
+	_ = os.WriteFile(png, []byte("png"), 0o600)
+	for _, src := range []string{Clipboard, png} {
+		if _, err := d.OTPAuth(context.Background(), src); err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+	}
+	want := [][]string{
+		{"osascript", "-l", "JavaScript", "-e", coreImageScript},
+		{"osascript", "-l", "JavaScript", "-e", coreImageScript, png},
+	}
+	if !slices.EqualFunc(calls, want, slices.Equal) {
+		t.Fatalf("osascript calls:\n%q\nwant\n%q", calls, want)
 	}
 }
 
