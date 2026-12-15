@@ -1,0 +1,28 @@
+# Weekly version updates for the Go modules and the actions the workflows use.
+#
+# The Go version itself (go.mod, the golang image in the Dockerfile, ci.yml and
+# scripts/e2e/run.sh) is bumped by hand, since those have to move together;
+# that is why the docker ecosystem is not listed.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
+    commit-message:
+      prefix: build
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope

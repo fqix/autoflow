@@ -57,7 +57,10 @@ given a keyring password it starts a session bus and gnome-keyring before it exe
 
 `.github/workflows/lgtm.yml`: a maintainer's `/lgtm` comment on a pull request waits for its
 checks and rebase-merges it with the `MERGE_TOKEN` secret (not `GITHUB_TOKEN`, whose push would
-start no workflow on main); `/lgtm cancel` stops a waiting run.
+start no workflow on main); `/lgtm cancel` stops a waiting run. Dependabot
+(`.github/dependabot.yml`) opens weekly grouped pull requests for the Go modules and the actions.
+The Go version stays a manual bump across the files named above: when a module update raises
+the `go` line in `go.mod`, the image build and e2e fail on that pull request until they follow.
 
 ## Architecture
 
