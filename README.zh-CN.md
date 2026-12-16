@@ -196,7 +196,7 @@ flows:
 
 ### Alfred（macOS）
 
-`contrib/alfred` 是一个 [Alfred](https://www.alfredapp.com/) workflow（需要 Powerpack）：在仓库克隆里用 `contrib/alfred/build.sh` 构建，打开 `dist/autoflow.alfredworkflow` 即可导入。
+`contrib/alfred` 是一个 [Alfred](https://www.alfredapp.com/) workflow（需要 Powerpack）。从 v0.13.0 起每个 release 都带着它：下载 [`autoflow.alfredworkflow`](https://github.com/fqix/autoflow/releases/latest/download/autoflow.alfredworkflow) 后打开即可导入（再次导入就是更新）。也可以在 macOS 上的仓库克隆里运行 `contrib/alfred/build.sh` 自己构建，再打开 `dist/autoflow.alfredworkflow`。
 
 | 关键字 | 回车 | 其他 |
 |---|---|---|
