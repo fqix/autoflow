@@ -211,7 +211,7 @@ flows:
 autoflow 把 TOTP 账号存在系统密钥库里（service `autoflow-otp`）；在 flow 里这样引用：`secrets: {x: {otp: {name: teleport}}}`。
 
 ```bash
-autoflow otp add teleport                 # otpauth:// 链接或 Base32 种子，从终端（不回显）或管道读
+autoflow otp add teleport                 # otpauth:// 链接或 Base32 种子，从终端（每个字符显示 *）或管道读
 autoflow otp add github --qr screen       # 或 --qr <图片文件> / --qr clipboard（macOS 上终端需要屏幕录制权限）
 autoflow otp import --qr ~/export.png     # Google Authenticator 导出码里的所有账号（先加 --dry-run 看看）
 autoflow otp import-cotp --dry-run        # 迁移 cotp 的账号
@@ -251,7 +251,7 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 `autoflow pass` 把密码和 OTP 账号放在一起，用同一把主密钥；同名的密码和 OTP 账号就是一个登录项。密码永远不以明文保存：没有主密钥的存储不接受密码。
 
 ```bash
-autoflow pass add teleport --user alice --url https://tp.example.com   # 不回显输入两次，或从管道读
+autoflow pass add teleport --user alice --url https://tp.example.com   # 输入两次（每个字符显示 *），或从管道读
 autoflow pass gen vpn --length 32 --no-symbols     # 保存一个随机密码，并只显示这一次
 autoflow pass list                                 # 名字、用户名、网址，以及是否存了密码 / OTP 账号
 autoflow pass show teleport                        # 密码输出到 stdout

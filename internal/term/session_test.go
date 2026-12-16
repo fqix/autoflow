@@ -484,6 +484,55 @@ func TestReadSecretLineRestoresEchoOnInterrupt(t *testing.T) {
 	}
 }
 
+func TestReadSecretLineShowsStars(t *testing.T) {
+	for _, c := range []struct {
+		name, keys, want, echo string
+		err                    error
+	}{
+		{"typed", "ab\x7fc\u00e9\r", "ac\u00e9", "P:**\b \b**\n", nil},
+		{"kill line", "xyz\x15pw\r", "pw", "P:***\b \b\b \b\b \b**\n", nil},
+		{"erase on empty", "\x7fq\r", "q", "P:*\n", nil},
+		{"control keys", "a\x1bb\r", "ab", "P:**\n", nil},
+		{"eof on empty", "\x04", "", "P:\n", io.EOF},
+		{"eof after text", "ab\x04c\r", "abc", "P:***\n", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ptmx, tty, err := pty.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ptmx.Close(); _ = tty.Close() }()
+			go func() { _, _ = io.Copy(io.Discard, ptmx) }()
+			var out safeBuf
+			type result struct {
+				line []byte
+				err  error
+			}
+			got := make(chan result, 1)
+			go func() {
+				line, err := ReadSecretLine(tty, &out, "P:")
+				got <- result{line, err}
+			}()
+			waitFor(t, &out, "P:")
+			_, _ = ptmx.Write([]byte(c.keys))
+			select {
+			case r := <-got:
+				if string(r.line) != c.want || !errors.Is(r.err, c.err) && r.err != c.err {
+					t.Fatalf("read %q %v, want %q %v", r.line, r.err, c.want, c.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("read did not return")
+			}
+			if out.String() != c.echo {
+				t.Fatalf("screen %q, want %q", out.String(), c.echo)
+			}
+			if st, _ := getTermios(tty.Fd()); st.Lflag&syscall.ECHO == 0 || st.Lflag&syscall.ICANON == 0 {
+				t.Fatal("the terminal was not restored")
+			}
+		})
+	}
+}
+
 func TestReadSecretLineTimeout(t *testing.T) {
 	// Not a terminal: a line that arrives in time is returned, silence times out.
 	r, w, err := os.Pipe()

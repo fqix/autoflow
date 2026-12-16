@@ -211,7 +211,7 @@ Results come as notifications, posted with osascript (Alfred's own do not reach 
 autoflow keeps TOTP accounts in the OS secret store (service `autoflow-otp`); use one with `secrets: {x: {otp: {name: teleport}}}`.
 
 ```bash
-autoflow otp add teleport                 # an otpauth:// link or Base32 seed, from the terminal (no echo) or a pipe
+autoflow otp add teleport                 # an otpauth:// link or Base32 seed, from the terminal (a * per character) or a pipe
 autoflow otp add github --qr screen       # or --qr <image file> / --qr clipboard (macOS: needs Screen Recording for the terminal)
 autoflow otp import --qr ~/export.png     # every account of a Google Authenticator export code (--dry-run first)
 autoflow otp import-cotp --dry-run        # migrate cotp accounts
@@ -251,7 +251,7 @@ Without a keychain or a Secret Service (a container, a server), `AUTOFLOW_STORE_
 `autoflow pass` keeps passwords next to the OTP accounts, under the same master key; a password and an OTP account with the same name are one login. Passwords are never stored in the clear: a store without a master key takes none.
 
 ```bash
-autoflow pass add teleport --user alice --url https://tp.example.com   # asks twice without echo, or reads a pipe
+autoflow pass add teleport --user alice --url https://tp.example.com   # asks twice (a * per character), or reads a pipe
 autoflow pass gen vpn --length 32 --no-symbols     # store a random password and print it once
 autoflow pass list                                 # name, user, URL, and whether a password / an OTP account is stored
 autoflow pass show teleport                        # the password on stdout
