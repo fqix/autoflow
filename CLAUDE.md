@@ -10,9 +10,12 @@ orchestrates multi-step flows, runs them across many targets, acts as an ssh `Pr
 drives web logins through Playwright and keeps OTP accounts and passwords in the OS secret store.
 
 `README.md` is the user-facing reference for the config schema, commands and exit codes;
-`README.zh-CN.md` is its translation. A behaviour change is not done until both READMEs, the
-command's help in `internal/cli` (the `Short` / `Long` / `Example` of its cobra command and the
-descriptions of its options) and, where it helps, a file in `examples/` are updated.
+`README.zh-CN.md` is its translation. `docs/` is the GitHub Pages landing page (plain HTML and
+CSS, `index.html` and `zh/index.html`, served from `main` as it is): an overview that links to
+the READMEs, so it changes only when a feature, an install method or the security model does.
+A behaviour change is not done until both READMEs, the command's help in `internal/cli` (the
+`Short` / `Long` / `Example` of its cobra command and the descriptions of its options) and,
+where it helps, a file in `examples/` are updated.
 
 ## Commands
 
