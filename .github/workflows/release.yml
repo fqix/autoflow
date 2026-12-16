@@ -1,7 +1,8 @@
 name: Release
 
 # Push a version tag (git tag v0.1.0 && git push origin v0.1.0) to publish binaries for
-# macOS and Linux (amd64, arm64); install.sh downloads them from the latest release.
+# macOS and Linux (amd64, arm64); install.sh downloads them from the latest release. A macOS job
+# then adds the Alfred workflow (contrib/alfred) to the same release.
 on:
   push:
     tags: ['v*']
@@ -31,3 +32,27 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt \
             --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+
+  alfred:
+    name: Alfred workflow
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      # build.sh renders the icons with AppKit and sets the version with plutil: macOS only.
+      - name: Build dist/autoflow.alfredworkflow
+        run: contrib/alfred/build.sh "$GITHUB_REF_NAME"
+      # No version in the name, so releases/latest/download/autoflow.alfredworkflow stays valid.
+      - name: Add it and its checksum to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh release download "$GITHUB_REF_NAME" --pattern checksums.txt
+          # Replace its line rather than add a second one when the job is run again.
+          grep -v ' autoflow.alfredworkflow$' checksums.txt > sums || true
+          shasum -a 256 autoflow.alfredworkflow >> sums
+          mv sums checksums.txt
+          cat checksums.txt
+          gh release upload "$GITHUB_REF_NAME" autoflow.alfredworkflow checksums.txt --clobber

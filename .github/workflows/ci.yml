@@ -92,3 +92,21 @@ jobs:
         env:
           AUTOFLOW_BROWSER_TESTS: "1"
         run: go test -race -count=1 -v -run 'Login|Wrong|Wait|MatchFail|Browser' ./internal/browser ./internal/flow
+
+  # The Alfred workflow is built on macOS (AppKit icons, plutil) by the Release workflow: build it
+  # here too, so that a change that breaks it fails before a tag.
+  alfred:
+    name: Alfred workflow (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: contrib/alfred/build.sh
+        run: contrib/alfred/build.sh
+      - name: Check the package
+        run: |
+          unzip -l dist/autoflow.alfredworkflow
+          unzip -p dist/autoflow.alfredworkflow info.plist | plutil -lint -
+          for f in info.plist af.sh icon.png icons/autoflow.png icons/otp.png icons/pw.png; do
+            unzip -l dist/autoflow.alfredworkflow "$f" >/dev/null || { echo "::error::$f is missing"; exit 1; }
+          done

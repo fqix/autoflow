@@ -1,7 +1,11 @@
 #!/bin/bash
 # Packs the Alfred workflow into dist/autoflow.alfredworkflow (a zip of info.plist, af.sh and
-# the icons rendered from icons/*.svg); the workflow's version is `git describe`. Open the file
-# to import it.
+# the icons rendered from icons/*.svg). Open the file to import it.
+#
+#   contrib/alfred/build.sh [version]   # version defaults to `git describe`
+#
+# macOS only: the icons are rendered with AppKit and the version is set with plutil. The Release
+# workflow builds it on a macOS runner and uploads it to the release.
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +21,7 @@ render() { # <icon name> <path in the workflow>
 plutil -lint "$src/info.plist" >/dev/null
 cp "$src/info.plist" "$src/af.sh" "$work/"
 chmod 755 "$work/af.sh"
-plutil -replace version -string "$(git -C "$root" describe --tags --always --dirty)" "$work/info.plist"
+plutil -replace version -string "${1:-$(git -C "$root" describe --tags --always --dirty)}" "$work/info.plist"
 
 # icon.png is the workflow's icon, <uid>.png the icon of an object in Alfred's editor, and
 # icons/<name>.png what af.sh puts on the items it lists.

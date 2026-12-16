@@ -46,7 +46,10 @@ Keep that image's Go version (also in `.github/workflows/ci.yml` and the `Docker
 
 Releases: pushing a `v*` tag runs `scripts/release.sh`, which cross-compiles with `CGO_ENABLED=0`
 (the code must stay cgo-free). Archive names carry no version because `install.sh` downloads
-`releases/latest/download/<asset>`.
+`releases/latest/download/<asset>`. A second job on `macos-latest` then builds the Alfred workflow
+(`contrib/alfred/build.sh <tag>`: AppKit icons and plutil, so macOS only) and adds
+`autoflow.alfredworkflow` and its line in `checksums.txt` to the release; CI builds it on every
+pull request too.
 
 `.github/workflows/image.yml` builds the `Dockerfile` for amd64 and arm64 on every push and pull
 request, runs flows in the image (without a secret store, with its keyring, with a store file, and

@@ -196,7 +196,7 @@ Every command takes `--help`; options go after the subcommand, and an option a c
 
 ### Alfred (macOS)
 
-`contrib/alfred` is an [Alfred](https://www.alfredapp.com/) workflow (Powerpack): build it in a clone with `contrib/alfred/build.sh` and open `dist/autoflow.alfredworkflow` to import it.
+`contrib/alfred` is an [Alfred](https://www.alfredapp.com/) workflow (Powerpack). Every release from v0.13.0 carries it: download [`autoflow.alfredworkflow`](https://github.com/fqix/autoflow/releases/latest/download/autoflow.alfredworkflow) and open it to import it (importing it again updates it). To build it yourself, run `contrib/alfred/build.sh` in a clone on macOS and open `dist/autoflow.alfredworkflow`.
 
 | Keyword | Enter | Also |
 |---|---|---|
