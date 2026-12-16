@@ -202,16 +202,16 @@ Every command takes `--help`; options go after the subcommand, and an option a c
 |---|---|---|
 | `af <flow>` | `autoflow run` | for a flow with a `check`: ⌘ runs only the check, ⌥ adds `--force` |
 | `otp <name>` | copies the code (the next one when this one is about to expire) | ⌃ deletes the account; `otp add <name>` adds one from a QR code on the screen or the clipboard, or a typed link or seed |
-| `pw <name>` | copies the password | ⌃ deletes it; `pw add <name> [user] [URL]` stores a typed or a generated one |
+| `pw <name>` | copies the password | ⇧ copies the user name, ⌘ opens the URL, ⌥ replaces the password with a generated one, ⌃ deletes it; `pw add <name> [user] [URL]` stores a typed one, the one on the clipboard (then cleared) or a generated one |
 
-Results come as notifications, posted with osascript (Alfred's own do not reach Notification Center on every macOS), so macOS lists them under Script Editor, whose notifications have to be allowed in System Settings; flow output goes to `~/Library/Logs/autoflow-alfred.log`. Copied codes and passwords are marked concealed and transient, so clipboard histories skip them, and are cleared after 30 seconds; secrets typed in a dialog reach autoflow on stdin. Alfred runs the workflow without a terminal or your shell profile: `autoflow` is looked up in `~/.local/bin`, `~/go/bin` and Homebrew's folders, exported variables such as `AUTOFLOW_CONFIG` go in the workflow's environment variables, the master key and the KeePass passphrase have to come from `otp_key` and `keepass.key`, and flows with `handoff` or with parameters that have no default stay in the terminal.
+Every action is an object of its own in Alfred's workflow editor, reached through a connection that carries its modifier key, so a key can be changed there. Results come as notifications, posted with osascript (Alfred's own do not reach Notification Center on every macOS), so macOS lists them under Script Editor, whose notifications have to be allowed in System Settings; flow output goes to `~/Library/Logs/autoflow-alfred.log`. Copied codes and passwords are marked concealed and transient, so clipboard histories skip them, and are cleared after 30 seconds; secrets typed in a dialog or taken from the clipboard reach autoflow on stdin. Alfred runs the workflow without a terminal or your shell profile: `autoflow` is looked up in `~/.local/bin`, `~/go/bin` and Homebrew's folders, exported variables such as `AUTOFLOW_CONFIG` go in the workflow's environment variables, the master key and the KeePass passphrase have to come from `otp_key` and `keepass.key`, and flows with `handoff` or with parameters that have no default stay in the terminal.
 
 ## OTP accounts
 
 autoflow keeps TOTP accounts in the OS secret store (service `autoflow-otp`); use one with `secrets: {x: {otp: {name: teleport}}}`.
 
 ```bash
-autoflow otp add teleport                 # an otpauth:// link or Base32 seed, from the terminal (no echo) or a pipe
+autoflow otp add teleport                 # an otpauth:// link or Base32 seed, from the terminal (a * per character) or a pipe
 autoflow otp add github --qr screen       # or --qr <image file> / --qr clipboard (macOS: needs Screen Recording for the terminal)
 autoflow otp import --qr ~/export.png     # every account of a Google Authenticator export code (--dry-run first)
 autoflow otp import-cotp --dry-run        # migrate cotp accounts
@@ -251,7 +251,7 @@ Without a keychain or a Secret Service (a container, a server), `AUTOFLOW_STORE_
 `autoflow pass` keeps passwords next to the OTP accounts, under the same master key; a password and an OTP account with the same name are one login. Passwords are never stored in the clear: a store without a master key takes none.
 
 ```bash
-autoflow pass add teleport --user alice --url https://tp.example.com   # asks twice without echo, or reads a pipe
+autoflow pass add teleport --user alice --url https://tp.example.com   # asks twice (a * per character), or reads a pipe
 autoflow pass gen vpn --length 32 --no-symbols     # store a random password and print it once
 autoflow pass list                                 # name, user, URL, and whether a password / an OTP account is stored
 autoflow pass show teleport                        # the password on stdout

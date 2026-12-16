@@ -71,8 +71,8 @@ func newPassAddCmd(a *app) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
 		Short: "store a password",
-		Long: `Store a password. It is asked for twice on the terminal without echo, or read from a pipe;
-it is never taken from the command line.`,
+		Long: `Store a password. It is asked for twice on the terminal (hidden: a * shows for each
+character), or read from a pipe; it is never taken from the command line.`,
 		Example: `  autoflow pass add teleport --user alice --url https://tp.example.com
   pbpaste | autoflow pass add teleport --user alice`,
 		Args: cobra.ExactArgs(1),

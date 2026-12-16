@@ -99,9 +99,9 @@ func newOTPAddCmd(a *app) *cobra.Command {
 		Use:   "add <name>",
 		Short: "import an otpauth:// link or Base32 seed",
 		Long: `Import an otpauth:// link or a Base32 seed. Without --qr it is asked for on the terminal
-without echo, or read from a pipe; it is never taken from the command line. A Google
-Authenticator export code (otpauth-migration://) works if it carries one account. After
-saving, the current code is shown, to compare with the authenticator app.
+(hidden: a * shows for each character), or read from a pipe; it is never taken from the
+command line. A Google Authenticator export code (otpauth-migration://) works if it carries
+one account. After saving, the current code is shown, to compare with the authenticator app.
 
 --qr <image> decodes a QR code image (macOS: built-in CoreImage; Linux: zbarimg), --qr clipboard
 the image on the clipboard, --qr screen a screen region; that capture stays in a private temp

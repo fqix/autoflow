@@ -65,9 +65,9 @@ func newKeepassSetCmd(a *app) *cobra.Command {
 		Long: `Write the password or, with --field, another field of a KeePass entry: one of KeePass's
 (UserName, URL, Notes), otp (the otpauth:// link or base32 seed that otp: true reads) or a
 custom one, which is stored protected like the password. The groups on the entry's path are
-created as needed. The value is asked for twice on the terminal without echo, or read from a
-pipe. An existing entry is only changed with --force; its earlier state goes into its history
-and its other fields stay as they are.`,
+created as needed. The value is asked for twice on the terminal (hidden: a * shows for each
+character), or read from a pipe. An existing entry is only changed with --force; its earlier
+state goes into its history and its other fields stay as they are.`,
 		Example: `  autoflow keepass set work/vpn
   autoflow keepass set work/vpn --field UserName --force
   pbpaste | autoflow keepass set work/vpn --field otp --force`,

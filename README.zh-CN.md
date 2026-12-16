@@ -202,16 +202,16 @@ flows:
 |---|---|---|
 | `af <flow>` | `autoflow run` | 带 `check` 的 flow：⌘ 只跑 check，⌥ 加 `--force` |
 | `otp <name>` | 复制验证码（当前的快过期时取下一个） | ⌃ 删除账号；`otp add <name>` 从屏幕或剪贴板上的二维码、或输入的链接 / seed 添加 |
-| `pw <name>` | 复制密码 | ⌃ 删除密码；`pw add <name> [user] [URL]` 保存输入的或生成的密码 |
+| `pw <name>` | 复制密码 | ⇧ 复制用户名，⌘ 打开 URL，⌥ 换成新生成的密码，⌃ 删除密码；`pw add <name> [user] [URL]` 保存输入的、剪贴板上的（随后清空剪贴板）或生成的密码 |
 
-结果以通知显示，由 osascript 发出（Alfred 自己的通知在有些 macOS 上到不了通知中心），所以 macOS 把它们算在"脚本编辑器"名下，需要在系统设置里允许它的通知；flow 的输出写进 `~/Library/Logs/autoflow-alfred.log`。复制的验证码和密码标记为 concealed 和 transient，剪贴板历史会跳过，30 秒后清空；对话框里输入的秘密经 stdin 交给 autoflow。Alfred 运行 workflow 时没有终端、不读 shell 配置：`autoflow` 在 `~/.local/bin`、`~/go/bin` 和 Homebrew 目录里查找，`AUTOFLOW_CONFIG` 等 export 的变量要设成这个 workflow 的环境变量，主密钥和 KeePass 口令要通过 `otp_key`、`keepass.key` 提供，带 `handoff` 的 flow 和参数没有默认值的 flow 请在终端里运行。
+每个动作在 Alfred 的 workflow 编辑器里都是单独的对象，修饰键标在通往它的连线上，可以在那里改。结果以通知显示，由 osascript 发出（Alfred 自己的通知在有些 macOS 上到不了通知中心），所以 macOS 把它们算在"脚本编辑器"名下，需要在系统设置里允许它的通知；flow 的输出写进 `~/Library/Logs/autoflow-alfred.log`。复制的验证码和密码标记为 concealed 和 transient，剪贴板历史会跳过，30 秒后清空；对话框里输入的和从剪贴板取的秘密经 stdin 交给 autoflow。Alfred 运行 workflow 时没有终端、不读 shell 配置：`autoflow` 在 `~/.local/bin`、`~/go/bin` 和 Homebrew 目录里查找，`AUTOFLOW_CONFIG` 等 export 的变量要设成这个 workflow 的环境变量，主密钥和 KeePass 口令要通过 `otp_key`、`keepass.key` 提供，带 `handoff` 的 flow 和参数没有默认值的 flow 请在终端里运行。
 
 ## OTP 账号管理
 
 autoflow 把 TOTP 账号存在系统密钥库里（service `autoflow-otp`）；在 flow 里这样引用：`secrets: {x: {otp: {name: teleport}}}`。
 
 ```bash
-autoflow otp add teleport                 # otpauth:// 链接或 Base32 种子，从终端（不回显）或管道读
+autoflow otp add teleport                 # otpauth:// 链接或 Base32 种子，从终端（每个字符显示 *）或管道读
 autoflow otp add github --qr screen       # 或 --qr <图片文件> / --qr clipboard（macOS 上终端需要屏幕录制权限）
 autoflow otp import --qr ~/export.png     # Google Authenticator 导出码里的所有账号（先加 --dry-run 看看）
 autoflow otp import-cotp --dry-run        # 迁移 cotp 的账号
@@ -251,7 +251,7 @@ AUTOFLOW_OTP_KEY=$(pass show old) AUTOFLOW_OTP_KEY_NEW=$(pass show new) autoflow
 `autoflow pass` 把密码和 OTP 账号放在一起，用同一把主密钥；同名的密码和 OTP 账号就是一个登录项。密码永远不以明文保存：没有主密钥的存储不接受密码。
 
 ```bash
-autoflow pass add teleport --user alice --url https://tp.example.com   # 不回显输入两次，或从管道读
+autoflow pass add teleport --user alice --url https://tp.example.com   # 输入两次（每个字符显示 *），或从管道读
 autoflow pass gen vpn --length 32 --no-symbols     # 保存一个随机密码，并只显示这一次
 autoflow pass list                                 # 名字、用户名、网址，以及是否存了密码 / OTP 账号
 autoflow pass show teleport                        # 密码输出到 stdout
