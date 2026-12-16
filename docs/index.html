@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autoflow: config-driven terminal automation</title>
+<meta name="description" content="Describe the prompts in YAML; autoflow runs the command in a pty and answers them. MFA logins, multi-step flows, batch runs and ssh ProxyCommand, with secrets kept out of argv, env and logs.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="zh-CN" href="zh/">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon.svg" alt="">autoflow</a>
+    <nav class="links">
+      <a class="wide" href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a class="wide" href="#security">Security</a>
+      <a href="https://github.com/fqix/autoflow#contents">Docs</a>
+      <a href="https://github.com/fqix/autoflow">GitHub</a>
+      <a class="lang" href="zh/" hreflang="zh-CN">中文</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="wrap hero">
+  <img class="logo" src="icon.svg" alt="autoflow">
+  <h1>Describe the prompts in YAML;<br><span class="grad">autoflow answers them.</span></h1>
+  <p class="lead">Config-driven terminal automation: autoflow runs the command in a pty and answers its prompts (passwords, one-time codes, confirmations) from the keychain, a TOTP account or KeePass. A new system means more config, not another expect script.</p>
+  <div class="cta">
+    <a class="btn primary" href="#install">Install</a>
+    <a class="btn" href="https://github.com/fqix/autoflow/releases/latest">Latest release</a>
+    <a class="btn" href="https://github.com/fqix/autoflow#quick-start">Quick start</a>
+  </div>
+  <div class="badges">
+    <img src="https://img.shields.io/github/v/release/fqix/autoflow" alt="Release">
+    <img src="https://github.com/fqix/autoflow/actions/workflows/ci.yml/badge.svg" alt="CI">
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
+  </div>
+</div>
+
+<section id="demo">
+  <div class="wrap">
+    <h2>One flow, end to end</h2>
+    <p class="sub">Say which command to run, which prompts to expect and where each answer comes from. Never the value itself.</p>
+    <div class="demo">
+      <div class="panel">
+        <div class="bar"><i></i><i></i><i></i><span>hello.yaml</span></div>
+<pre><span class="k">secrets</span>:
+  <span class="k">token</span>: {<span class="k">env</span>: DEMO_TOKEN}   <span class="c"># where it comes from</span>
+
+<span class="k">flows</span>:
+  <span class="k">hello</span>:
+    <span class="k">steps</span>:
+      - <span class="k">interact</span>:
+          <span class="k">run</span>: [sh, -c, <span class="s">'printf "Token: "; read -r t; echo "token accepted"'</span>]
+          <span class="k">answers</span>:
+            - {<span class="k">expect</span>: <span class="s">'Token: $'</span>, <span class="k">send</span>: token}
+          <span class="k">success</span>: [<span class="s">'token accepted'</span>]</pre>
+      </div>
+      <div class="panel">
+        <div class="bar"><i></i><i></i><i></i><span>terminal</span></div>
+<pre><span class="p">$ </span>DEMO_TOKEN=s3cret-demo autoflow run hello -c hello.yaml
+▷ flow hello
+⏳ 1/1 › interact sh -c ...
+Token:
+  ↳ answered secret token (1/1)
+******
+token accepted
+<span class="ok">✅ 1/1 › interact sh -c  0s</span></pre>
+      </div>
+    </div>
+    <p class="note">The token is read only when the prompt appears, typed into the pty and masked in the output. Real flows take it from the keychain, a TOTP account or KeePass, and add a <code>check</code> so that a valid session is not logged in again: see the <a href="https://github.com/fqix/autoflow/tree/main/examples">examples</a>.</p>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What it does</h2>
+    <p class="sub">A single Go binary for macOS and Linux, with few dependencies.</p>
+    <div class="grid">
+      <div class="card"><div class="icon">⌨️</div><h3>Answers prompts</h3><p>Regexp answers in a pty from the keychain, a TOTP account, KeePass, a command or an env var; then hand the terminal back (<code>handoff</code>).</p></div>
+      <div class="card"><div class="icon">🔐</div><h3>Through MFA bastions</h3><p><code>autoflow proxy</code> is an ssh <code>ProxyCommand</code>: ssh, scp, rsync, git and VS Code Remote-SSH pass a password + OTP bastion without you typing either.</p></div>
+      <div class="card"><div class="icon">🧩</div><h3>Multi-step flows</h3><p><code>run</code>, <code>interact</code>, <code>ensure</code> and <code>browser</code> steps with <code>when</code>, <code>retry</code>, <code>timeout</code>, named outputs, a dependency graph and <code>on_fail</code> cleanup.</p></div>
+      <div class="card"><div class="icon">♻️</div><h3>Idempotent</h3><p>A flow whose <code>check</code> passes is skipped, so a valid session is never logged in twice.</p></div>
+      <div class="card"><div class="icon">🗂️</div><h3>Batch runs</h3><p><code>--targets</code> runs one flow over many hosts or clusters in parallel; logins they share happen once.</p></div>
+      <div class="card"><div class="icon">🗝️</div><h3>Secrets kept</h3><p><code>autoflow otp</code> and <code>autoflow pass</code> keep TOTP accounts and passwords in the OS secret store (passwords always encrypted with a master key), or flows read them from a KeePass database.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p class="sub">macOS or Linux, amd64 or arm64 (WSL2 works, Windows does not).</p>
+    <div class="install">
+      <div class="card">
+        <h3>Install script</h3>
+        <p>Installs the latest release into <code>~/.local/bin</code> after checking its sha256.</p>
+<pre><code>curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh</code></pre>
+      </div>
+      <div class="card">
+        <h3>Go</h3>
+        <p>Go 1.27 or newer.</p>
+<pre><code>go install github.com/fqix/autoflow/cmd/autoflow@latest</code></pre>
+      </div>
+      <div class="card">
+        <h3>Container</h3>
+        <p><code>ghcr.io/fqix/autoflow</code> for amd64 and arm64, reading the config from <code>/config</code>.</p>
+<pre><code>docker run --rm -v "$PWD/flows":/config:ro ghcr.io/fqix/autoflow run &lt;flow&gt;</code></pre>
+      </div>
+      <div class="card">
+        <h3>Alfred workflow (macOS)</h3>
+        <p><code>af</code> runs flows, <code>otp</code> copies codes, <code>pw</code> copies passwords. Download it and open it to import; importing again updates it.</p>
+        <p style="margin-top:12px"><a class="btn" href="https://github.com/fqix/autoflow/releases/latest/download/autoflow.alfredworkflow">Download autoflow.alfredworkflow</a></p>
+      </div>
+    </div>
+    <p class="note">Then: <code>autoflow lint</code> checks the config, <code>autoflow run &lt;flow&gt; --dry-run</code> shows the plan without fetching a secret. See the <a href="https://github.com/fqix/autoflow#quick-start">quick start</a> and the <a href="https://github.com/fqix/autoflow#configuration-reference">configuration reference</a>.</p>
+  </div>
+</section>
+
+<section id="security">
+  <div class="wrap">
+    <h2>Safe by default</h2>
+    <p class="sub">Answering a login for you should not make the credential easier to leak or to burn.</p>
+    <ul class="checks">
+      <li><strong>Fetched on demand.</strong> A secret is read only when its prompt matches, so one-time codes are fresh.</li>
+      <li><strong>Never in argv, env or logs.</strong> It goes into the pty and is replaced with <code>******</code> in the output.</li>
+      <li><strong>No blind retries.</strong> A failed login that already sent a credential is never repeated, so an account is not locked out.</li>
+      <li><strong>An OTP code is used once</strong>, within one run and across processes.</li>
+      <li><strong>Lint is the gate.</strong> Unknown keys, bad templates and shell syntax errors fail before anything runs.</li>
+      <li><strong>No unattended logins.</strong> A login happens only when you run a flow or ssh connects through <code>proxy</code>.</li>
+    </ul>
+    <p class="note">Found a way around one of these? Please report it privately: see <a href="https://github.com/fqix/autoflow/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>autoflow is pre-1.0 and MIT licensed.</span>
+    <span><a href="https://github.com/fqix/autoflow">GitHub</a> · <a href="https://github.com/fqix/autoflow/releases">Releases</a> · <a href="https://github.com/fqix/autoflow#contents">Documentation</a> · <a href="zh/" hreflang="zh-CN">中文</a></span>
+  </div>
+</footer>
+
+<script>
+// A copy button on every command.
+document.querySelectorAll(".install pre").forEach(function (pre) {
+  var b = document.createElement("button");
+  b.className = "copy";
+  b.type = "button";
+  b.textContent = "Copy";
+  b.addEventListener("click", function () {
+    navigator.clipboard.writeText(pre.querySelector("code").innerText.trim()).then(function () {
+      b.textContent = "Copied";
+      setTimeout(function () { b.textContent = "Copy"; }, 1500);
+    });
+  });
+  pre.appendChild(b);
+});
+</script>
+</body>
+</html>

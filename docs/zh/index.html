@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autoflow：配置驱动的终端自动化</title>
+<meta name="description" content="用 YAML 写下会出现的提示，autoflow 在 pty 里运行命令并替你回答。MFA 登录、多步编排、批量执行、ssh ProxyCommand，秘密不进命令行参数、环境变量和日志。">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="../">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="../icon.svg" alt="">autoflow</a>
+    <nav class="links">
+      <a class="wide" href="#features">特性</a>
+      <a href="#install">安装</a>
+      <a class="wide" href="#security">安全</a>
+      <a href="https://github.com/fqix/autoflow/blob/main/README.zh-CN.md">文档</a>
+      <a href="https://github.com/fqix/autoflow">GitHub</a>
+      <a class="lang" href="../" hreflang="en">English</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="wrap hero">
+  <img class="logo" src="../icon.svg" alt="autoflow">
+  <h1>用 YAML 写下会出现的提示，<br><span class="grad">autoflow 替你回答。</span></h1>
+  <p class="lead">配置驱动的终端自动化：autoflow 在 pty 里运行命令，用钥匙串、TOTP 账号或 KeePass 里的值回答它的提示（密码、一次性验证码、确认）。接入一个新系统只是多写一段配置，不用再写一个 expect 脚本。</p>
+  <div class="cta">
+    <a class="btn primary" href="#install">安装</a>
+    <a class="btn" href="https://github.com/fqix/autoflow/releases/latest">最新版本</a>
+    <a class="btn" href="https://github.com/fqix/autoflow/blob/main/README.zh-CN.md#快速开始">快速开始</a>
+  </div>
+  <div class="badges">
+    <img src="https://img.shields.io/github/v/release/fqix/autoflow" alt="Release">
+    <img src="https://github.com/fqix/autoflow/actions/workflows/ci.yml/badge.svg" alt="CI">
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
+  </div>
+</div>
+
+<section id="demo">
+  <div class="wrap">
+    <h2>一个 flow 从头到尾</h2>
+    <p class="sub">写清楚运行什么命令、会出现哪些提示、每个回答从哪里取。配置里永远不写值本身。</p>
+    <div class="demo">
+      <div class="panel">
+        <div class="bar"><i></i><i></i><i></i><span>hello.yaml</span></div>
+<pre><span class="k">secrets</span>:
+  <span class="k">token</span>: {<span class="k">env</span>: DEMO_TOKEN}   <span class="c"># 值从哪里来</span>
+
+<span class="k">flows</span>:
+  <span class="k">hello</span>:
+    <span class="k">steps</span>:
+      - <span class="k">interact</span>:
+          <span class="k">run</span>: [sh, -c, <span class="s">'printf "Token: "; read -r t; echo "token accepted"'</span>]
+          <span class="k">answers</span>:
+            - {<span class="k">expect</span>: <span class="s">'Token: $'</span>, <span class="k">send</span>: token}
+          <span class="k">success</span>: [<span class="s">'token accepted'</span>]</pre>
+      </div>
+      <div class="panel">
+        <div class="bar"><i></i><i></i><i></i><span>终端</span></div>
+<pre><span class="p">$ </span>DEMO_TOKEN=s3cret-demo autoflow run hello -c hello.yaml
+▷ flow hello
+⏳ 1/1 › interact sh -c ...
+Token:
+  ↳ answered secret token (1/1)
+******
+token accepted
+<span class="ok">✅ 1/1 › interact sh -c  0s</span></pre>
+      </div>
+    </div>
+    <p class="note">token 只在提示出现时才去取，写进 pty，输出里被屏蔽。实际的 flow 从钥匙串、TOTP 账号或 KeePass 取值，并加上 <code>check</code>，会话仍有效时就不再登录：见 <a href="https://github.com/fqix/autoflow/tree/main/examples">examples</a>。</p>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>能做什么</h2>
+    <p class="sub">一个 Go 二进制，支持 macOS 和 Linux，依赖很少。</p>
+    <div class="grid">
+      <div class="card"><div class="icon">⌨️</div><h3>自动应答</h3><p>在 pty 里按正则回答提示，值来自钥匙串、TOTP 账号、KeePass、命令或环境变量；之后可以把终端交还给你（<code>handoff</code>）。</p></div>
+      <div class="card"><div class="icon">🔐</div><h3>穿过 MFA 堡垒机</h3><p><code>autoflow proxy</code> 作为 ssh <code>ProxyCommand</code>：ssh、scp、rsync、git、VS Code Remote-SSH 经过密码 + OTP 的堡垒机时，都不用手动输入。</p></div>
+      <div class="card"><div class="icon">🧩</div><h3>多步编排</h3><p><code>run</code>、<code>interact</code>、<code>ensure</code>、<code>browser</code> 步骤，支持 <code>when</code>、<code>retry</code>、<code>timeout</code>、命名输出、依赖图和 <code>on_fail</code> 清理。</p></div>
+      <div class="card"><div class="icon">♻️</div><h3>幂等</h3><p><code>check</code> 已满足的 flow 直接跳过，有效的会话不会被重复登录。</p></div>
+      <div class="card"><div class="icon">🗂️</div><h3>批量执行</h3><p><code>--targets</code> 对一组主机或集群并行执行同一个 flow；共用的登录只做一次。</p></div>
+      <div class="card"><div class="icon">🗝️</div><h3>保管秘密</h3><p><code>autoflow otp</code> 和 <code>autoflow pass</code> 把 TOTP 账号和密码存进系统密钥库（密码一律用主密钥加密），flow 也可以从 KeePass 数据库读取。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>安装</h2>
+    <p class="sub">macOS 或 Linux，amd64 或 arm64（WSL2 可用，不支持 Windows）。</p>
+    <div class="install">
+      <div class="card">
+        <h3>安装脚本</h3>
+        <p>校验 sha256 后把最新版本装到 <code>~/.local/bin</code>。</p>
+<pre><code>curl -fsSL https://raw.githubusercontent.com/fqix/autoflow/main/install.sh | sh</code></pre>
+      </div>
+      <div class="card">
+        <h3>Go</h3>
+        <p>需要 Go 1.27 或更新版本。</p>
+<pre><code>go install github.com/fqix/autoflow/cmd/autoflow@latest</code></pre>
+      </div>
+      <div class="card">
+        <h3>容器</h3>
+        <p><code>ghcr.io/fqix/autoflow</code>，支持 amd64 和 arm64，配置从 <code>/config</code> 读取。</p>
+<pre><code>docker run --rm -v "$PWD/flows":/config:ro ghcr.io/fqix/autoflow run &lt;flow&gt;</code></pre>
+      </div>
+      <div class="card">
+        <h3>Alfred workflow（macOS）</h3>
+        <p><code>af</code> 执行 flow，<code>otp</code> 复制验证码，<code>pw</code> 复制密码。下载后打开即可导入，再次导入就是更新。</p>
+        <p style="margin-top:12px"><a class="btn" href="https://github.com/fqix/autoflow/releases/latest/download/autoflow.alfredworkflow">下载 autoflow.alfredworkflow</a></p>
+      </div>
+    </div>
+    <p class="note">然后：<code>autoflow lint</code> 检查配置，<code>autoflow run &lt;flow&gt; --dry-run</code> 只显示执行计划、不取任何秘密。详见<a href="https://github.com/fqix/autoflow/blob/main/README.zh-CN.md#快速开始">快速开始</a>和<a href="https://github.com/fqix/autoflow/blob/main/README.zh-CN.md#配置参考">配置参考</a>。</p>
+  </div>
+</section>
+
+<section id="security">
+  <div class="wrap">
+    <h2>默认安全</h2>
+    <p class="sub">替你登录，不应该让凭据更容易泄露或被耗掉。</p>
+    <ul class="checks">
+      <li><strong>用时才取。</strong>提示匹配时才读取秘密，一次性验证码总是新的。</li>
+      <li><strong>不进参数、环境变量和日志。</strong>秘密直接写进 pty，输出里替换成 <code>******</code>。</li>
+      <li><strong>不盲目重试。</strong>已经发出凭据的失败登录不会重来，账号不会被锁。</li>
+      <li><strong>一个 OTP 验证码只用一次</strong>，同一次运行内、跨进程都是如此。</li>
+      <li><strong>lint 把关。</strong>未知字段、错误的模板和 shell 语法错误在执行前就报错。</li>
+      <li><strong>不在后台自动登录。</strong>只有你执行 flow，或 ssh 经 <code>proxy</code> 连接时才会登录。</li>
+    </ul>
+    <p class="note">发现绕过这些保护的方法？请私下报告：见 <a href="https://github.com/fqix/autoflow/blob/main/SECURITY.md">SECURITY.md</a>。</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>autoflow 尚未到 1.0，MIT 许可。</span>
+    <span><a href="https://github.com/fqix/autoflow">GitHub</a> · <a href="https://github.com/fqix/autoflow/releases">Releases</a> · <a href="https://github.com/fqix/autoflow/blob/main/README.zh-CN.md">文档</a> · <a href="../" hreflang="en">English</a></span>
+  </div>
+</footer>
+
+<script>
+// A copy button on every command.
+document.querySelectorAll(".install pre").forEach(function (pre) {
+  var b = document.createElement("button");
+  b.className = "copy";
+  b.type = "button";
+  b.textContent = "复制";
+  b.addEventListener("click", function () {
+    navigator.clipboard.writeText(pre.querySelector("code").innerText.trim()).then(function () {
+      b.textContent = "已复制";
+      setTimeout(function () { b.textContent = "复制"; }, 1500);
+    });
+  });
+  pre.appendChild(b);
+});
+</script>
+</body>
+</html>
