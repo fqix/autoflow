@@ -31,8 +31,8 @@ plutil -convert json -o - "$src/info.plist" |
 	while read -r uid keyword; do
 		case $keyword in
 		af) render autoflow "$uid.png" ;;
-		otp) render otp "$uid.png" ;;
-		pw) render pw "$uid.png" ;;
+		otp | "otp add") render otp "$uid.png" ;;
+		pw | "pw add") render pw "$uid.png" ;;
 		*)
 			echo "❌ no icon for keyword $keyword" >&2
 			exit 1

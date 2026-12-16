@@ -1,9 +1,16 @@
 #!/bin/bash
-# Helper of the autoflow Alfred workflow. Alfred runs it from the workflow's folder:
+# Helper of the autoflow Alfred workflow. Alfred runs it from the workflow's folder. In the
+# workflow each action below is an Arg and Vars object that sets $af_action, reached through a
+# connection (with a modifier key, or from a Conditional on $af_method), and every group's
+# connections end in one Run Script: ./af.sh "$af_action" "$1". The items carry no action.
 #
 #   af.sh flows                 Script Filter JSON: flows
 #   af.sh otp | pass [query]    Script Filter JSON: OTP accounts, logins with a password, filtered
-#                               by the words of the query; "add <name> ..." lists ways to add one
+#                               by the words of the query (nothing for "add ...": that is the
+#                               "otp add" and "pw add" keywords' query)
+#   af.sh otp-add-items <name>  Script Filter JSON: the ways to add an OTP account ($af_method)
+#   af.sh pass-add-items <name> [user] [URL]
+#                               Script Filter JSON: the ways to store a password ($af_method)
 #   af.sh run|check|force <flow>
 #                               autoflow run / check / run --force
 #   af.sh otp-code <name>       copy the current code of an OTP account (the next one when the
@@ -12,8 +19,13 @@
 #   af.sh otp-add-screen|otp-add-clipboard|otp-add-type <name>
 #                               add an OTP account from a QR code on the screen, a QR image on the
 #                               clipboard, or a link or seed typed in a dialog
-#   af.sh pw-add|pw-gen <name>  store a password typed twice in a dialog, or a generated one
-#                               (copied); the user name and URL come in $af_user and $af_url
+#   af.sh pw-add|pw-add-clipboard|pw-gen <name>
+#                               store a password typed twice in a dialog, the text on the
+#                               clipboard (then cleared), or a generated one (copied); the user
+#                               name and URL come in $af_user and $af_url
+#   af.sh pw-regen <name>       replace a password with a generated one (copied), after a dialog
+#                               confirms it; $af_user and $af_url keep the user name and URL
+#   af.sh copy-user <name>      copy the user name in $af_user
 #   af.sh otp-rm|pw-rm <name>   delete an OTP account or a password, after a dialog confirms it
 #
 # The actions tell how they went in a notification that this script posts (osascript, so macOS
@@ -23,8 +35,9 @@
 # A secret goes from autoflow's stdout to the pasteboard through a pipe: never into a shell
 # variable, an argument or the log. The pasteboard entry is marked concealed and transient
 # (nspasteboard.org), so clipboard histories such as Alfred's skip it, and it is cleared after
-# CLEAR_SECONDS unless something else was copied meanwhile. A secret typed in a dialog is held in
-# a shell variable until it is written to autoflow's stdin; it is never an argument either.
+# CLEAR_SECONDS unless something else was copied meanwhile. A secret typed in a dialog or taken
+# from the clipboard is held in a shell variable until it is written to autoflow's stdin; it is
+# never an argument either.
 set -uo pipefail
 exec </dev/null
 
@@ -37,6 +50,8 @@ MIN_LEFT=5
 
 # copy: stdin (one trailing newline dropped) to the pasteboard, prints its changeCount; prints
 # nothing for empty input. clear <changeCount>: empties the pasteboard if it is unchanged.
+# count: prints the changeCount. paste: prints the text on the pasteboard (one trailing newline
+# dropped), nothing when it holds none.
 CLIP='ObjC.import("AppKit");
 function run(argv) {
   const pb = $.NSPasteboard.generalPasteboard;
@@ -44,6 +59,8 @@ function run(argv) {
     if (Number(pb.changeCount) === Number(argv[1])) pb.clearContents;
     return "";
   }
+  if (argv[0] === "count") return String(pb.changeCount);
+  if (argv[0] === "paste") return (ObjC.unwrap(pb.stringForType($.NSPasteboardTypeString)) || "").replace(/\r?\n$/, "");
   const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   const s = (ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)) || "").replace(/\r?\n$/, "");
   if (s === "") return "";
@@ -135,11 +152,10 @@ flows() {
 		   subtitle: ([.[1] // "", if $has then "⏎ run  ⌘ only check  ⌥ ignore the check" else "⏎ run" end]
 		     | map(select(. != "")) | join("    ")),
 		   match: (.[0] + " " + (.[1] // "")), icon: {path: "icons/autoflow.png"},
-		   variables: {af_action: "run"},
 		   mods: {
-		     cmd: (if $has then {arg: .[0], subtitle: ("Only check: autoflow check " + .[0]), variables: {af_action: "check"}}
+		     cmd: (if $has then {arg: .[0], subtitle: ("Only check: autoflow check " + .[0])}
 		           else {valid: false, subtitle: "This flow has no check"} end),
-		     alt: (if $has then {arg: .[0], subtitle: ("Ignore the check: autoflow run --force " + .[0]), variables: {af_action: "force"}}
+		     alt: (if $has then {arg: .[0], subtitle: ("Ignore the check: autoflow run --force " + .[0])}
 		           else {valid: false, subtitle: "This flow has no check"} end)}}]}'
 }
 
@@ -177,8 +193,9 @@ valid_name() {
 	[[ $1 =~ ^[A-Za-z][A-Za-z0-9_.-]*$ ]]
 }
 
-# Script Filter for "add <name> ...": a hint until the name is usable, then one item per way of
-# adding, given as [action, title, subtitle] rows in which NAME and EXTRA are replaced.
+# Script Filter items for "otp add" and "pw add": a hint until the name is usable, then one item
+# per way of adding, given as [method, title, subtitle] rows in which NAME and EXTRA are
+# replaced. The method goes in $af_method, which a Conditional in the workflow branches on.
 add_items() { # <name> <names taken, as a JSON array> <kind> <icon> <hint> <rows> [user] [url] [extra]
 	local name=$1 taken=$2 kind=$3 icon=$4 hint=$5 rows=$6
 	if [ -z "$name" ]; then
@@ -190,62 +207,88 @@ add_items() { # <name> <names taken, as a JSON array> <kind> <icon> <hint> <rows
 	else
 		jq -n --arg name "$name" --arg icon "$icon" --arg user "${7:-}" --arg url "${8:-}" --arg extra "${9:-}" --argjson rows "$rows" '
 			{items: [$rows[] | map(gsub("NAME"; $name) | gsub("EXTRA"; $extra)) | {title: .[1], subtitle: .[2], arg: $name,
-				icon: {path: $icon}, variables: {af_action: .[0], af_user: $user, af_url: $url}}]}'
+				icon: {path: $icon}, variables: {af_method: .[0], af_user: $user, af_url: $url}}]}'
 	fi
 }
 
+# "otp add ..." and "pw add ..." also reach the "otp" and "pw" Script Filters: they leave it to the
+# add keywords.
+add_query() { # <query>
+	[[ $1 =~ ^add($|[[:space:]]) ]] && echo '{"items": []}'
+}
+
 otp_items() { # [query]
-	local query=${1:-} list name
+	local query=${1:-} list
+	add_query "$query" && return
 	need_autoflow
 	if ! list=$(list_json icons/otp.png otp list --json); then
 		printf '%s\n' "$list"
 		return
 	fi
-	if [[ $query =~ ^add($|[[:space:]]) ]]; then
-		read -r _ name _ <<<"$query"
-		add_items "${name:-}" "$(printf '%s' "$list" | jq -c 'map(.name)')" "an OTP account" icons/otp.png "otp add <name>" '[
-			["otp-add-screen", "Add NAME: QR code on the screen", "Then drag over the QR code (Esc cancels)"],
-			["otp-add-clipboard", "Add NAME: QR image on the clipboard", "Copy the QR image first, e.g. with ⌃⇧⌘4"],
-			["otp-add-type", "Add NAME: type the link or seed", "Paste an otpauth:// link or a Base32 seed into a dialog"]]'
-		return
-	fi
 	printf '%s' "$list" | jq '[.[] | {uid: .name, title: .name, arg: .name, autocomplete: .name, icon: {path: "icons/otp.png"},
 		match: ([.name, .issuer, .account] | map(select(. != null)) | join(" ")),
 		subtitle: ([.issuer, .account, "⏎ copy the code  ⌃ delete"] | map(select(. != null and . != "")) | join("    ")),
-		variables: {af_action: "otp-code"},
-		mods: {ctrl: {arg: .name, subtitle: ("Delete " + .name + " (asks first; cannot be undone)"), variables: {af_action: "otp-rm"}}}}]' |
+		mods: {ctrl: {arg: .name, subtitle: ("Delete " + .name + " (asks first; cannot be undone)")}}}]' |
 		list_items "$query" icons/otp.png "otp add <name>: from a QR code or a seed" \
 			"No OTP accounts yet" "otp add <name> adds one: from a QR code on the screen or the clipboard, or a seed"
 }
 
 pass_items() { # [query]
-	local query=${1:-} list name user url extra
+	local query=${1:-} list
+	add_query "$query" && return
 	need_autoflow
 	if ! list=$(list_json icons/pw.png pass list --json); then
 		printf '%s\n' "$list"
 		return
 	fi
-	if [[ $query =~ ^add($|[[:space:]]) ]]; then
-		read -r _ name user url _ <<<"$query"
-		if [ -n "${user:-}" ]; then
-			extra="user ${user}, URL ${url:--}"
-		else
-			extra="a user name and a URL may follow the name"
-		fi
-		add_items "${name:-}" "$(printf '%s' "$list" | jq -c 'map(select(.password) | .name)')" "a password" icons/pw.png \
-			"pw add <name> [user] [URL]" '[
-			["pw-add", "Add NAME: type the password", "In a dialog, twice; EXTRA"],
-			["pw-gen", "Add NAME: generate a password", "24 characters, copied to the clipboard; EXTRA"]]' \
-			"${user:-}" "${url:-}" "$extra"
-		return
-	fi
 	printf '%s' "$list" | jq '[.[] | select(.password) | {uid: .name, title: .name, arg: .name, autocomplete: .name, icon: {path: "icons/pw.png"},
 		match: ([.name, .user, .url] | map(select(. != null)) | join(" ")),
-		subtitle: ([.user, .url, "⏎ copy  ⌃ delete"] | map(select(. != null and . != "")) | join("    ")),
-		variables: {af_action: "password"},
-		mods: {ctrl: {arg: .name, subtitle: ("Delete the password of " + .name + " (asks first; cannot be undone)"), variables: {af_action: "pw-rm"}}}}]' |
-		list_items "$query" icons/pw.png "pw add <name> [user] [URL]: type or generate one" \
+		subtitle: ([.user, .url, "⏎ copy  ⇧ user  ⌘ URL  ⌥ regenerate  ⌃ delete"] | map(select(. != null and . != "")) | join("    ")),
+		mods: {
+		  shift: (if (.user // "") != "" then {arg: .name, subtitle: ("Copy the user name: " + .user), variables: {af_user: .user}}
+		          else {valid: false, subtitle: "No user name stored"} end),
+		  cmd: (if (.url // "") | test("^https?://") then {arg: .url, subtitle: ("Open " + .url)}
+		        else {valid: false, subtitle: "No http(s) URL stored"} end),
+		  alt: {arg: .name, subtitle: ("Replace the password of " + .name + " with a generated one (asks first; the old one is lost)"),
+		        variables: {af_user: (.user // ""), af_url: (.url // "")}},
+		  ctrl: {arg: .name, subtitle: ("Delete the password of " + .name + " (asks first; cannot be undone)")}}}]' |
+		list_items "$query" icons/pw.png "pw add <name> [user] [URL]: type, paste or generate one" \
 			"No stored passwords" "pw add <name> stores one. Passwords kept in KeePass (keepass sources) are not listed here"
+}
+
+otp_add_items() { # [name]
+	local list name
+	need_autoflow
+	if ! list=$(list_json icons/otp.png otp list --json); then
+		printf '%s\n' "$list"
+		return
+	fi
+	read -r name _ <<<"${1:-}"
+	add_items "${name:-}" "$(printf '%s' "$list" | jq -c 'map(.name)')" "an OTP account" icons/otp.png "otp add <name>" '[
+		["screen", "Add NAME: QR code on the screen", "Then drag over the QR code (Esc cancels)"],
+		["clipboard", "Add NAME: QR image on the clipboard", "Copy the QR image first, e.g. with ⌃⇧⌘4"],
+		["type", "Add NAME: type the link or seed", "Paste an otpauth:// link or a Base32 seed into a dialog"]]'
+}
+
+pass_add_items() { # [name [user [URL]]]
+	local list name user url extra
+	need_autoflow
+	if ! list=$(list_json icons/pw.png pass list --json); then
+		printf '%s\n' "$list"
+		return
+	fi
+	read -r name user url _ <<<"${1:-}"
+	if [ -n "${user:-}" ]; then
+		extra="user ${user}, URL ${url:--}"
+	else
+		extra="a user name and a URL may follow the name"
+	fi
+	add_items "${name:-}" "$(printf '%s' "$list" | jq -c 'map(select(.password) | .name)')" "a password" icons/pw.png \
+		"pw add <name> [user] [URL]" '[
+		["type", "Add NAME: type the password", "In a dialog, twice; EXTRA"],
+		["clipboard", "Add NAME: the password on the clipboard", "Copy it first; the clipboard is cleared after; EXTRA"],
+		["generate", "Add NAME: generate a password", "24 characters, copied to the clipboard; EXTRA"]]' \
+		"${user:-}" "${url:-}" "$extra"
 }
 
 # Runs autoflow and prints the text of the notification: the result, the time and the last line
@@ -347,10 +390,51 @@ otp_code() { # <name>
 	copy_secret "OTP code of $1" otp code "$1"
 }
 
-pw_gen() { # <name>
+pw_gen() { # <name> [--force]
 	local flags=()
 	while IFS= read -r f; do flags+=("$f"); done < <(login_flags)
-	copy_secret "New password of $1" pass gen "$1" ${flags[@]+"${flags[@]}"}
+	copy_secret "New password of $1" pass gen "$1" ${flags[@]+"${flags[@]}"} "${@:2}"
+}
+
+# Stores the text on the clipboard as the password, then clears the clipboard unless something
+# else was copied meanwhile.
+pw_add_clipboard() { # <name>
+	local cc pw note flags=()
+	cc=$(osascript -l JavaScript -e "$CLIP" count)
+	pw=$(osascript -l JavaScript -e "$CLIP" paste)
+	if [ -z "$pw" ]; then
+		printf '❌ add %s\nthe clipboard holds no text\n' "$1"
+		return
+	fi
+	if [[ $pw == *[$'\n\r']* ]]; then
+		printf '❌ add %s\nthe clipboard holds more than one line\n' "$1"
+		return
+	fi
+	while IFS= read -r f; do flags+=("$f"); done < <(login_flags)
+	note=$(printf '%s\n' "$pw" | run_cmd "add $1" pass add "$1" ${flags[@]+"${flags[@]}"})
+	pw=""
+	case $note in
+	✅*)
+		osascript -l JavaScript -e "$CLIP" clear "$cc" >/dev/null 2>&1
+		printf '%s\n' "$note" | sed '1s/$/, clipboard cleared/'
+		;;
+	*) printf '%s\n' "$note" ;;
+	esac
+}
+
+# Replaces a password with a generated one. pass gen --force sets the user name and URL it is
+# given, so the item passes the stored ones in $af_user and $af_url.
+pw_regen() { # <name>
+	if ! ask confirm "Replace the password of $1 with a generated one? The old password is lost: change it where it is used right after." Replace >/dev/null; then
+		printf '⏩ regenerate %s cancelled\n' "$1"
+		return
+	fi
+	pw_gen "$1" --force
+}
+
+copy_user() { # <name>
+	printf '%s' "${af_user:-}" | pbcopy
+	printf '✅ User name of %s copied\n%s\n' "$1" "${af_user:-}"
 }
 
 remove() { # <prompt> <name> <autoflow args...>
@@ -383,7 +467,10 @@ action() {
 	otp-add-clipboard) run_cmd "add $2" otp add "$2" --qr clipboard ;;
 	otp-add-type) otp_add_typed "$2" ;;
 	pw-add) pw_add "$2" ;;
+	pw-add-clipboard) pw_add_clipboard "$2" ;;
 	pw-gen) pw_gen "$2" ;;
+	pw-regen) pw_regen "$2" ;;
+	copy-user) copy_user "$2" ;;
 	otp-rm) remove "Delete the OTP account $2? This cannot be undone." "$2" otp rm "$2" ;;
 	pw-rm) remove "Delete the password of $2? The OTP account of the same name stays. This cannot be undone." "$2" pass rm "$2" ;;
 	*)
@@ -397,6 +484,8 @@ case ${1:-} in
 flows) flows ;;
 otp) otp_items "${2:-}" ;;
 pass) pass_items "${2:-}" ;;
+otp-add-items) otp_add_items "${2:-}" ;;
+pass-add-items) pass_add_items "${2:-}" ;;
 *)
 	if ! command -v autoflow >/dev/null; then
 		notify "❌ autoflow not found"$'\n'"Install it, or add its folder to PATH in this workflow's environment variables"
