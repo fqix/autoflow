@@ -127,7 +127,7 @@ func TestParseOTPMigrationEncodings(t *testing.T) {
 	// A payload whose base64 has '+', '/' and padding, so each variant below really differs.
 	var payload []byte
 	var std string
-	for pad := 0; pad < 12; pad++ {
+	for pad := range 12 {
 		payload = pbMsg{}.bytes(1, migrationAccount(bytes.Repeat([]byte{0xfb, 0xef, 0xbe, 0xff}, 5), strings.Repeat("x", pad+1), "Enc", 0, 0, 2))
 		std = base64.StdEncoding.EncodeToString(payload)
 		if strings.Contains(std, "+") && strings.Contains(std, "/") && strings.HasSuffix(std, "=") {

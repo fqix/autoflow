@@ -210,11 +210,9 @@ func TestFileStoreConcurrentWrites(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 12)
 	for i := range 12 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			errs <- p.Add(ctx, fmt.Sprintf("entry%d", i), []byte("x"), PassMeta{}, false)
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

@@ -39,12 +39,10 @@ func shellSyntax(cmd string) error {
 	if err == nil {
 		return nil
 	}
-	var pe syntax.ParseError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[syntax.ParseError](err); ok {
 		return fmt.Errorf("line %d, column %d: %s", pe.Pos.Line(), pe.Pos.Col(), pe.Text)
 	}
-	var le syntax.LangError
-	if errors.As(err, &le) {
+	if le, ok := errors.AsType[syntax.LangError](err); ok {
 		return fmt.Errorf("line %d, column %d: %s: not supported by bash", le.Pos.Line(), le.Pos.Col(), le.Feature)
 	}
 	return err

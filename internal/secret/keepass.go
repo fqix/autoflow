@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,9 +163,7 @@ func (k *Keepass) Entry(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("the KeePass database has more than one entry %q; rename one so that its path is unique", path)
 	}
 	out := make(map[string]string, len(f))
-	for n, v := range f {
-		out[n] = v
-	}
+	maps.Copy(out, f)
 	return out, nil
 }
 

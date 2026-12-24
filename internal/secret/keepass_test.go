@@ -46,8 +46,6 @@ func set(t *testing.T, k *Keepass, path string, c KeepassChange, replace bool) {
 	}
 }
 
-func ptr(s string) *string { return &s }
-
 // writeRaw writes a database built with gokeepasslib directly, for the shapes autoflow does
 // not write itself.
 func writeRaw(t *testing.T, path string, version kp.DatabaseOption, mutate func(*kp.Database)) {
@@ -88,8 +86,8 @@ func TestKeepassCreateSetRead(t *testing.T) {
 	if err := k.Create(context.Background()); err == nil || !strings.Contains(err.Error(), "already is a file") {
 		t.Fatalf("Create over a file: %v", err)
 	}
-	set(t, k, "work/vpn", KeepassChange{Password: ptr("pw-1"), Fields: map[string]string{"UserName": "alice", "otp": "otpauth://totp/x?secret=" + rfcSeed}}, false)
-	set(t, k, "top", KeepassChange{Password: ptr("top-pw")}, false)
+	set(t, k, "work/vpn", KeepassChange{Password: new("pw-1"), Fields: map[string]string{"UserName": "alice", "otp": "otpauth://totp/x?secret=" + rfcSeed}}, false)
+	set(t, k, "top", KeepassChange{Password: new("top-pw")}, false)
 
 	// A fresh handle reads what was written, from the file.
 	r := &Keepass{File: k.File, Passphrase: []byte("pw")}
@@ -130,16 +128,16 @@ func TestKeepassCreateSetRead(t *testing.T) {
 
 func TestKeepassReplaceKeepsHistory(t *testing.T) {
 	k := newKeepass(t)
-	set(t, k, "vpn", KeepassChange{Password: ptr("pw-0"), Fields: map[string]string{"UserName": "alice"}}, false)
+	set(t, k, "vpn", KeepassChange{Password: new("pw-0"), Fields: map[string]string{"UserName": "alice"}}, false)
 	err := k.Update(context.Background(), func(ed *KeepassEditor) error {
-		_, err := ed.Set("vpn", KeepassChange{Password: ptr("x")}, false)
+		_, err := ed.Set("vpn", KeepassChange{Password: new("x")}, false)
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "already has an entry") {
 		t.Fatalf("Set without replace: %v", err)
 	}
 	for i := 1; i <= 12; i++ {
-		set(t, k, "vpn", KeepassChange{Password: ptr("pw-" + string(rune('0'+i%10)))}, true)
+		set(t, k, "vpn", KeepassChange{Password: new("pw-" + string(rune('0'+i%10)))}, true)
 	}
 	raw, _ := os.ReadFile(k.File)
 	db, err := k.decode(raw)
@@ -191,7 +189,7 @@ func TestKeepassKeyFile(t *testing.T) {
 	if err := k.Create(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	set(t, k, "a", KeepassChange{Password: ptr("x")}, false)
+	set(t, k, "a", KeepassChange{Password: new("x")}, false)
 	if err := (&Keepass{File: k.File, Passphrase: []byte("pw")}).Open(); err == nil {
 		t.Fatal("opened without the key file")
 	}
@@ -211,7 +209,7 @@ func TestKeepassKDBX3IsReadOnly(t *testing.T) {
 	}
 	before, _ := os.ReadFile(path)
 	err := k.Update(context.Background(), func(ed *KeepassEditor) error {
-		_, err := ed.Set("b", KeepassChange{Password: ptr("x")}, false)
+		_, err := ed.Set("b", KeepassChange{Password: new("x")}, false)
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "KDBX 3") {
@@ -235,7 +233,7 @@ func TestKeepassArgon2id(t *testing.T) {
 
 func TestKeepassUpdateRefusesConcurrentChange(t *testing.T) {
 	k := newKeepass(t)
-	set(t, k, "a", KeepassChange{Password: ptr("x")}, false)
+	set(t, k, "a", KeepassChange{Password: new("x")}, false)
 	defer func() { keepassBeforeRename = func() {} }()
 	keepassBeforeRename = func() { // KeePassXC saves meanwhile
 		later := time.Now().Add(time.Hour)
@@ -243,7 +241,7 @@ func TestKeepassUpdateRefusesConcurrentChange(t *testing.T) {
 	}
 	before, _ := os.ReadFile(k.File)
 	err := k.Update(context.Background(), func(ed *KeepassEditor) error {
-		_, err := ed.Set("b", KeepassChange{Password: ptr("y")}, false)
+		_, err := ed.Set("b", KeepassChange{Password: new("y")}, false)
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "changed by another program") {
@@ -260,7 +258,7 @@ func TestKeepassUpdateRefusesConcurrentChange(t *testing.T) {
 // A save of the same size that a coarse mtime hides is still noticed, by content.
 func TestKeepassUpdateNoticesSameSizeChange(t *testing.T) {
 	k := newKeepass(t)
-	set(t, k, "a", KeepassChange{Password: ptr("x")}, false)
+	set(t, k, "a", KeepassChange{Password: new("x")}, false)
 	defer func() { keepassBeforeRename = func() {} }()
 	keepassBeforeRename = func() {
 		st, _ := os.Stat(k.File)
@@ -270,7 +268,7 @@ func TestKeepassUpdateNoticesSameSizeChange(t *testing.T) {
 		_ = os.Chtimes(k.File, st.ModTime(), st.ModTime())
 	}
 	err := k.Update(context.Background(), func(ed *KeepassEditor) error {
-		_, err := ed.Set("b", KeepassChange{Password: ptr("y")}, false)
+		_, err := ed.Set("b", KeepassChange{Password: new("y")}, false)
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "changed by another program") {
@@ -291,7 +289,7 @@ func TestKeepassSetInSecondTopGroup(t *testing.T) {
 		db.Content.Root.Groups = append(db.Content.Root.Groups, second)
 	})
 	k := &Keepass{File: path, Passphrase: []byte("pw")}
-	set(t, k, "work/vpn", KeepassChange{Password: ptr("new")}, true)
+	set(t, k, "work/vpn", KeepassChange{Password: new("new")}, true)
 	f, err := (&Keepass{File: path, Passphrase: []byte("pw")}).Entry("work/vpn")
 	if err != nil || f["Password"] != "new" {
 		t.Fatalf("Entry after Set = %v, %v", f, err)
@@ -312,7 +310,7 @@ func TestKeepassOnlyAndDuplicates(t *testing.T) {
 		t.Fatalf("duplicate: %v", err)
 	}
 	err := all.Update(context.Background(), func(ed *KeepassEditor) error {
-		_, err := ed.Set("b", KeepassChange{Password: ptr("x")}, true)
+		_, err := ed.Set("b", KeepassChange{Password: new("x")}, true)
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "more than one entry") {
@@ -322,7 +320,7 @@ func TestKeepassOnlyAndDuplicates(t *testing.T) {
 
 func TestKeepassSource(t *testing.T) {
 	k := newKeepass(t)
-	set(t, k, "work/vpn", KeepassChange{Password: ptr("vpn-pw"), Fields: map[string]string{
+	set(t, k, "work/vpn", KeepassChange{Password: new("vpn-pw"), Fields: map[string]string{
 		"UserName": "alice", "otp": "otpauth://totp/x?secret=" + rfcSeed + "&digits=8", "seed2": rfcSeed}}, false)
 	now := time.Unix(59, 0)
 	r := &Resolver{
@@ -387,13 +385,13 @@ func TestKeepassSeed(t *testing.T) {
 // round trip gives the same password, user, URL and OTP seed back.
 func TestKeepassExport(t *testing.T) {
 	k := newKeepass(t)
-	set(t, k, "teleport", KeepassChange{Password: ptr("tp-pw"), Fields: map[string]string{
+	set(t, k, "teleport", KeepassChange{Password: new("tp-pw"), Fields: map[string]string{
 		"UserName": "alice", "URL": "https://tp", "otp": "otpauth://totp/Teleport:alice?secret=" + rfcSeed + "&issuer=Teleport",
 		"Notes": "a note", "extra": "x"}}, false)
 	set(t, k, "jumpserver", KeepassChange{Fields: map[string]string{"otp": rfcSeed}}, false)
 	set(t, k, "empty", KeepassChange{}, false)
-	set(t, k, "af/a", KeepassChange{Password: ptr("a-pw")}, false)
-	set(t, k, "work/vpn", KeepassChange{Password: ptr("v")}, false)
+	set(t, k, "af/a", KeepassChange{Password: new("a-pw")}, false)
+	set(t, k, "work/vpn", KeepassChange{Password: new("v")}, false)
 	r := &Keepass{File: k.File, Passphrase: []byte("pw")}
 
 	// A path with / cannot be a name in autoflow's stores: nothing is exported.
