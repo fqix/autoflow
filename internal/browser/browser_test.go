@@ -259,7 +259,7 @@ func TestCorruptSessionAndLateFailAndDirMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := filepath.Join(dir, "s.json")
-	_ = os.WriteFile(state, []byte("{not json"), 0o600)
+	_ = os.WriteFile(state, []byte("{not json"), 0o644)
 	check := CheckOptions{StatePath: state, Goto: site.URL + "/dashboard", ExpectSelector: "#welcome"}
 	if ok, why, err := Check(ctx, check); err != nil || ok || !strings.Contains(why, "cannot be loaded") {
 		t.Fatalf("corrupt session check: %v %q %v", ok, why, err)
@@ -274,6 +274,16 @@ func TestCorruptSessionAndLateFailAndDirMode(t *testing.T) {
 	}
 	if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
 		t.Fatalf("session dir mode %v", info.Mode().Perm())
+	}
+	// The new session replaces the old file whole: private, and no temp file stays behind.
+	if info, _ := os.Stat(state); info.Mode().Perm() != 0o600 {
+		t.Fatalf("session file mode %v", info.Mode().Perm())
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 1 {
+		t.Fatalf("files next to the session: %v", files)
+	}
+	if ok, why, err := Check(ctx, check); err != nil || !ok {
+		t.Fatalf("check with the saved session: %v %q %v", ok, why, err)
 	}
 	// A login whose last action is the click: the error page that follows must still count.
 	_, err := Run(ctx, Options{Actions: []Action{

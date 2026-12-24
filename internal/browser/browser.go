@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/fqix/autoflow/internal/term"
+	"github.com/google/renameio/v2"
 	"github.com/mxschmitt/playwright-go"
 )
 
@@ -454,7 +455,8 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	return res, nil
 }
 
-// saveState writes the session through a private temp file and renames it into place.
+// saveState writes the session to a private temp file, syncs it to disk and renames it into
+// place: a crash leaves the old session or the new one, never an empty file.
 func saveState(bctx playwright.BrowserContext, path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -464,20 +466,16 @@ func saveState(bctx playwright.BrowserContext, path string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".state-*.json")
+	f, err := renameio.NewPendingFile(path, renameio.WithTempDir(dir), renameio.WithStaticPermissions(0o600))
 	if err != nil {
 		return err
 	}
-	name := tmp.Name()
-	_ = tmp.Close()
-	defer func() { _ = os.Remove(name) }()
-	if _, err := bctx.StorageState(playwright.BrowserContextStorageStateOptions{Path: new(name)}); err != nil {
+	defer f.Cleanup() //nolint:errcheck // does nothing after the rename
+	// Playwright opens the temp file by its name and writes it.
+	if _, err := bctx.StorageState(playwright.BrowserContextStorageStateOptions{Path: new(f.Name())}); err != nil {
 		return fmt.Errorf("save the browser session: %w", err)
 	}
-	if err := os.Chmod(name, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
+	return f.CloseAtomicallyReplace()
 }
 
 // Check opens Goto with the saved session and reports whether the page lands where a logged-in
