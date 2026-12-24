@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/clipperhouse/displaywidth"
 )
 
 func TestWriteTableAligns(t *testing.T) {
@@ -14,7 +16,7 @@ func TestWriteTableAligns(t *testing.T) {
 	})
 	want := "" +
 		"| Name       | Issuer     | Digits |\n" +
-		"|------------|------------|--------|\n" +
+		"| ---------- | ---------- | ------ |\n" +
 		"| jumpserver | JumpServer | 6      |\n" +
 		"| vpn        |            | 8      |\n"
 	if b.String() != want {
@@ -32,15 +34,15 @@ func TestWriteTableWideCharacters(t *testing.T) {
 	})
 	want := "" +
 		"| Entry           | Status         |\n" +
-		"|-----------------|----------------|\n" +
+		"| --------------- | -------------- |\n" +
 		"| teleport        | ✅ ok          |\n" +
 		"| jms host=开发机 | 🛑 disabled    |\n" +
 		"| vpn             | 🟡 unsatisfied |\n"
 	if b.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", b.String(), want)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(b.String()), "\n") {
-		if w := DisplayWidth(line); w != DisplayWidth("| Entry           | Status         |") {
+	for line := range strings.SplitSeq(strings.TrimSpace(b.String()), "\n") {
+		if w := displaywidth.String(line); w != displaywidth.String("| Entry           | Status         |") {
 			t.Errorf("line is %d columns wide: %q", w, line)
 		}
 	}
@@ -55,11 +57,12 @@ func TestWriteTableCapsPadding(t *testing.T) {
 	if len(lines) != 4 || !strings.Contains(lines[2], long) {
 		t.Fatalf("table:\n%s", b.String())
 	}
-	if w := DisplayWidth(lines[3]); w != DisplayWidth("| Target | ")+maxPad+len(" |") {
+	if w := displaywidth.String(lines[3]); w != displaywidth.String("| Target | ")+maxPad+len(" |") {
 		t.Fatalf("a short row should be padded to the cap only, got %d columns: %q", w, lines[3])
 	}
 }
 
+// The widths the tables rely on, so that an update of the library that changes one shows up.
 func TestDisplayWidth(t *testing.T) {
 	for s, want := range map[string]int{
 		"":             0,
@@ -76,9 +79,11 @@ func TestDisplayWidth(t *testing.T) {
 		"\U0001f321":   1, // thermometer: East Asian Width neutral
 		"a\tb":         2, // control characters take no column of their own
 		"↳ › ‹x›":      7,
+		"👍🏽":           2, // one emoji with a skin tone
+		"👨\u200d👩":     2, // and one joined from two
 	} {
-		if got := DisplayWidth(s); got != want {
-			t.Errorf("DisplayWidth(%q) = %d, want %d", s, got, want)
+		if got := displaywidth.String(s); got != want {
+			t.Errorf("width of %q = %d, want %d", s, got, want)
 		}
 	}
 }
@@ -89,7 +94,7 @@ func TestWriteTableControlCharacters(t *testing.T) {
 	WriteTable(&b, []string{"Target", "Note"}, [][]string{{"a", "exit 1:\tdenied\nmore"}, {"b", "ok"}})
 	want := "" +
 		"| Target | Note                |\n" +
-		"|--------|---------------------|\n" +
+		"| ------ | ------------------- |\n" +
 		"| a      | exit 1: denied more |\n" +
 		"| b      | ok                  |\n"
 	if b.String() != want {

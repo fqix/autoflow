@@ -221,7 +221,7 @@ Things that span several files and are easy to break:
 - Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`,
   `heimdalr/dag` for the needs and ensure graphs, `mvdan.cc/sh/v3` for its `syntax` parser only,
   `expr-lang/expr` for `when`, `google/renameio` for replacing files in one step,
-  `makiuchi-d/gozxing` for QR codes on Linux and in tests, and
-  `tobischo/gokeepasslib` for KeePass databases); raw mode is done
+  `makiuchi-d/gozxing` for QR codes on Linux and in tests, `clipperhouse/displaywidth` for
+  aligning tables, and `tobischo/gokeepasslib` for KeePass databases); raw mode is done
   with termios ioctls from the standard library rather than `golang.org/x/term`.
 - Commit messages follow Conventional Commits (`feat:`, `docs:`, `ci:`, `refactor:`), in English.
