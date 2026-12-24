@@ -18,6 +18,7 @@ import (
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/flow"
 	"github.com/fqix/autoflow/internal/secret"
+	"github.com/fqix/autoflow/internal/term"
 )
 
 const defaultParallel = 4
@@ -70,6 +71,7 @@ type opts struct {
 	parallel    int
 	failFast    bool
 	json        bool
+	all         bool
 	stateDir    string
 	otpKey      *secret.MasterKey // from AUTOFLOW_OTP_KEY / AUTOFLOW_OTP_KEY_FILE
 	otpKeySrc   string            // the variable otpKey came from
@@ -375,27 +377,33 @@ func newSecretsCmd(a *app) *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			all := names
-			if len(all) == 0 {
-				for n := range cfg.Secrets {
-					all = append(all, n)
-				}
-			}
-			// A passphrase or key that cannot be had is not fatal here: nothing is sent
-			// anywhere, and the check below reports it for each secret that needs it.
-			if usesKeepass(cfg, cfg.ExpandSecrets(all)) {
-				if err := a.o.needKeepassKey(ctx, cfg, false, a.stderr); err != nil {
-					fmt.Fprintln(a.stderr, "🟡", err)
-				}
-			}
-			if err := a.o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.ExpandSecrets(all)), false, a.stderr); err != nil && !errors.Is(err, secret.ErrOTPLocked) {
-				fmt.Fprintln(a.stderr, "❌", err)
-				return exit(exitUsage)
-			}
-			return exit(secretsCheck(ctx, cfg, names, a.o, a.stdout))
+			return exit(a.checkSecrets(ctx, cfg, names))
 		},
 	})
 	return c
+}
+
+// checkSecrets unlocks what the named secrets (all of them, without names) need, and reads
+// each of them.
+func (a *app) checkSecrets(ctx context.Context, cfg *config.Config, names []string) int {
+	all := names
+	if len(all) == 0 {
+		for n := range cfg.Secrets {
+			all = append(all, n)
+		}
+	}
+	// A passphrase or key that cannot be had is not fatal here: nothing is sent
+	// anywhere, and the check below reports it for each secret that needs it.
+	if usesKeepass(cfg, cfg.ExpandSecrets(all)) {
+		if err := a.o.needKeepassKey(ctx, cfg, false, a.stderr); err != nil {
+			fmt.Fprintln(a.stderr, "🟡", err)
+		}
+	}
+	if err := a.o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.ExpandSecrets(all)), false, a.stderr); err != nil && !errors.Is(err, secret.ErrOTPLocked) {
+		fmt.Fprintln(a.stderr, "❌", err)
+		return exitUsage
+	}
+	return secretsCheck(ctx, cfg, names, a.o, a.stdout)
 }
 
 // flowFlags declares the options run and check share.
@@ -420,16 +428,106 @@ func (a *app) stateDirFlag(c *cobra.Command) {
 
 func newCheckCmd(a *app) *cobra.Command {
 	c := &cobra.Command{
-		Use:   "check <flow>",
-		Short: "run only the flow's check",
+		Use:   "check <flow> | --all",
+		Short: "run only the flow's check, or the checks of all flows",
 		Long: `Run only the flow's check: exit 0 when it is satisfied, 1 otherwise. When the check has
-expires / expires_in, it also shows when the session expires.`,
-		Args:              cobra.ExactArgs(1),
+expires / expires_in, it also shows when the session expires.
+
+--all runs the check of every flow that has one, side by side, and prints a table: which
+logins are valid and until when. It never logs in. A flow with one parameter that lists its
+allowed values is checked for each of them; one that needs a parameter only you can choose is
+skipped. Exit 0 when every check that ran is satisfied, 1 otherwise.`,
+		Example: `  autoflow check teleport
+  autoflow check --all
+  autoflow check kube-api --targets kube-all --json`,
+		Args: func(c *cobra.Command, args []string) error {
+			if a.o.all {
+				return cobra.NoArgs(c, args)
+			}
+			return cobra.ExactArgs(1)(c, args)
+		},
 		ValidArgsFunction: a.completeFlows(flowsWithCheck),
-		RunE:              func(_ *cobra.Command, args []string) error { return exit(a.runFlow(args[0], true)) },
+		RunE: func(_ *cobra.Command, args []string) error {
+			if a.o.all {
+				return exit(a.checkAll())
+			}
+			return exit(a.runFlow(args[0], true))
+		},
 	}
 	a.flowFlags(c)
+	c.Flags().BoolVar(&a.o.all, "all", false, "run the checks of all flows (with --parallel and --json)")
 	return c
+}
+
+// checkAll is check --all.
+func (a *app) checkAll() int {
+	o, stdout, stderr := a.o, a.stdout, a.stderr
+	if len(o.params) > 0 || o.targets != "" || o.targetParam != "" || o.failFast {
+		fmt.Fprintln(stderr, "❌ --all does not go with -p, --targets, --target-param or --fail-fast")
+		return exitUsage
+	}
+	if o.parallel < 1 {
+		fmt.Fprintln(stderr, "❌ --parallel must be >= 1")
+		return exitUsage
+	}
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return exitUsage
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := a.sessions(ctx, cfg, cfg.FlowNames())
+	if err != nil {
+		fmt.Fprintln(stderr, "❌", err)
+		return exitFailed
+	}
+	if o.json {
+		if res == nil {
+			res = []flow.Session{}
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintln(stderr, "❌ write JSON:", err)
+			return exitFailed
+		}
+	} else if len(res) == 0 {
+		fmt.Fprintln(stdout, "⏩ no flow has a check")
+	} else {
+		rows := make([][]string, len(res))
+		for i, s := range res {
+			expires := "-"
+			if s.HasExpires {
+				expires = fmt.Sprintf("%s (%s)", s.Expires.Local().Format("01-02 15:04"), left(time.Until(s.Expires)))
+			}
+			rows[i] = []string{s.Title(), s.Result(), expires, strings.ReplaceAll(sessionNote(s), "|", `\|`)}
+		}
+		term.WriteTable(stdout, []string{"Flow", "Status", "Expires", "Note"}, rows)
+	}
+	for _, s := range res {
+		if s.Status == flow.StatusUnsatisfied || s.Status == flow.StatusFailed {
+			return exitFailed
+		}
+	}
+	return exitOK
+}
+
+// sessions runs the checks of the named flows.
+func (a *app) sessions(ctx context.Context, cfg *config.Config, names []string) ([]flow.Session, error) {
+	r := &flow.Runner{Cfg: cfg, Secrets: newResolver(cfg, a.o), Exec: secret.ExecRunner, StateDir: a.o.stateDir, Stdout: a.stderr, Stderr: a.stderr}
+	return r.Sessions(ctx, names, a.o.params, max(a.o.parallel, 1))
+}
+
+// sessionNote says what the check went by, or what is wrong with it.
+func sessionNote(s flow.Session) string {
+	switch {
+	case s.Error != "":
+		return s.Error
+	case s.ExpiryErr != "":
+		return "cannot read the expiry: " + s.ExpiryErr
+	}
+	return s.Reason
 }
 
 func newRunCmd(a *app) *cobra.Command {
@@ -459,15 +557,7 @@ func (a *app) runFlow(name string, checkOnly bool) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if !checkOnly && !o.dryRun {
-		// Only a real run sends secrets: ask for the KeePass passphrase and the master key now
-		// if the flow's secrets need them and they were not given.
-		if usesKeepass(cfg, cfg.FlowSecrets(name)) {
-			if err := o.needKeepassKey(ctx, cfg, false, stderr); err != nil {
-				fmt.Fprintln(stderr, "❌", err)
-				return exitUsage
-			}
-		}
-		if err := o.needMasterKey(ctx, cfg, otpKeychains(cfg, cfg.FlowSecrets(name)), false, stderr); err != nil {
+		if err := o.unlockFor(ctx, cfg, name, stderr); err != nil {
 			fmt.Fprintln(stderr, "❌", err)
 			return exitUsage
 		}

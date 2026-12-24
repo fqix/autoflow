@@ -52,7 +52,7 @@ token 只在提示出现时才去取，写进 pty，输出里被屏蔽。实际�
 
 - **自动应答**：在 pty 里用钥匙串、TOTP 账号、KeePass、命令或环境变量回答提示；之后可以把终端交还给你（`handoff`），也可以作为 ssh `ProxyCommand` 穿过 MFA 堡垒机。
 - **多步编排**：`run` / `interact` / `ensure` / `browser` 步骤，支持 `when`、`retry`、`timeout`、`register`，可顺序执行，也可按依赖图执行；步骤间传命名输出；`on_fail` 清理。
-- **幂等**：`check` 已满足的 flow 直接跳过。
+- **幂等**：`check` 已满足的 flow 直接跳过；`autoflow exec <flow> -- <命令>` 只在命令需要时才登录。
 - **批量**：`--targets` 对一组目标并行执行同一个 flow。
 - **默认安全**：秘密不进命令行参数、环境变量、模板和日志；每个提示只应答一次，输错的凭据不会把账号锁死。
 
@@ -181,7 +181,10 @@ flows:
 | `autoflow list` | 列出 flow、参数和 inventory 分组 |
 | `autoflow lint` | 校验引用、正则、模板、`when` 表达式、shell 语法、参数约束和环 |
 | `autoflow check <flow> [-p k=v]` | 只跑 check：满足返回 0，否则返回 1；check 配了 `expires` / `expires_in` 时显示到期时间 |
+| `autoflow check --all [--json]` | 跑所有 flow 的 check，列出哪些登录有效、何时到期；flow 只有一个限定取值的参数时，逐个取值检查 |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | 执行 flow；`--force` 忽略顶层 check |
+| `autoflow exec <flow> [-p k=v] -- <命令>` | 先确保 flow 的登录有效，再执行命令，见[下文](#登录后执行命令autoflow-exec) |
+| `autoflow doctor [flow]` | 检查 flow 需要的东西：程序、秘密、时钟、浏览器、登录是否有效；不会登录 |
 | `autoflow secrets check [名字...]` | 验证秘密来源，只显示来源和长度 |
 | `autoflow proxy <flow> [-p k=v] [-v]` | 作为 ssh ProxyCommand 运行，见[编排进阶](#编排进阶) |
 | `autoflow browser install \| status` | 下载 / 检查 `browser` 步骤用的 Chromium |
@@ -359,6 +362,14 @@ flows:
 
 interact 步骤加 `handoff: true` 后，一旦命中 `success`（或用完所有应答），终端就交给你：输完 OTP 直接进入远端 shell。没有 `answers` 时，`success` 一出现就交出终端。它需要交互式终端，不能批量执行，一次运行最多一个；提示可能根本不出现的场合（复用 ssh ControlMaster），请加上 `success`。
 
+### 登录后执行命令（autoflow exec）
+
+```bash
+autoflow exec teleport -- kubectl get pods -o json | jq '.items | length'
+```
+
+先跑 flow 的 check：已满足就直接执行命令；否则先登录，flow 的输出写到 stderr，同时启动的几条命令只登录一次。之后命令取代 autoflow 进程：终端和信号都归它，看到的退出码也是它的。登录失败时命令不会启动，退出码是 flow 的。flow 必须有 `check`，不能有 `handoff` 或 `proxy` 步骤。
+
 ### 浏览器登录（browser step）
 
 对自己运维的 Web 系统（内部 Grafana、带 TOTP 的 SSO 页面），`browser` 步骤通过 [Playwright](https://playwright.dev) 驱动无界面 Chromium，用的秘密和 `interact` 一样。先运行一次 `autoflow browser install`（约 800 MB）。
@@ -436,7 +447,7 @@ autoflow check kube-api --targets dev --json          # 批量 check，JSON 输�
 ## 安全模型
 
 - 秘密只在应答的那一刻才去取，写进 pty；不出现在命令行参数、环境变量和模板里，输出里显示为 `******`。
-- 命中 `fail`、同一提示超过 `max`（默认 1）次、或已经发送过秘密的步骤失败，都**不重试**：重试只会多消耗 OTP，增加锁号风险。
+- 命中 `fail`、同一提示超过 `max`（默认 1）次、或已经发送过秘密的步骤失败，都**不重试**：重试只会多消耗 OTP，增加锁号风险。可以用 `autoflow doctor` 查原因，它不会登录。
 - 同一个验证码不会发送两次，单次运行内和跨进程都是如此。
 - `params.allow` / `allow_from` 限定参数取值，`ssh_direct` 防止凭据被交给配置之外的跳板。
 - [KeePass](#keepass) 条目的安全取决于数据库的口令（和密钥文件）：把口令放在每次都会问你的地方（用 `-T ""` 创建的钥匙串条目），由 `keepass.key` 读取，而不要放在环境变量里；数据库文件也要只有你自己能读。

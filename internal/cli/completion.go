@@ -64,9 +64,10 @@ const (
 	flowsToRun     = iota // every flow without a proxy step
 	flowsWithCheck        // those that also have a check
 	flowsToProxy          // flows with a proxy step
+	flowsAll
 )
 
-// completeFlows completes the flow name, the one positional argument of run, check and proxy.
+// completeFlows completes the flow name, the first positional argument of the commands that take one.
 func (a *app) completeFlows(kind int) cobra.CompletionFunc {
 	return func(_ *cobra.Command, args []string, cur string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		if len(args) > 0 {
@@ -76,7 +77,7 @@ func (a *app) completeFlows(kind int) cobra.CompletionFunc {
 		var out []cand
 		for _, name := range cfg.FlowNames() {
 			f := cfg.Flows[name]
-			if f == nil || f.HasProxy() != (kind == flowsToProxy) || (kind == flowsWithCheck && f.Check == nil) {
+			if f == nil || (kind != flowsAll && f.HasProxy() != (kind == flowsToProxy)) || (kind == flowsWithCheck && f.Check == nil) {
 				continue
 			}
 			out = append(out, cand{name, f.Desc})

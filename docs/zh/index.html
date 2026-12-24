@@ -84,7 +84,7 @@ token accepted
       <div class="card"><div class="icon">⌨️</div><h3>自动应答</h3><p>在 pty 里按正则回答提示，值来自钥匙串、TOTP 账号、KeePass、命令或环境变量；之后可以把终端交还给你（<code>handoff</code>）。</p></div>
       <div class="card"><div class="icon">🔐</div><h3>穿过 MFA 堡垒机</h3><p><code>autoflow proxy</code> 作为 ssh <code>ProxyCommand</code>：ssh、scp、rsync、git、VS Code Remote-SSH 经过密码 + OTP 的堡垒机时，都不用手动输入。</p></div>
       <div class="card"><div class="icon">🧩</div><h3>多步编排</h3><p><code>run</code>、<code>interact</code>、<code>ensure</code>、<code>browser</code> 步骤，支持 <code>when</code>、<code>retry</code>、<code>timeout</code>、命名输出、依赖图和 <code>on_fail</code> 清理。</p></div>
-      <div class="card"><div class="icon">♻️</div><h3>幂等</h3><p><code>check</code> 已满足的 flow 直接跳过，有效的会话不会被重复登录。</p></div>
+      <div class="card"><div class="icon">♻️</div><h3>幂等</h3><p><code>check</code> 已满足的 flow 直接跳过，有效的会话不会被重复登录；<code>autoflow exec &lt;flow&gt; -- &lt;命令&gt;</code> 只在命令需要时才登录。</p></div>
       <div class="card"><div class="icon">🗂️</div><h3>批量执行</h3><p><code>--targets</code> 对一组主机或集群并行执行同一个 flow；共用的登录只做一次。</p></div>
       <div class="card"><div class="icon">🗝️</div><h3>保管秘密</h3><p><code>autoflow otp</code> 和 <code>autoflow pass</code> 把 TOTP 账号和密码存进系统密钥库（密码一律用主密钥加密），flow 也可以从 KeePass 数据库读取。</p></div>
     </div>

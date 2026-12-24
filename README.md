@@ -52,7 +52,7 @@ The token is read only when the prompt appears, typed into the pty and masked in
 
 - **Answers prompts** in a pty from the keychain, a TOTP account, KeePass, a command or an env var; then hands the terminal back (`handoff`) or serves as an ssh `ProxyCommand` through an MFA bastion.
 - **Multi-step flows**: `run` / `interact` / `ensure` / `browser` steps with `when`, `retry`, `timeout`, `register`, in order or as a dependency graph; named outputs; `on_fail` cleanup.
-- **Idempotent**: a flow whose `check` passes is skipped.
+- **Idempotent**: a flow whose `check` passes is skipped; `autoflow exec <flow> -- <command>` logs in only when the command needs it.
 - **Batch**: `--targets` runs a flow over many targets in parallel.
 - **Safe defaults**: secrets never reach argv, env vars, templates or logs; a prompt is answered once, so a wrong credential cannot lock the account.
 
@@ -181,7 +181,10 @@ flows:
 | `autoflow list` | list flows, parameters and inventory groups |
 | `autoflow lint` | validate references, regexps, templates, `when` expressions, shell syntax, parameter constraints and cycles |
 | `autoflow check <flow> [-p k=v]` | run only the check: exit 0 when satisfied, 1 otherwise; shows the expiry if the check has `expires` / `expires_in` |
+| `autoflow check --all [--json]` | run every flow's check and show which logins are valid and until when; a flow with one parameter that lists its values is checked for each |
 | `autoflow run <flow> [-p k=v] [--dry-run] [--force]` | run a flow; `--force` ignores the top-level check |
+| `autoflow exec <flow> [-p k=v] -- <command>` | run a command with the flow's login in place, see [below](#a-command-behind-a-login-autoflow-exec) |
+| `autoflow doctor [flow]` | check what flows need: programs, secrets, the clock, the browser, valid logins; never logs in |
 | `autoflow secrets check [name...]` | verify secret sources, printing only source and length |
 | `autoflow proxy <flow> [-p k=v] [-v]` | run as an ssh ProxyCommand, see [below](#ssh-proxycommand-autoflow-proxy) |
 | `autoflow browser install \| status` | download / check the Chromium used by `browser` steps |
@@ -359,6 +362,14 @@ Steps with `needs` run as a graph, independent ones in parallel (up to `max_para
 
 With `handoff: true` an interact step hands the terminal to you once a `success` pattern matches (or every answer was used): you land in the remote shell right after the OTP. Without `answers` it hands over as soon as `success` shows. It needs an interactive terminal, cannot run in batch, and a run has one at most; add a `success` pattern where a prompt may not appear at all (a reused ssh ControlMaster).
 
+### A command behind a login (autoflow exec)
+
+```bash
+autoflow exec teleport -- kubectl get pods -o json | jq '.items | length'
+```
+
+The flow's check runs first. When it passes, the command starts right away; otherwise the flow logs in, with its output on stderr, and commands started side by side log in once. The command then takes autoflow's place: it has the terminal and the signals, and its exit code is the one you see. When the login fails the command does not start and the exit code is the flow's. The flow needs a `check` and cannot have a `handoff` or `proxy` step.
+
 ### Browser logins (browser step)
 
 For web systems you run yourself (an internal Grafana, an SSO page with TOTP), a `browser` step drives a headless Chromium through [Playwright](https://playwright.dev) with the same secrets as `interact`. Install it once with `autoflow browser install` (about 800 MB).
@@ -436,7 +447,7 @@ All targets are validated before any runs (one invalid target exits 2); output i
 ## Security model
 
 - Secrets are fetched only when a prompt matches and are written to the pty; they never appear in argv, env vars or templates, and are replaced with `******` in output.
-- A `fail` match, a prompt seen more than `max` times (default 1), or a failed step that already sent a secret is **never retried**: retrying burns OTPs and risks a lockout.
+- A `fail` match, a prompt seen more than `max` times (default 1), or a failed step that already sent a secret is **never retried**: retrying burns OTPs and risks a lockout. `autoflow doctor` looks for the cause without logging in.
 - An OTP code is never sent twice, within one run or across processes.
 - `params.allow` / `allow_from` restrict parameter values, and `ssh_direct` keeps credentials away from unexpected jump hosts.
 - [KeePass](#keepass) entries are only as safe as the database's passphrase (and key file): keep the passphrase where `keepass.key` asks you (a keychain item created with `-T ""`) rather than in a variable, and the database file where only you can read it.

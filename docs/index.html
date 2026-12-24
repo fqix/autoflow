@@ -84,7 +84,7 @@ token accepted
       <div class="card"><div class="icon">⌨️</div><h3>Answers prompts</h3><p>Regexp answers in a pty from the keychain, a TOTP account, KeePass, a command or an env var; then hand the terminal back (<code>handoff</code>).</p></div>
       <div class="card"><div class="icon">🔐</div><h3>Through MFA bastions</h3><p><code>autoflow proxy</code> is an ssh <code>ProxyCommand</code>: ssh, scp, rsync, git and VS Code Remote-SSH pass a password + OTP bastion without you typing either.</p></div>
       <div class="card"><div class="icon">🧩</div><h3>Multi-step flows</h3><p><code>run</code>, <code>interact</code>, <code>ensure</code> and <code>browser</code> steps with <code>when</code>, <code>retry</code>, <code>timeout</code>, named outputs, a dependency graph and <code>on_fail</code> cleanup.</p></div>
-      <div class="card"><div class="icon">♻️</div><h3>Idempotent</h3><p>A flow whose <code>check</code> passes is skipped, so a valid session is never logged in twice.</p></div>
+      <div class="card"><div class="icon">♻️</div><h3>Idempotent</h3><p>A flow whose <code>check</code> passes is skipped, so a valid session is never logged in twice; <code>autoflow exec &lt;flow&gt; -- &lt;command&gt;</code> logs in only when a command needs it.</p></div>
       <div class="card"><div class="icon">🗂️</div><h3>Batch runs</h3><p><code>--targets</code> runs one flow over many hosts or clusters in parallel; logins they share happen once.</p></div>
       <div class="card"><div class="icon">🗝️</div><h3>Secrets kept</h3><p><code>autoflow otp</code> and <code>autoflow pass</code> keep TOTP accounts and passwords in the OS secret store (passwords always encrypted with a master key), or flows read them from a KeePass database.</p></div>
     </div>

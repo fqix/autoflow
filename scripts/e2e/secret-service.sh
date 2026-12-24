@@ -59,6 +59,9 @@ Y
 check "keychain source, length 4" sh -c 'autoflow secrets check -c cfg vpn | grep -q "length 4"'
 check "otp source, length 6" sh -c 'autoflow secrets check -c cfg mfa | grep -q "length 6"'
 check "missing item reports not found" sh -c 'autoflow secrets check -c cfg gone | grep -qi "not found"'
+check "doctor reads the secrets and never fails on a clock it cannot ask" sh -c 'autoflow doctor hello -c cfg > d; sed "s/^/    /" d; grep -q "config is valid" d && autoflow doctor -c cfg | grep -q "the clock"'
+check "check --all lists the login as missing" sh -c 'autoflow check --all -c cfg | grep -Eq "hello +\| 🟡 unsatisfied"'
+check "exec logs in once, then hands over" sh -c '[ "$(autoflow exec hello -c cfg -- echo done 2>/dev/null)" = done ] && [ -z "$(autoflow exec hello -c cfg -- true 2>&1)" ] && rm done'
 check "run a flow" sh -c 'autoflow run -c cfg hello >/dev/null 2>&1'
 
 echo "--- master key"

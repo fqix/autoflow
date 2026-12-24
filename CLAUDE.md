@@ -97,12 +97,12 @@ knows (flows, `-p` names and values, targets, secret names) as `ValidArgsFunctio
 
 | Package | Role |
 |---|---|
-| `internal/cli` | The command line: the cobra command tree, option parsing, completion callbacks, master key handling (`otpkey.go`), the KeePass passphrase (`keepass.go`) and the `otp` / `pass` / `keepass` / `proxy` / `browser` commands. Tests drive it through `Main`. |
+| `internal/cli` | The command line: the cobra command tree, option parsing, completion callbacks, master key handling (`otpkey.go`), the KeePass passphrase (`keepass.go`) and the `exec` / `doctor` / `otp` / `pass` / `keepass` / `proxy` / `browser` commands. Tests drive it through `Main`. |
 | `internal/config` | YAML types, loading/merging (`KnownFields` on, so unknown keys fail), and all static validation (`lint.go`; `dag.go` with the needs graph on `heimdalr/dag`; `shell.go`, which parses string commands as bash with `mvdan.cc/sh/v3/syntax` after replacing each `{{...}}` by a placeholder of the same length). Executes nothing. |
 | `internal/tmpl` | `text/template` rendering over `Data{Vars, Params, Reg, Steps, Fail, Pass}`; a missing key is an error. `Data.Secret` rides along but templates cannot read it. `Pass` is a lookup, called for the entries a template names (`PassRefs` walks the parse tree). |
 | `internal/secret` | `Resolver` for the secret sources (keychain, cotp, totp, otp, pass, keepass, command, env; `keepass.go` reads and writes a KDBX file through gokeepasslib behind `keepass` sources and `autoflow keepass`), the platform `Keyring`, `OTPStore` behind `autoflow otp`, `PassStore` behind `autoflow pass` (both on `items`), export / import, and the cross-process `OTPLedger`. |
 | `internal/term` | The pty engine (`term.Run`): regexp answers with `max`, success/fail patterns, output masking, terminal handoff (raw mode) and proxy mode. |
-| `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
+| `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the checks of all flows (`sessions.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
 | `internal/when` | The `when` condition: an `expr-lang/expr` expression over `Env{Vars, Params, Reg, Steps, Fail}` that must be a boolean. `Compile` type-checks it, `Refs` walks its syntax tree for what it reads (lint and the reference collectors use it), and `Eval` runs it for both executors and `on_fail`. It never gets `Data.Secret`, `Pass` or a sensitive register's output. |
 | `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding (CoreImage on macOS, gozxing on Linux). |
@@ -188,7 +188,12 @@ Things that span several files and are easy to break:
   their own history): gokeepasslib does not enforce it, and KeePassXC refuses a file that
   breaks it. `scripts/e2e/proxycommand.sh` checks both directions against `keepassxc-cli`.
 - **No unattended logins.** Background session keepalive (`keep`, `status`, `service`, `notify`)
-  was removed on purpose: a login happens only when `run` or `proxy` is invoked.
+  was removed on purpose: a login happens only when `run`, `exec` or `proxy` is invoked.
+  `check --all` and `doctor` must never log in (`Runner.Sessions` runs checks only).
+- **`exec` checks before it unlocks.** `run` asks for the KeePass passphrase and the master key up
+  front; `exec` runs the check first, because it stands in front of every command and opening a
+  KeePass database takes half a second. Its stdout belongs to the command, which replaces the
+  process (`execProcess`, a variable for the tests).
 - **Platform differences are data, not build tags.** `Keyring`, `OTPStore` and `qr.Decoder`
   take a `GOOS` value and shell out to OS tools (`security`, `secret-tool`,
   `osascript`, `wl-paste`) through an injectable `Runner` func, so both the macOS and Linux paths
