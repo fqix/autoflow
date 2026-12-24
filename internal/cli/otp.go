@@ -103,7 +103,7 @@ func newOTPAddCmd(a *app) *cobra.Command {
 command line. A Google Authenticator export code (otpauth-migration://) works if it carries
 one account. After saving, the current code is shown, to compare with the authenticator app.
 
---qr <image> decodes a QR code image (macOS: built-in CoreImage; Linux: zbarimg), --qr clipboard
+--qr <image> decodes a QR code image (on Linux: PNG, JPEG or GIF), --qr clipboard
 the image on the clipboard, --qr screen a screen region; that capture stays in a private temp
 directory and is deleted right after decoding.`,
 		Example: `  autoflow otp add teleport --qr screen

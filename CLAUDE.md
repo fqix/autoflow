@@ -32,7 +32,6 @@ go run ./cmd/autoflow run <flow> -c <file> --dry-run   # plan only: guards and c
 Tests that skip silently depending on the machine (CI lists them in a "Tests skipped" step):
 
 - keychain / `autoflow otp` tests need macOS (they use throwaway keychain files, never the login keychain)
-- QR tests need `qrencode`, plus `zbarimg` on Linux
 - browser tests (`internal/browser`, `internal/flow` `-run 'Login|Wrong|Wait|MatchFail|Browser'`) need
   `go run ./cmd/autoflow browser install`; `AUTOFLOW_BROWSER_TESTS=1` turns "not installed" into a failure
 
@@ -106,7 +105,7 @@ knows (flows, `-p` names and values, targets, secret names) as `ValidArgsFunctio
 | `internal/flow` | `Runner`: params → guards → check → steps → re-check → `on_fail`. Also batch (`batch.go`), the dependency-graph executor (`dag.go`), named outputs (`outputs.go`), the browser adapter and expiry parsing. |
 | `internal/browser` | Playwright wrapper: actions, fail patterns on page text, saved session state. |
 | `internal/when` | The `when` condition: an `expr-lang/expr` expression over `Env{Vars, Params, Reg, Steps, Fail}` that must be a boolean. `Compile` type-checks it, `Refs` walks its syntax tree for what it reads (lint and the reference collectors use it), and `Eval` runs it for both executors and `on_fail`. It never gets `Data.Secret`, `Pass` or a sensitive register's output. |
-| `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding via OS tools. |
+| `internal/guard`, `lockfile`, `qr` | `ssh -G` direct-connection guard, flock with context, QR decoding (CoreImage on macOS, gozxing on Linux). |
 
 Things that span several files and are easy to break:
 
@@ -192,7 +191,7 @@ Things that span several files and are easy to break:
   was removed on purpose: a login happens only when `run` or `proxy` is invoked.
 - **Platform differences are data, not build tags.** `Keyring`, `OTPStore` and `qr.Decoder`
   take a `GOOS` value and shell out to OS tools (`security`, `secret-tool`,
-  `osascript`, `zbarimg`) through an injectable `Runner` func, so both the macOS and Linux paths
+  `osascript`, `wl-paste`) through an injectable `Runner` func, so both the macOS and Linux paths
   are unit-tested on either OS. Only `term/rawmode_{darwin,linux}.go` use build constraints.
 
 ## Testing conventions
@@ -221,7 +220,8 @@ Things that span several files and are easy to break:
   with the same meaning, since tests assert on log output.
 - Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`,
   `heimdalr/dag` for the needs and ensure graphs, `mvdan.cc/sh/v3` for its `syntax` parser only,
-  `expr-lang/expr` for `when`, `google/renameio` for replacing files in one step, and
+  `expr-lang/expr` for `when`, `google/renameio` for replacing files in one step,
+  `makiuchi-d/gozxing` for QR codes on Linux and in tests, and
   `tobischo/gokeepasslib` for KeePass databases); raw mode is done
   with termios ioctls from the standard library rather than `golang.org/x/term`.
 - Commit messages follow Conventional Commits (`feat:`, `docs:`, `ci:`, `refactor:`), in English.

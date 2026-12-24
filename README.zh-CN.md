@@ -80,7 +80,7 @@ docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run
 | 密钥库（`keychain`、`otp`、`pass`） | `-e AUTOFLOW_KEYRING_PASSWORD`（或 `_FILE`）加 `-v autoflow-keyring:/home/autoflow/.local/share/keyrings`；这个密码就是卷的全部保护 |
 | [存储文件](#存储文件)或 [KeePass](#keepass) 数据库 | 卷挂在 `/store`：`-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY`，或 `-e AUTOFLOW_KEEPASS_FILE=/store/secrets.kdbx` 配合 `keepass.key` |
 
-镜像里没有 Chromium 和二维码解码器；`handoff` 需要 `docker run -it`；挂载的文件要让 uid 10001 可读。`docker build .` 可以自己构建（访问不了 proxy.golang.org 时加 `--build-arg GOPROXY=direct`）。
+镜像里没有 Chromium；`handoff` 需要 `docker run -it`；挂载的文件要让 uid 10001 可读。`docker build .` 可以自己构建（访问不了 proxy.golang.org 时加 `--build-arg GOPROXY=direct`）。
 
 ### 平台支持
 
@@ -88,7 +88,7 @@ docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run
 |---|---|---|
 | flow、批量、`keepass` | 内置 | 内置 |
 | `keychain` / `otp` / `pass` 存储 | 登录钥匙串（`security`） | Secret Service（`secret-tool`；GNOME Keyring、KWallet、KeePassXC） |
-| `otp add --qr`（文件、剪贴板、屏幕） | 内置 | `zbarimg`，另需 `wl-paste`/`xclip` 和截图工具 |
+| `otp add --qr`（文件、剪贴板、屏幕） | 内置 | PNG、JPEG、GIF 文件内置支持；剪贴板需要 `wl-paste`/`xclip`，屏幕需要截图工具 |
 | `browser` 步骤 | `autoflow browser install` | 同左，另加 `--with-deps` |
 
 无桌面的 Linux 服务器上，需要自己启动 Secret Service（在 `dbus-run-session` 里运行 `gnome-keyring-daemon --unlock`）。
@@ -460,7 +460,7 @@ go run ./cmd/autoflow lint -c examples           # 自带示例必须始终有�
 docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh   # Linux 端到端测试
 ```
 
-- 需要 macOS 或 Linux 上的 Go 1.27+，代码保持不依赖 cgo。缺少条件时部分测试会自动跳过（macOS 钥匙串、`qrencode`、`autoflow browser install`）。
+- 需要 macOS 或 Linux 上的 Go 1.27+，代码保持不依赖 cgo。缺少条件时部分测试会自动跳过（macOS 钥匙串、`autoflow browser install`）。
 - 行为上的改动要同时更新两份 README、命令的 `--help`，必要时更新 [examples/](examples/README.md)。提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/)。
 - pull request 按 Prow 的方式合并：维护者评论 `/lgtm` 和 `/approve`，检查通过后以 merge commit 合并。
 

@@ -173,6 +173,6 @@ case ":$PATH:" in
 	;;
 esac
 if [ "$os" = linux ]; then
-	echo "💡 optional on Linux: libsecret-tools (secret-tool) for the keychain / otp store, zbar-tools for QR import"
+	echo "💡 optional on Linux: libsecret-tools (secret-tool) for the keychain / otp store"
 fi
 echo "📄 next: autoflow --help, examples at https://github.com/$REPO/tree/main/examples"

@@ -44,13 +44,6 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-      # qrencode renders the QR images the decoder tests read; Linux decodes them with zbarimg.
-      - name: Install QR tools (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qrencode zbar-tools
-      - name: Install QR tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install qrencode
       - run: go vet ./...
       # bash runs with -eo pipefail here, so a failing go test fails the step.
       - run: go test -race -count=1 -v ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|---|panic)|^\s+\S+_test\.go'

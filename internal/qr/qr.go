@@ -1,8 +1,8 @@
 // Package qr reads otpauth:// QR codes from an image file, the clipboard or a screen region.
 //
 // macOS uses the built-in CoreImage QR detector through osascript (JavaScript for
-// Automation), so nothing has to be installed. Linux uses zbarimg for decoding,
-// wl-paste or xclip for the clipboard, and grim+slurp, gnome-screenshot, spectacle or
+// Automation). Linux decodes PNG, JPEG and GIF images with gozxing, and needs tools only to get
+// the image: wl-paste or xclip for the clipboard, and grim+slurp, gnome-screenshot, spectacle or
 // ImageMagick's import for screen regions.
 package qr
 
@@ -11,11 +11,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif" // formats decodeImage reads
+	_ "image/jpeg"
+	_ "image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/makiuchi-d/gozxing"
+	multiqr "github.com/makiuchi-d/gozxing/multi/qrcode"
 )
 
 // Source values for Decode besides a file path. A file literally named "clipboard" or
@@ -88,18 +95,6 @@ func (d Decoder) env(key string) string {
 	return d.Getenv(key)
 }
 
-// exitCode returns the exit code wrapped in err, or -1.
-func exitCode(err error) int {
-	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-		return ee.ExitCode()
-	}
-	var coder interface{ ExitCode() int }
-	if errors.As(err, &coder) {
-		return coder.ExitCode()
-	}
-	return -1
-}
-
 // Payloads returns every QR payload found in source (a file path, Clipboard or Screen).
 // Callers should wipe the returned slices: they may contain secrets.
 func (d Decoder) Payloads(ctx context.Context, source string) ([][]byte, error) {
@@ -123,7 +118,7 @@ func (d Decoder) Payloads(ctx context.Context, source string) ([][]byte, error) 
 	if d.GOOS == "darwin" {
 		return d.coreImage(ctx, source)
 	}
-	return d.zbar(ctx, source)
+	return decodeFile(source)
 }
 
 // coreImage decodes the image file img, or the clipboard image when img is "".
@@ -149,19 +144,43 @@ func (d Decoder) coreImage(ctx context.Context, img string) ([][]byte, error) {
 	return splitLines(out), nil
 }
 
-func (d Decoder) zbar(ctx context.Context, img string) ([][]byte, error) {
-	if !d.has("zbarimg") {
-		return nil, errors.New("decoding QR images on Linux needs zbarimg (Debian/Ubuntu: apt install zbar-tools; Fedora: dnf install zbar)")
-	}
-	out, err := d.Run(ctx, nil, "zbarimg", "-q", "--raw", img)
+// decodeFile is decodeImage for an image file.
+func decodeFile(path string) ([][]byte, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		// zbarimg exits 4 when the image has no barcode.
-		if exitCode(err) == 4 {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("zbarimg: %w", err)
+		return nil, fmt.Errorf("read image: %w", err)
 	}
-	return splitLines(out), nil
+	defer wipe(data)
+	return decodeImage(data)
+}
+
+// decodeImage returns the text of every QR code in an image, none when it has no readable one.
+func decodeImage(data []byte) ([][]byte, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the image (it has to be PNG, JPEG or GIF): %w", err)
+	}
+	hints := map[gozxing.DecodeHintType]any{
+		gozxing.DecodeHintType_TRY_HARDER:    true,
+		gozxing.DecodeHintType_CHARACTER_SET: "UTF-8", // for codes that do not name their encoding
+	}
+	src := gozxing.NewLuminanceSourceFromImage(img)
+	// A light code on a dark background (an app's dark theme) is only found when inverted.
+	for _, s := range []gozxing.LuminanceSource{src, src.Invert()} {
+		bmp, err := gozxing.NewBinaryBitmap(gozxing.NewHybridBinarizer(s))
+		if err != nil {
+			return nil, err
+		}
+		codes, _ := multiqr.NewQRCodeMultiReader().DecodeMultiple(bmp, hints) // the error only says that there is none
+		if len(codes) > 0 {
+			res := make([][]byte, len(codes))
+			for i, c := range codes {
+				res[i] = []byte(c.GetText())
+			}
+			return res, nil
+		}
+	}
+	return nil, nil
 }
 
 // withTempImage gives fill a path in a private temp dir; the dir is removed by cleanup
@@ -204,13 +223,8 @@ func (d Decoder) linuxClipboard(ctx context.Context) ([][]byte, error) {
 	if len(data) == 0 {
 		return nil, ErrNoImage
 	}
-	img, cleanup, err := withTempImage(func(p string) error { return os.WriteFile(p, data, 0o600) })
-	wipe(data)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-	return d.zbar(ctx, img)
+	defer wipe(data)
+	return decodeImage(data)
 }
 
 func (d Decoder) screen(ctx context.Context) ([][]byte, error) {
@@ -240,7 +254,7 @@ func (d Decoder) screen(ctx context.Context) ([][]byte, error) {
 	if d.GOOS == "darwin" {
 		return d.coreImage(ctx, img)
 	}
-	return d.zbar(ctx, img)
+	return decodeFile(img)
 }
 
 // linuxCapture picks a region-capture tool for the current session.

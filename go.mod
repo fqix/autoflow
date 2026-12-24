@@ -7,6 +7,7 @@ require (
 	github.com/expr-lang/expr v1.18.2
 	github.com/google/renameio/v2 v2.0.2
 	github.com/heimdalr/dag v1.5.1
+	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/mxschmitt/playwright-go v0.6401.0
 	github.com/spf13/cobra v1.10.2
 	github.com/tobischo/argon2 v0.2.0
@@ -25,4 +26,6 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1 // indirect
 )

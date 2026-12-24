@@ -18,10 +18,10 @@ finish() {
 	if [ "$rc" = 0 ]; then echo "✅ $i/$N › $CUR  $d"; else echo "❌ $i/$N › $CUR  $d (rc=$rc)"; FAIL=1; fi
 }
 
-step "install zbar / libsecret / gnome-keyring / openssh / keepassxc-cli"
+step "install qrencode / libsecret / gnome-keyring / openssh / keepassxc-cli"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends \
-	zbar-tools qrencode libsecret-tools gnome-keyring dbus dbus-daemon \
+	qrencode libsecret-tools gnome-keyring dbus dbus-daemon \
 	openssh-server openssh-client libpam-google-authenticator procps keepassxc-minimal >/dev/null 2>&1
 finish $?
 

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
 
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/secret"
@@ -463,16 +467,27 @@ exec /usr/bin/security "$@"
 	}
 }
 
+// writeQR writes a PNG image with text as its QR code and returns its path.
+func writeQR(t *testing.T, text string) string {
+	t.Helper()
+	code, err := qrcode.NewQRCodeWriter().Encode(text, gozxing.BarcodeFormat_QR_CODE, 400, 400, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, code); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "qr.png")
+	if err := os.WriteFile(p, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestCLIOTPAddFromQRImage(t *testing.T) {
 	kc := newTestKeychain(t)
-	if _, err := exec.LookPath("qrencode"); err != nil {
-		t.Skip("qrencode not installed")
-	}
-	img := filepath.Join(t.TempDir(), "qr.png")
-	link := "otpauth://totp/Demo:alice?" + "secret=" + cliSeed + "&issuer=Demo"
-	if out, err := exec.Command("qrencode", "-o", img, link).CombinedOutput(); err != nil {
-		t.Fatalf("qrencode: %v %s", err, out)
-	}
+	img := writeQR(t, "otpauth://totp/Demo:alice?"+"secret="+cliSeed+"&issuer=Demo")
 	code, out, errs := run("otp", "add", "demo", "--qr", img, "--keychain", kc)
 	if code != exitOK || !strings.Contains(out, "saved demo (Demo / alice") || strings.Contains(out+errs, cliSeed) {
 		t.Fatalf("import from QR image: %d\n%s%s", code, out, errs)
@@ -493,19 +508,11 @@ func migrationQR(t *testing.T, batch [2]uint64, accounts ...[4]string) string {
 		payload = field(payload, 1, append(e, 6<<3, a[3][0]-'0'))
 	}
 	payload = append(payload, 2<<3, 1, 3<<3, byte(batch[1]), 4<<3, byte(batch[0]))
-	img := filepath.Join(t.TempDir(), "qr.png")
-	link := "otpauth-migration://offline?data=" + url.QueryEscape(base64.StdEncoding.EncodeToString(payload))
-	if out, err := exec.Command("qrencode", "-o", img, link).CombinedOutput(); err != nil {
-		t.Fatalf("qrencode: %v %s", err, out)
-	}
-	return img
+	return writeQR(t, "otpauth-migration://offline?data="+url.QueryEscape(base64.StdEncoding.EncodeToString(payload)))
 }
 
 func TestCLIOTPImportQR(t *testing.T) {
 	kc := newTestKeychain(t)
-	if _, err := exec.LookPath("qrencode"); err != nil {
-		t.Skip("qrencode not installed")
-	}
 	// The raw bytes behind cliSeed and GEZDGNBVGY3TQOJQ.
 	const rawA, rawB, seedB = "Hello!\xde\xad\xbe\xef", "1234567890", "GEZDGNBVGY3TQOJQ"
 	noSeed := func(s string) {
@@ -590,10 +597,7 @@ func TestCLIOTPImportQR(t *testing.T) {
 	}
 
 	// Plain otpauth:// codes are imported the same way.
-	plain := filepath.Join(t.TempDir(), "plain.png")
-	if out, err := exec.Command("qrencode", "-o", plain, "otpauth://totp/Demo:alice?"+"secret="+cliSeed+"&issuer=Demo").CombinedOutput(); err != nil {
-		t.Fatalf("qrencode: %v %s", err, out)
-	}
+	plain := writeQR(t, "otpauth://totp/Demo:alice?"+"secret="+cliSeed+"&issuer=Demo")
 	code, out, errs = run("otp", "import", "--qr", plain, "--keychain", kc)
 	if code != exitOK || !strings.Contains(out, "✅ imported demo <- Demo / alice") {
 		t.Fatalf("plain code: %d\n%s%s", code, out, errs)

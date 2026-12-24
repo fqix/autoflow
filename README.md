@@ -80,7 +80,7 @@ docker run --rm -v "$PWD/flows":/config:ro -e VPN_SEED ghcr.io/fqix/autoflow run
 | secret store (`keychain`, `otp`, `pass`) | `-e AUTOFLOW_KEYRING_PASSWORD` (or `_FILE`) and `-v autoflow-keyring:/home/autoflow/.local/share/keyrings`; the password is all that protects the volume |
 | a [store file](#store-file) or a [KeePass](#keepass) database | a volume on `/store`: `-e AUTOFLOW_STORE_FILE=/store/autoflow.json -e AUTOFLOW_OTP_KEY`, or `-e AUTOFLOW_KEEPASS_FILE=/store/secrets.kdbx` with `keepass.key` |
 
-No Chromium and no QR decoder in the image; `handoff` needs `docker run -it`; mounted files must be readable by uid 10001. `docker build .` builds it (`--build-arg GOPROXY=direct` where proxy.golang.org is unreachable).
+No Chromium in the image; `handoff` needs `docker run -it`; mounted files must be readable by uid 10001. `docker build .` builds it (`--build-arg GOPROXY=direct` where proxy.golang.org is unreachable).
 
 ### Platforms
 
@@ -88,7 +88,7 @@ No Chromium and no QR decoder in the image; `handoff` needs `docker run -it`; mo
 |---|---|---|
 | flows, batch, `keepass` | built in | built in |
 | `keychain` / `otp` / `pass` storage | login keychain (`security`) | Secret Service (`secret-tool`; GNOME Keyring, KWallet, KeePassXC) |
-| `otp add --qr` (file, clipboard, screen) | built in | `zbarimg`, plus `wl-paste`/`xclip` and a screenshot tool |
+| `otp add --qr` (file, clipboard, screen) | built in | built in for PNG, JPEG and GIF files; `wl-paste`/`xclip` for the clipboard, a screenshot tool for the screen |
 | `browser` steps | `autoflow browser install` | same, plus `--with-deps` |
 
 On a headless Linux server, start a Secret Service yourself (`gnome-keyring-daemon --unlock` inside `dbus-run-session`).
@@ -460,7 +460,7 @@ go run ./cmd/autoflow lint -c examples           # the shipped examples must sta
 docker run --rm -v "$PWD":/src -w /src golang:1.27-trixie bash scripts/e2e/run.sh   # Linux end-to-end tests
 ```
 
-- Go 1.27+ on macOS or Linux; the code stays cgo-free. Some tests skip without what they need (macOS keychain, `qrencode`, `autoflow browser install`).
+- Go 1.27+ on macOS or Linux; the code stays cgo-free. Some tests skip without what they need (macOS keychain, `autoflow browser install`).
 - A change in behaviour also updates both READMEs, the command's `--help` and, where it helps, [examples/](examples/README.md). Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 - Pull requests are merged Prow-style: a maintainer comments `/lgtm` and `/approve`; once the checks pass the pull request is merged with a merge commit.
 

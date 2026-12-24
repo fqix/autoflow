@@ -1,9 +1,13 @@
 package qr
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
+	"image"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +15,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
 
 	"github.com/fqix/autoflow/internal/secret"
 )
@@ -21,61 +28,109 @@ func uri(label, seed string) string {
 
 const seed = "JBSWY3DPEHPK3PXP"
 
-// writeQR renders text as a QR code image with qrencode.
-func writeQR(t *testing.T, text, name string) string {
+// qrImage renders texts as QR codes next to each other.
+func qrImage(t *testing.T, texts ...string) *image.Gray {
 	t.Helper()
-	switch runtime.GOOS {
-	case "darwin":
-	case "linux":
-		if _, err := exec.LookPath("zbarimg"); err != nil {
-			t.Skip("zbarimg not installed")
+	const size = 300
+	img := image.NewGray(image.Rect(0, 0, size*len(texts), size))
+	for i, text := range texts {
+		code, err := qrcode.NewQRCodeWriter().Encode(text, gozxing.BarcodeFormat_QR_CODE, size, size, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	default:
-		t.Skip("QR decoding needs macOS or Linux")
+		draw.Draw(img, image.Rect(size*i, 0, size*(i+1), size), code, image.Point{}, draw.Src)
 	}
-	if _, err := exec.LookPath("qrencode"); err != nil {
-		t.Skip("qrencode not installed")
+	return img
+}
+
+func pngBytes(t *testing.T, img image.Image) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
 	}
+	return b.Bytes()
+}
+
+func writeFile(t *testing.T, name string, data []byte) string {
+	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	if out, err := exec.Command("qrencode", "-o", p, text).CombinedOutput(); err != nil {
-		t.Fatalf("qrencode: %v %s", err, out)
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	return p
 }
 
-// TestDecodesRealImages uses the real decoder of this OS: CoreImage on macOS, zbarimg on Linux.
+// TestDecodesRealImages uses the real decoders: gozxing, as on Linux, on any OS, and CoreImage
+// on macOS.
 func TestDecodesRealImages(t *testing.T) {
-	want := uri("Demo:alice", seed)
-	png := writeQR(t, want, "demo.png")
-	d := NewDecoder(secret.ExecRunner)
+	t.Run("linux", func(t *testing.T) { testRealImages(t, Decoder{GOOS: "linux"}) })
+	t.Run("darwin", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("CoreImage is macOS only")
+		}
+		testRealImages(t, NewDecoder(secret.ExecRunner))
+	})
+}
+
+func testRealImages(t *testing.T, d Decoder) {
 	ctx := context.Background()
-	got, err := d.OTPAuth(ctx, png)
-	if err != nil || string(got) != want {
-		t.Fatalf("png: %q %v", got, err)
-	}
-	if runtime.GOOS == "darwin" {
-		// A small, lossy JPEG like a cropped screenshot still decodes.
-		jpg := filepath.Join(t.TempDir(), "small.jpg")
-		if out, err := exec.Command("sips", "-s", "format", "jpeg", "-s", "formatOptions", "40", "-Z", "80", png, "--out", jpg).CombinedOutput(); err != nil {
-			t.Fatalf("sips: %v %s", err, out)
-		}
-		if got, err := d.OTPAuth(ctx, jpg); err != nil || string(got) != want {
-			t.Fatalf("jpeg: %q %v", got, err)
+	want := uri("Demo:alice", seed)
+	img := qrImage(t, want)
+	// A small, lossy JPEG like a cropped screenshot.
+	small := image.NewGray(image.Rect(0, 0, 100, 100))
+	for y := range 100 {
+		for x := range 100 {
+			small.Set(x, y, img.At(x*3+1, y*3+1))
 		}
 	}
-	other := writeQR(t, "https://example.com", "url.png")
-	if _, err := d.OTPAuth(ctx, other); err == nil || !strings.Contains(err.Error(), "not an otpauth") {
-		t.Fatalf("a non-otpauth QR code should fail: %v", err)
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, small, &jpeg.Options{Quality: 40}); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"demo.png": pngBytes(t, img), "small.jpg": jpg.Bytes()} {
+		if got, err := d.OTPAuth(ctx, writeFile(t, name, data)); err != nil || string(got) != want {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	two := writeFile(t, "two.png", pngBytes(t, qrImage(t, want, uri("Demo:bob", seed))))
+	if links, err := d.OTPLinks(ctx, two); err != nil || len(links) != 2 {
+		t.Errorf("two codes: %q %v", links, err)
+	}
+	for _, c := range []struct {
+		name    string
+		data    []byte
+		wantErr string
+	}{
+		{"url.png", pngBytes(t, qrImage(t, "https://example.com")), "not an otpauth"},
+		{"blank.png", pngBytes(t, image.NewGray(image.Rect(0, 0, 200, 200))), "no QR code found"},
+		{"corrupt.png", []byte("not an image"), "cannot read the image"},
+	} {
+		if _, err := d.OTPAuth(ctx, writeFile(t, c.name, c.data)); err == nil || !strings.Contains(err.Error(), c.wantErr) {
+			t.Errorf("%s: want error containing %q, got %v", c.name, c.wantErr, err)
+		}
 	}
 	if _, err := d.OTPAuth(ctx, filepath.Join(t.TempDir(), "missing.png")); err == nil {
-		t.Fatal("a missing file should fail")
+		t.Error("a missing file should fail")
 	}
-	notImage := filepath.Join(t.TempDir(), "x.png")
-	_ = os.WriteFile(notImage, []byte("not an image"), 0o600)
-	if _, err := d.OTPAuth(ctx, notImage); err == nil {
-		t.Fatal("a corrupt image should fail")
-	} else if runtime.GOOS == "darwin" && !strings.Contains(err.Error(), "cannot read the image") {
-		t.Fatalf("corrupt image: %v", err)
+}
+
+// An app with a dark theme shows a light code on a dark background; and a text outside ASCII
+// has to come out as it went in.
+func TestDecodeImageDarkAndUnicode(t *testing.T) {
+	want := uri("公司:zoé", seed)
+	code, err := qrcode.NewQRCodeWriter().Encode(want, gozxing.BarcodeFormat_QR_CODE, 300, 300,
+		map[gozxing.EncodeHintType]any{gozxing.EncodeHintType_CHARACTER_SET: "UTF-8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewGray(image.Rect(0, 0, 300, 300))
+	draw.Draw(img, img.Bounds(), code, image.Point{}, draw.Src)
+	for i := range img.Pix {
+		img.Pix[i] = 0xff - img.Pix[i]
+	}
+	if got, err := decodeImage(pngBytes(t, img)); err != nil || len(got) != 1 || string(got[0]) != want {
+		t.Fatalf("%q %v", got, err)
 	}
 }
 
@@ -119,44 +174,31 @@ func TestCoreImageArgs(t *testing.T) {
 	}
 }
 
-// fakeRunner answers osascript / zbarimg with a fixed output, creates the capture file for
-// screencapture / grim, and returns PNG bytes for clipboard readers.
-func fakeRunner(payload string, captureOK bool, calls *[]string) Runner {
+// fakeRunner answers osascript with a fixed output. The capture tools create their file with
+// img in it, and the clipboard readers return img.
+func fakeRunner(payload string, img []byte, captureOK bool, calls *[]string) Runner {
 	return func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
 		*calls = append(*calls, name)
 		switch name {
-		case "osascript", "zbarimg":
-			if name == "zbarimg" {
-				if info, err := os.Stat(args[len(args)-1]); err != nil || info.Mode().Perm()&0o077 != 0 {
-					return nil, errors.New("zbarimg: image missing or not private")
-				}
-				if payload == "" {
-					return nil, exitErr(4)
-				}
-			}
+		case "osascript":
 			return []byte(payload), nil
 		case "screencapture", "grim", "gnome-screenshot":
 			if captureOK {
-				return nil, os.WriteFile(args[len(args)-1], []byte("png"), 0o600)
+				return nil, os.WriteFile(args[len(args)-1], img, 0o600)
 			}
 			return nil, nil // user pressed Esc: no file
 		case "slurp":
 			return []byte("10,10 100x100\n"), nil
 		case "wl-paste", "xclip":
-			return []byte("png-bytes"), nil
+			return bytes.Clone(img), nil // the caller wipes it
 		}
 		return nil, errors.New("unexpected " + name)
 	}
 }
 
-type exitErr int
-
-func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
-func (e exitErr) ExitCode() int { return int(e) }
-
 func TestOTPAuthSelection(t *testing.T) {
 	var calls []string
-	mk := func(osa string) Decoder { return Decoder{Run: fakeRunner(osa, true, &calls), GOOS: "darwin"} }
+	mk := func(osa string) Decoder { return Decoder{Run: fakeRunner(osa, nil, true, &calls), GOOS: "darwin"} }
 	ctx := context.Background()
 	const migration = "otpauth-migration://offline?data=abc"
 	cases := map[string]struct {
@@ -200,7 +242,7 @@ func tempDirs(t *testing.T) []string {
 
 func TestScreenCaptureIsRemovedAndCancelHandled(t *testing.T) {
 	var calls []string
-	d := Decoder{Run: fakeRunner(uri("A:a", seed), true, &calls), GOOS: "darwin"}
+	d := Decoder{Run: fakeRunner(uri("A:a", seed), nil, true, &calls), GOOS: "darwin"}
 	before := tempDirs(t)
 	got, err := d.OTPAuth(context.Background(), Screen)
 	if err != nil || string(got) != uri("A:a", seed) || strings.Join(calls, ",") != "screencapture,osascript" {
@@ -210,7 +252,7 @@ func TestScreenCaptureIsRemovedAndCancelHandled(t *testing.T) {
 		t.Fatalf("the capture temp dir must be removed after decoding: before=%v after=%v", before, after)
 	}
 	calls = nil
-	d = Decoder{Run: fakeRunner("", false, &calls), GOOS: "darwin"}
+	d = Decoder{Run: fakeRunner("", nil, false, &calls), GOOS: "darwin"}
 	if _, err := d.OTPAuth(context.Background(), Screen); err == nil || !strings.Contains(err.Error(), "Screen Recording") {
 		t.Fatalf("a cancelled capture should fail with a permission hint: %v", err)
 	}
@@ -238,6 +280,7 @@ func linuxDecoder(run Runner, env map[string]string, tools ...string) Decoder {
 func TestLinuxClipboardAndScreen(t *testing.T) {
 	ctx := context.Background()
 	want := uri("A:a", seed)
+	png := pngBytes(t, qrImage(t, want))
 	wayland := map[string]string{"WAYLAND_DISPLAY": "wayland-0"}
 	x11 := map[string]string{"DISPLAY": ":0"}
 	cases := []struct {
@@ -247,15 +290,15 @@ func TestLinuxClipboardAndScreen(t *testing.T) {
 		tools     []string
 		wantCalls string
 	}{
-		{"wayland clipboard", Clipboard, wayland, []string{"wl-paste", "zbarimg"}, "wl-paste,zbarimg"},
-		{"x11 clipboard", Clipboard, x11, []string{"xclip", "zbarimg"}, "xclip,zbarimg"},
-		{"wayland screen", Screen, wayland, []string{"grim", "slurp", "zbarimg"}, "slurp,grim,zbarimg"},
-		{"gnome screen", Screen, x11, []string{"gnome-screenshot", "zbarimg"}, "gnome-screenshot,zbarimg"},
+		{"wayland clipboard", Clipboard, wayland, []string{"wl-paste"}, "wl-paste"},
+		{"x11 clipboard", Clipboard, x11, []string{"xclip"}, "xclip"},
+		{"wayland screen", Screen, wayland, []string{"grim", "slurp"}, "slurp,grim"},
+		{"gnome screen", Screen, x11, []string{"gnome-screenshot"}, "gnome-screenshot"},
 	}
 	for _, c := range cases {
 		var calls []string
 		before := tempDirs(t)
-		d := linuxDecoder(fakeRunner(want, true, &calls), c.env, c.tools...)
+		d := linuxDecoder(fakeRunner("", png, true, &calls), c.env, c.tools...)
 		got, err := d.OTPAuth(ctx, c.src)
 		if err != nil || string(got) != want || strings.Join(calls, ",") != c.wantCalls {
 			t.Errorf("%s: %q %v calls=%v", c.name, got, err, calls)
@@ -266,12 +309,10 @@ func TestLinuxClipboardAndScreen(t *testing.T) {
 	}
 }
 
-func TestLinuxMissingToolsAndNoCode(t *testing.T) {
+func TestLinuxMissingTools(t *testing.T) {
 	ctx := context.Background()
 	var calls []string
-	run := fakeRunner("", true, &calls)
-	img := filepath.Join(t.TempDir(), "x.png")
-	_ = os.WriteFile(img, []byte("png"), 0o600)
+	run := fakeRunner("", nil, true, &calls)
 
 	checks := []struct {
 		name, src string
@@ -279,11 +320,9 @@ func TestLinuxMissingToolsAndNoCode(t *testing.T) {
 		tools     []string
 		wantErr   string
 	}{
-		{"no zbarimg", img, nil, nil, "apt install zbar-tools"},
-		{"no clipboard tool", Clipboard, map[string]string{"DISPLAY": ":0"}, []string{"zbarimg"}, "wl-paste"},
-		{"no display", Clipboard, nil, []string{"xclip", "zbarimg"}, "graphical session"},
-		{"no capture tool", Screen, map[string]string{"DISPLAY": ":0"}, []string{"zbarimg"}, "grim+slurp"},
-		{"no code (exit 4)", img, nil, []string{"zbarimg"}, "no QR code found"},
+		{"no clipboard tool", Clipboard, map[string]string{"DISPLAY": ":0"}, nil, "wl-paste"},
+		{"no display", Clipboard, nil, []string{"xclip"}, "graphical session"},
+		{"no capture tool", Screen, map[string]string{"DISPLAY": ":0"}, nil, "grim+slurp"},
 	}
 	for _, c := range checks {
 		_, err := linuxDecoder(run, c.env, c.tools...).OTPAuth(ctx, c.src)
@@ -293,7 +332,7 @@ func TestLinuxMissingToolsAndNoCode(t *testing.T) {
 	}
 	// A cancelled region selection (no file written) is reported as such.
 	calls = nil
-	d := linuxDecoder(fakeRunner("", false, &calls), map[string]string{"DISPLAY": ":0"}, "gnome-screenshot", "zbarimg")
+	d := linuxDecoder(fakeRunner("", nil, false, &calls), map[string]string{"DISPLAY": ":0"}, "gnome-screenshot")
 	if _, err := d.OTPAuth(ctx, Screen); err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Errorf("cancelled capture: %v", err)
 	}
@@ -301,7 +340,7 @@ func TestLinuxMissingToolsAndNoCode(t *testing.T) {
 
 func TestUnsupportedOS(t *testing.T) {
 	var calls []string
-	d := Decoder{Run: fakeRunner("", true, &calls), GOOS: "windows"}
+	d := Decoder{Run: fakeRunner("", nil, true, &calls), GOOS: "windows"}
 	for _, src := range []string{Clipboard, Screen, "x.png"} {
 		if _, err := d.Payloads(context.Background(), src); err == nil || !strings.Contains(err.Error(), "macOS and Linux") {
 			t.Errorf("%s: %v", src, err)
@@ -322,7 +361,7 @@ func TestFileNamedLikeKeyword(t *testing.T) {
 	}
 	_ = os.WriteFile("clipboard", []byte("png"), 0o600)
 	var calls []string
-	d := Decoder{Run: fakeRunner(uri("A:a", seed), true, &calls), GOOS: "darwin"}
+	d := Decoder{Run: fakeRunner(uri("A:a", seed), nil, true, &calls), GOOS: "darwin"}
 	if _, err := d.OTPAuth(context.Background(), "./clipboard"); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +377,7 @@ func TestLinuxClipboardErrors(t *testing.T) {
 		{"wl-paste failed: exit status 1: Failed to connect to a Wayland server", "Failed to connect"},
 	} {
 		run := func(context.Context, []byte, string, ...string) ([]byte, error) { return nil, errors.New(c.msg) }
-		_, err := linuxDecoder(run, env, "wl-paste", "zbarimg").OTPAuth(context.Background(), Clipboard)
+		_, err := linuxDecoder(run, env, "wl-paste").OTPAuth(context.Background(), Clipboard)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: %v", c.msg, err)
 		}
