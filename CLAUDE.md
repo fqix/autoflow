@@ -131,9 +131,11 @@ Things that span several files and are easy to break:
   `when`, it is compiled in lint (`checkWhen`) and its `when.Refs` feed `StepIDRefs` /
   `stepRegRefs` (`whenRefs`). A field that holds a shell command string goes through `checkCmd`
   (or `shellSyntax` when it is not a template), so lint parses it.
-- **Steps run through two executors.** `Runner.run` has the ordered loop; `runDAG` takes over as
-  soon as any step has `needs` (`Flow.IsDAG`). Step semantics (`when`, `ignore_error`,
-  `recordStep` outcomes, dry-run placeholders) must be changed in both.
+- **Two executors, one step.** `Runner.run` has the ordered loop; `runDAG` takes over as soon as
+  any step has `needs` (`Flow.IsDAG`). They only decide when a step starts: what a step means
+  (`when`, `ignore_error`, cancellation, outcomes, dry-run placeholders) lives in `runStep`, and
+  `recordStep` files its result. Tests of step semantics run on both (`bothExecutors`).
+  `on_fail` has its own loop in `failed`: a failing cleanup step never stops the others.
 - **stdout vs stderr is part of the contract.** Command output goes to `Runner.Stdout`, progress
   and logs to `Runner.Stderr`. Under `autoflow proxy`, real stdout is the ssh byte stream and
   nothing else may be written to it. Batch gives each target a `fork`ed Runner with prefixed writers.

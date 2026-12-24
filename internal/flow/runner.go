@@ -259,70 +259,16 @@ func (r *Runner) run(ctx context.Context, name string, given map[string]string, 
 	}
 	if f.IsDAG() {
 		if label, err := r.runDAG(ctx, f, data, stack, name, depth); err != nil {
-			if !errors.As(err, new(loggedError)) {
-				err = fmt.Errorf("flow %s %s: %w", name, label, err)
-			}
 			return r.failed(ctx, f, data, label, err, stack, depth)
 		}
 	} else {
 		total := len(f.Steps)
 		for i, s := range f.Steps {
 			label := fmt.Sprintf("%d/%d › %s", i+1, total, stepName(s, data))
-			if r.DryRun && dryRunUnknown(s.When) {
-				r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
-				if s.Register != "" {
-					data.Reg[s.Register] = dryRunReg(s)
-				}
-				recordStep(data, s, dryRunOutputs(s), "success")
-				continue
-			}
-			if s.When != "" {
-				run, err := when.Eval(s.When, data)
-				if err != nil {
-					if r.DryRun {
-						r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
-						if s.Register != "" {
-							data.Reg[s.Register] = dryRunReg(s)
-						}
-						recordStep(data, s, dryRunOutputs(s), "success")
-						continue
-					}
-					return r.failed(ctx, f, data, label, fmt.Errorf("%s: when: %w", label, err), stack, depth)
-				}
-				if !run {
-					r.logf(depth, "⏩ %s (when is false)", label)
-					recordStep(data, s, nil, "skipped")
-					continue
-				}
-			}
-			start := time.Now()
-			r.logf(depth, "⏳ %s ...", label)
-			reg, err := r.step(ctx, s, data, stack, name, depth)
-			dur := time.Since(start).Round(100 * time.Millisecond)
-			switch {
-			case r.DryRun:
-				recordStep(data, s, dryRunOutputs(s), "success")
-			case err != nil && ctx.Err() != nil: // interrupted (Ctrl-C)
-				recordStep(data, s, reg, "cancelled")
-			case err != nil:
-				recordStep(data, s, reg, "failure")
-			default:
-				recordStep(data, s, reg, "success")
-			}
-			if err != nil {
-				if s.IgnoreError && !errors.Is(err, ErrUsage) {
-					r.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
-				} else {
-					r.logf(depth, "❌ %s  %s", label, dur)
-					return r.failed(ctx, f, data, label, loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}, stack, depth)
-				}
-			} else {
-				r.logf(depth, "✅ %s  %s", label, dur)
-			}
-			if s.Register != "" && reg != nil {
-				data.Reg[s.Register] = *reg
-			} else if s.Register != "" && r.DryRun {
-				data.Reg[s.Register] = dryRunReg(s)
+			res := r.runStep(ctx, s, data, stack, name, label, depth)
+			recordStep(data, s, res)
+			if res.err != nil {
+				return r.failed(ctx, f, data, label, res.err, stack, depth)
 			}
 		}
 	}
@@ -381,6 +327,62 @@ func (r *Runner) failed(ctx context.Context, f *config.Flow, data tmpl.Data, lab
 		}
 	}
 	return Outcome{}, cause
+}
+
+// stepResult is how one step of a flow ended.
+type stepResult struct {
+	reg *tmpl.Reg
+	// outcome is GitHub-style (success / failure / cancelled / skipped); empty when the step
+	// never got to run.
+	outcome string
+	err     error // stops the flow; nil also for skipped steps and ignored failures
+}
+
+// runStep evaluates the when condition of a step, runs the step and logs how it went. Both
+// executors (the ordered loop in run, and runDAG) go through it, so a step means the same in
+// each; the caller files the result with recordStep.
+func (r *Runner) runStep(ctx context.Context, s config.Step, data tmpl.Data, stack []string, name, label string, depth int) stepResult {
+	if s.When != "" {
+		var run bool
+		var err error
+		unknown := r.DryRun && dryRunUnknown(s.When)
+		if !unknown {
+			run, err = when.Eval(s.When, data)
+		}
+		switch {
+		case unknown || (err != nil && r.DryRun):
+			r.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
+			return stepResult{reg: dryRunReg(s), outcome: "success"}
+		case err != nil:
+			return stepResult{err: fmt.Errorf("flow %s %s: when: %w", name, label, err)}
+		case !run:
+			r.logf(depth, "⏩ %s (when is false)", label)
+			return stepResult{outcome: "skipped"}
+		}
+	}
+	start := time.Now()
+	r.logf(depth, "⏳ %s ...", label)
+	reg, err := r.step(ctx, s, data, stack, name, depth)
+	dur := time.Since(start).Round(100 * time.Millisecond)
+	if err == nil {
+		r.logf(depth, "✅ %s  %s", label, dur)
+		if r.DryRun {
+			reg = dryRunReg(s)
+		}
+		return stepResult{reg: reg, outcome: "success"}
+	}
+	res := stepResult{reg: reg, outcome: "failure", err: loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}}
+	switch {
+	case ctx.Err() != nil: // Ctrl-C, or another step of the graph failed
+		r.logf(depth, "🛑 %s  %s (cancelled)", label, dur)
+		res.outcome = "cancelled"
+	case s.IgnoreError && !errors.Is(err, ErrUsage):
+		r.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
+		res.err = nil
+	default:
+		r.logf(depth, "❌ %s  %s", label, dur)
+	}
+	return res
 }
 
 // step runs one step, with retries, and returns what it registers.
@@ -935,7 +937,7 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// loggedError marks errors already shown as a ❌ progress line, so batch mode does not print them twice.
+// loggedError marks errors already shown as a ❌ or 🛑 progress line, so batch mode does not print them twice.
 type loggedError struct{ err error }
 
 func (e loggedError) Error() string { return e.err.Error() }
@@ -1022,10 +1024,15 @@ func dryRunUnknown(cond string) bool {
 	return when.ReadsResults(cond)
 }
 
-// dryRunReg stands in for a register in dry-run, so later commands still render as a plan.
-func dryRunReg(s config.Step) tmpl.Reg {
-	if s.Sensitive {
-		return tmpl.Reg{Sensitive: true} // its value never reaches templates anyway
+// dryRunReg stands in for what a step registers and outputs in dry-run, so later commands
+// still render as a plan.
+func dryRunReg(s config.Step) *tmpl.Reg {
+	reg := &tmpl.Reg{Sensitive: s.Sensitive, Outputs: map[string]string{}}
+	if !s.Sensitive { // a sensitive value never reaches templates anyway
+		reg.Out = "‹" + s.Register + " output›"
 	}
-	return tmpl.Reg{Out: "‹" + s.Register + " output›"}
+	for _, k := range s.Outputs {
+		reg.Outputs[k] = "‹" + s.ID + "." + k + "›"
+	}
+	return reg
 }

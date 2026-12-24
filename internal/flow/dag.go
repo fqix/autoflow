@@ -2,34 +2,26 @@ package flow
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/heimdalr/dag"
 
 	"github.com/fqix/autoflow/internal/config"
 	"github.com/fqix/autoflow/internal/tmpl"
-	"github.com/fqix/autoflow/internal/when"
 )
 
 const defaultMaxParallel = 4
 
-// dagResult is the outcome of one step of a dependency-graph flow.
+// dagResult is the result of one step of a dependency-graph flow.
 type dagResult struct {
+	stepResult
 	idx    int
-	reg    *tmpl.Reg
-	secret map[string][]byte // sensitive registers the step added
-	err    error             // nil also for skipped steps and ignored failures
 	label  string
-	// outcome is the step's GitHub-style outcome (success / failure / cancelled / skipped);
-	// empty when it never got to run.
-	outcome string
+	secret map[string][]byte // sensitive registers the step added
 }
 
 // stepLabel names a step in logs: its ID, else its position.
@@ -151,14 +143,12 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 			}
 			r.logf(depth, "▸ level %d (%s): %s", li+1, mode, strings.Join(labels, ", "))
 			for _, i := range lv {
-				res := r.dagStep(ctx, i, steps[i], copyData(data), stack, name, depth, r.Stdout, r.Stderr)
+				label := dagLabel(i, steps[i], data)
+				res := r.runStep(ctx, steps[i], data, stack, name, label, depth)
 				if res.err != nil {
-					return res.label, res.err
+					return label, res.err
 				}
-				if steps[i].Register != "" {
-					data.Reg[steps[i].Register] = dryRunReg(steps[i])
-				}
-				recordStep(data, steps[i], dryRunOutputs(steps[i]), "success")
+				recordStep(data, steps[i], res)
 			}
 		}
 		return "", nil
@@ -194,14 +184,15 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 			select {
 			case sem <- struct{}{}:
 			case <-cctx.Done():
-				results <- dagResult{idx: i, err: cctx.Err(), label: stepLabel(i, steps[i])}
+				label := stepLabel(i, steps[i])
+				results <- dagResult{idx: i, label: label, err: fmt.Errorf("flow %s %s: %w", name, label, cctx.Err())}
 				return
 			}
 			defer func() { <-sem }()
 			prefix := "[" + stepLabel(i, steps[i]) + "] "
 			out := &prefixWriter{mu: &outMu, w: r.Stdout, prefix: prefix}
 			errw := &prefixWriter{mu: &outMu, w: r.Stderr, prefix: prefix}
-			res := r.dagStep(cctx, i, steps[i], snap, stack, name, depth, out, errw)
+			res := r.fork(out, errw).dagStep(cctx, i, steps[i], snap, stack, name, depth)
 			out.Flush()
 			errw.Flush()
 			results <- res
@@ -225,12 +216,7 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 			}
 			data.Secret[k] = v
 		}
-		if res.err == nil && steps[res.idx].Register != "" && res.reg != nil {
-			data.Reg[steps[res.idx].Register] = *res.reg
-		}
-		if res.outcome != "" {
-			recordStep(data, steps[res.idx], res.reg, res.outcome)
-		}
+		recordStep(data, steps[res.idx], res.stepResult)
 		dataMu.Unlock()
 		if res.err != nil {
 			if firstErr == nil {
@@ -264,59 +250,22 @@ func (r *Runner) runDAG(ctx context.Context, f *config.Flow, data tmpl.Data, sta
 	return "", nil
 }
 
-// dagStep evaluates when and runs one step with its own data copy and output writers.
-func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data, stack []string, name string, depth int, stdout, stderr io.Writer) dagResult {
-	rr := r.fork(stdout, stderr)
-	label := stepLabel(i, s) + " › " + stepName(s, d)
-	res := dagResult{idx: i, label: label}
+// dagLabel names a step of the graph in progress lines and errors.
+func dagLabel(i int, s config.Step, d tmpl.Data) string {
+	return stepLabel(i, s) + " › " + stepName(s, d)
+}
+
+// dagStep runs one step on its own copy of the flow data, and collects the sensitive registers
+// it added there.
+func (r *Runner) dagStep(ctx context.Context, i int, s config.Step, d tmpl.Data, stack []string, name string, depth int) dagResult {
 	before := maps.Clone(d.Secret)
-	if r.DryRun && dryRunUnknown(s.When) {
-		rr.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
-		return res
-	}
-	if s.When != "" {
-		run, err := when.Eval(s.When, d)
-		if err != nil {
-			if r.DryRun {
-				rr.logf(depth, "❓ %s (when depends on runtime results; dry-run cannot tell)", label)
-				return res
-			}
-			res.err = fmt.Errorf("%s: when: %w", label, err)
-			return res
-		}
-		if !run {
-			rr.logf(depth, "⏩ %s (when is false)", label)
-			res.outcome = "skipped"
-			return res
-		}
-	}
-	t0 := time.Now()
-	rr.logf(depth, "⏳ %s ...", label)
-	reg, err := rr.step(ctx, s, d, stack, name, depth)
-	dur := time.Since(t0).Round(100 * time.Millisecond)
-	res.reg = reg
-	res.outcome = "success"
-	if err != nil {
-		res.outcome = "failure"
-	}
-	res.secret = map[string][]byte{}
+	label := dagLabel(i, s, d)
+	res := dagResult{idx: i, label: label, secret: map[string][]byte{},
+		stepResult: r.runStep(ctx, s, d, stack, name, label, depth)}
 	for k, v := range d.Secret {
 		if _, had := before[k]; !had {
 			res.secret[k] = v
 		}
-	}
-	switch {
-	case err == nil:
-		rr.logf(depth, "✅ %s  %s", label, dur)
-	case ctx.Err() != nil: // cancelled (another step failed, or the run was interrupted)
-		rr.logf(depth, "🛑 %s  %s (cancelled)", label, dur)
-		res.err = err
-		res.outcome = "cancelled"
-	case s.IgnoreError && !errors.Is(err, ErrUsage):
-		rr.logf(depth, "🟡 %s  %s (failure ignored: %v)", label, dur, err)
-	default:
-		rr.logf(depth, "❌ %s  %s", label, dur)
-		res.err = loggedError{fmt.Errorf("flow %s %s: %w", name, label, err)}
 	}
 	return res
 }

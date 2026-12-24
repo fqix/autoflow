@@ -197,20 +197,23 @@ func (r *Runner) applyOutputs(s config.Step, p *outputPipe, reg *tmpl.Reg, stepE
 	return reg, stepErr
 }
 
-// recordStep files a finished step under data.Steps (its id) and its sensitive outputs under
-// data.Secret as "<id>.<key>".
-func recordStep(data tmpl.Data, s config.Step, reg *tmpl.Reg, outcome string) {
-	if s.ID == "" {
+// recordStep files a finished step for the steps after it: its register under data.Reg, its
+// result under data.Steps (its id) and its sensitive outputs under data.Secret as "<id>.<key>".
+func recordStep(data tmpl.Data, s config.Step, sr stepResult) {
+	if s.Register != "" && sr.reg != nil && sr.err == nil {
+		data.Reg[s.Register] = *sr.reg
+	}
+	if s.ID == "" || sr.outcome == "" {
 		return
 	}
 	res := data.Steps[s.ID]
-	res.Outcome = outcome
-	if reg != nil {
-		res.Rc = reg.Rc
-		if reg.Outputs != nil {
-			res.Outputs = reg.Outputs
+	res.Outcome = sr.outcome
+	if sr.reg != nil {
+		res.Rc = sr.reg.Rc
+		if sr.reg.Outputs != nil {
+			res.Outputs = sr.reg.Outputs
 		}
-		for k, v := range reg.SecretOutputs {
+		for k, v := range sr.reg.SecretOutputs {
 			key := s.ID + "." + k
 			if old, ok := data.Secret[key]; ok {
 				wipe(old)
@@ -237,15 +240,6 @@ func initSteps(steps []config.Step) map[string]tmpl.StepResult {
 		m[s.ID] = tmpl.StepResult{Outputs: outs, Rc: -1}
 	}
 	return m
-}
-
-// dryRunOutputs stands in for a step's outputs in dry-run.
-func dryRunOutputs(s config.Step) *tmpl.Reg {
-	reg := &tmpl.Reg{Outputs: map[string]string{}}
-	for _, k := range s.Outputs {
-		reg.Outputs[k] = "‹" + s.ID + "." + k + "›"
-	}
-	return reg
 }
 
 // sendRegValue returns what a send_reg sends: a sensitive register or output (Data.Secret),
