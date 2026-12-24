@@ -219,6 +219,7 @@ Things that span several files and are easy to break:
   with the same meaning, since tests assert on log output.
 - Dependencies are deliberately few (`creack/pty`, `playwright-go`, `yaml.v3`, `cobra` with `pflag`,
   `heimdalr/dag` for the needs and ensure graphs, `mvdan.cc/sh/v3` for its `syntax` parser only,
-  `expr-lang/expr` for `when`, and `tobischo/gokeepasslib` for KeePass databases); raw mode is done
+  `expr-lang/expr` for `when`, `google/renameio` for replacing files in one step, and
+  `tobischo/gokeepasslib` for KeePass databases); raw mode is done
   with termios ioctls from the standard library rather than `golang.org/x/term`.
 - Commit messages follow Conventional Commits (`feat:`, `docs:`, `ci:`, `refactor:`), in English.

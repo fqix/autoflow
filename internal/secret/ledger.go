@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/fqix/autoflow/internal/lockfile"
@@ -59,21 +58,7 @@ func (l OTPLedger) Claim(ctx context.Context, id string, code []byte, now time.T
 	if err != nil {
 		return false, err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(l.Path), ".otp-ledger-*")
-	if err != nil {
-		return false, err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return false, err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return false, err
-	}
-	if err := os.Rename(tmp.Name(), l.Path); err != nil {
-		_ = os.Remove(tmp.Name())
+	if err := writePrivate(l.Path, b); err != nil {
 		return false, err
 	}
 	return true, nil

@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/creack/pty v1.1.24
 	github.com/expr-lang/expr v1.18.2
+	github.com/google/renameio/v2 v2.0.2
 	github.com/heimdalr/dag v1.5.1
 	github.com/mxschmitt/playwright-go v0.6401.0
 	github.com/spf13/cobra v1.10.2

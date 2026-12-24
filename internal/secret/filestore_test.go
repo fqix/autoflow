@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fqix/autoflow/internal/config"
 )
@@ -241,5 +242,52 @@ func TestStoreFileDamagedOrNewer(t *testing.T) {
 	}
 	if err := s.Add(ctx, "demo", seedKey(t), false); err == nil || !strings.Contains(err.Error(), "has version 2") {
 		t.Fatalf("newer file: %v", err)
+	}
+}
+
+// A write replaces the file whole: it ends up private even when the old one was not, and
+// nothing is left next to it but the lock. The temporary file never leaves the directory.
+func TestPrivateFilesAreReplaced(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	s := fileStore(t, newKey(t))
+	l := OTPLedger{Path: filepath.Join(t.TempDir(), "otp-ledger.json")}
+	for path, write := range map[string]func(name string) error{
+		s.File: func(name string) error { return s.Add(ctx, name, seedKey(t), false) },
+		l.Path: func(name string) error { _, err := l.Claim(ctx, name, []byte("123456"), time.Now()); return err },
+	} {
+		if err := write("one"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := write("two"); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v %v, want 0600", filepath.Base(path), info.Mode().Perm(), err)
+		}
+		// A target that cannot be replaced: the write fails and cleans up.
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivate(path+"/x", nil); err == nil {
+			t.Error("writing below a missing directory must fail")
+		}
+		if err := os.MkdirAll(filepath.Join(path, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivate(path, []byte("x")); err == nil {
+			t.Error("replacing a directory must fail")
+		}
+		left, err := os.ReadDir(filepath.Dir(path))
+		if err != nil || len(left) != 2 { // the directory made above and the .lock file
+			t.Errorf("left behind next to %s: %v %v", filepath.Base(path), left, err)
+		}
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("left behind in TMPDIR: %v %v", left, err)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/google/renameio/v2"
+
 	"github.com/fqix/autoflow/internal/lockfile"
 )
 
@@ -86,24 +88,27 @@ func updateStoreFile(ctx context.Context, path string, change func(*fileDoc) err
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".store-*.json")
-	if err != nil {
-		return fmt.Errorf("store file: %w", err)
-	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }()
-	_, werr := tmp.Write(append(b, '\n'))
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		return fmt.Errorf("store file: %w", err)
-	}
-	if err := os.Chmod(name, 0o600); err != nil {
-		return fmt.Errorf("store file: %w", err)
-	}
-	if err := os.Rename(name, path); err != nil {
+	if err := writePrivate(path, append(b, '\n')); err != nil {
 		return fmt.Errorf("store file: %w", err)
 	}
 	return nil
+}
+
+// writePrivate replaces path with data in one step, mode 0600. The data is synced to disk
+// before the rename, so a crash leaves the old file or the new one, never an empty one.
+//
+// Not renameio.WriteFile: it keeps the mode of the file it replaces, and may put the
+// temporary file in $TMPDIR.
+func writePrivate(path string, data []byte) error {
+	f, err := renameio.NewPendingFile(path, renameio.WithTempDir(filepath.Dir(path)), renameio.WithStaticPermissions(0o600))
+	if err != nil {
+		return err
+	}
+	defer f.Cleanup() //nolint:errcheck // does nothing after the rename
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.CloseAtomicallyReplace()
 }
 
 // fileGet returns the value of one item, or ErrNotFound.
